@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { loadBoard, setBaselines, classifyAuthorship, parseDirty, parseNumstat, loadCommitChanges, emailAvatarHash } from './board.mjs';
+import { loadBoard, setBaselines, classifyAuthorship, parseDirty, parseNumstat, loadCommitChanges, emailAvatarHash, assertOpenWorktree } from './board.mjs';
 
 function git(args, cwd) {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
@@ -448,5 +448,59 @@ test('loadBoard: historyHasMore tracks local branches, not remote-tracking noise
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(bare, { recursive: true, force: true });
+  }
+});
+
+test('loadBoard light: never emits safe; omits commits', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-'));
+  const wt = path.join(os.tmpdir(), `plenum-wt-light-${Date.now()}`);
+  try {
+    git(['init', '-b', 'main'], root);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'hello');
+    git(['add', 'README'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['worktree', 'add', '-b', 'feat/light', wt], root);
+    git(['commit', '--allow-empty', '-m', 'lane tip'], wt);
+
+    const light = await loadBoard(root, { tier: 'light' });
+    assert.equal(light.tier, 'light');
+    assert.equal(light.commits, undefined);
+    for (const lane of light.lanes) {
+      assert.notEqual(lane.readiness, 'safe');
+    }
+    const feature = light.lanes.find((l) => !l.isPrimary);
+    assert.equal(feature.readiness, 'pending');
+
+    const full = await loadBoard(root, { tier: 'full' });
+    assert.equal(full.tier, 'full');
+    assert.ok(Array.isArray(full.commits));
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('assertOpenWorktree: allows listed worktrees only', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-'));
+  const wt = path.join(os.tmpdir(), `plenum-wt-assert-${Date.now()}`);
+  try {
+    git(['init', '-b', 'main'], root);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'hello');
+    git(['add', 'README'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['worktree', 'add', '-b', 'feat/assert', wt], root);
+
+    assert.equal(await assertOpenWorktree(root, wt), fs.realpathSync.native(wt));
+    assert.equal(await assertOpenWorktree(root, root), fs.realpathSync.native(root));
+    await assert.rejects(() => assertOpenWorktree(root, os.tmpdir()), /Not an open worktree/);
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

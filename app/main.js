@@ -926,24 +926,68 @@ async function warmRefresh(id) {
     return;
   }
   try {
-    const board = await invoke('board.get', e.path, { historyLimit: e.historyLimit || 120 });
+    const board = await invoke('board.get', e.path, {
+      historyLimit: e.historyLimit || 120,
+      tier: 'light',
+    });
     if (!board) return;
     const cur = state.warmTabs.get(id);
     if (!cur || cur.frozen) return;
-    cur.board = board;
+    cur.board = mergeLightBoard(board, cur.board) || board;
     if (board.historyLimit) cur.historyLimit = board.historyLimit;
     if (state.store.activeId === id) applyBoard(board);
   } catch { /* silent */ }
 }
 
 
+function mergeLightBoard(board, prev) {
+  if (!board || !prev || prev.root !== board.root) return board;
+  if (board.tier === 'full' || !board.tier) return board;
+  // Light omits history/branches — keep prior graph chrome.
+  if (!board.commits && prev.commits) {
+    board.commits = prev.commits;
+    board.historyHasMore = prev.historyHasMore;
+    board.historyLimit = board.historyLimit || prev.historyLimit;
+  }
+  if ((!board.branches || board.branches === undefined) && prev.branches) {
+    board.branches = prev.branches;
+  }
+  if (board.origin?.status === 'unknown' && prev.origin?.status && prev.origin.status !== 'unknown') {
+    board.origin = prev.origin;
+  }
+  // Retain Full readiness for same head so Remove doesn't flicker; never invent safe.
+  // Same teamRef required — cherry vs team can flip without the lane head moving.
+  const sameTeam = !board.teamRef || !prev.teamRef || board.teamRef === prev.teamRef;
+  for (const l of board.lanes || []) {
+    if (l.readiness !== 'pending') continue;
+    const old = prev.lanes?.find((x) => x.path === l.path);
+    if (
+      sameTeam
+      && old
+      && old.head === l.head
+      && old.dirty === 0
+      && (old.readiness === 'safe' || old.readiness === 'unmerged')
+    ) {
+      l.readiness = old.readiness;
+    } else {
+      l.readiness = 'unmerged';
+    }
+  }
+  return board;
+}
+
 async function applyBoard(board, { selectLane, enterLane } = {}) {
   const prev = state.board;
+  board = mergeLightBoard(board, prev);
   state.board = board;
   if (board) {
     if (board.historyLimit) state.historyLimit = board.historyLimit;
-    board.displayRoot = await prettyPath(board.root);
-    for (const l of board.lanes) l.displayPath = await prettyPath(l.path);
+    // Paint immediately; fill pretty paths after (don't block first frame).
+    if (prev?.root === board.root && prev.displayRoot) board.displayRoot = prev.displayRoot;
+    for (const l of board.lanes) {
+      const old = prev?.lanes?.find((x) => x.path === l.path);
+      if (old?.displayPath) l.displayPath = old.displayPath;
+    }
     if (enterLane != null) state.enteringLanes.add(enterLane);
     if (selectLane != null) state.selectedLane = selectLane;
     else if (!board.lanes.some((l) => l.index === state.selectedLane)) {
@@ -970,6 +1014,35 @@ async function applyBoard(board, { selectLane, enterLane } = {}) {
     const op = state.opsByTab.get(state.store.activeId);
     if (op?.act) setActionBusy(op.act, true);
   });
+  if (board?.root) {
+    const tabId = state.store.activeId;
+    const root = board.root;
+    prettyPath(board.root).then((p) => {
+      if (state.store.activeId !== tabId || state.board?.root !== root) return;
+      if (state.board.displayRoot !== p) {
+        state.board.displayRoot = p;
+        paintHeader();
+      }
+    }).catch(() => {});
+    Promise.all((board.lanes || []).map(async (l) => {
+      const p = await prettyPath(l.path);
+      return { path: l.path, displayPath: p };
+    })).then((rows) => {
+      if (state.store.activeId !== tabId || state.board?.root !== root) return;
+      let changed = false;
+      for (const row of rows) {
+        const lane = state.board.lanes.find((l) => l.path === row.path);
+        if (lane && lane.displayPath !== row.displayPath) {
+          lane.displayPath = row.displayPath;
+          changed = true;
+        }
+      }
+      if (changed) {
+        paintPanel();
+        paintHeader();
+      }
+    }).catch(() => {});
+  }
 }
 
 /** First open: explain Protected and confirm (or change) the team branch. */
@@ -1937,15 +2010,22 @@ function paintPanel() {
   });
   el.panel.querySelector('[data-cleanup]')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    openCleanup();
+    openCleanup().catch(() => {});
   });
   el.panel.querySelector('[data-branch-filter]')?.addEventListener('input', (e) => {
     state.branchFilter = e.target.value;
     const pos = e.target.selectionStart;
-    paint();
-    const inp = el.panel.querySelector('[data-branch-filter]');
-    inp?.focus();
-    inp?.setSelectionRange(pos, pos);
+    // Keep the field live; debounce the expensive panel/graph paint.
+    if (state.branchFilterTimer) clearTimeout(state.branchFilterTimer);
+    state.branchFilterTimer = setTimeout(() => {
+      state.branchFilterTimer = null;
+      paintPanel();
+      const inp = el.panel.querySelector('[data-branch-filter]');
+      if (inp) {
+        inp.focus();
+        try { inp.setSelectionRange(pos, pos); } catch { /* gone */ }
+      }
+    }, 80);
   });
   el.panel.querySelector('[data-branch-vs]')?.addEventListener('change', (e) => {
     setBranchVs(b.root, e.target.value);
@@ -2568,7 +2648,7 @@ async function handleAction(act, lane, url) {
       return openRebaseOntoSheet(lane);
     }
     if (act === 'merge' || act === 'finish') return openFinishSheet(lane);
-    if (act === 'remove') return openRemoveSheet(lane);
+    if (act === 'remove') return openRemoveSheet(lane).catch(() => {});
     if (act === 'doctor') return openLaneSetup();
     if (act === 'repair') return repairSelectedLane(lane);
     if (act === 'openAsLane') return openAsLaneSheet(lane);
@@ -3925,10 +4005,22 @@ function laneRemoveRisks(lane) {
   return risks;
 }
 
-function openRemoveSheet(lane) {
-  const safe = lane.readiness === 'safe';
-  const noun = removeNounFor(lane);
-  const risks = laneRemoveRisks(lane);
+async function openRemoveSheet(lane) {
+  // Revalidate with Full cherry before claiming "Safe to remove" (light boards may retain stale safe).
+  let fresh = lane;
+  try {
+    const board = await invoke('board.get', state.board.root, {
+      historyLimit: state.historyLimit || 120,
+      tier: 'full',
+    });
+    if (board) {
+      applyBoard(board);
+      fresh = board.lanes.find((l) => l.index === lane.index) || lane;
+    }
+  } catch { /* toasted; fall through */ }
+  const safe = fresh.readiness === 'safe';
+  const noun = removeNounFor(fresh);
+  const risks = laneRemoveRisks(fresh);
   const riskList = risks.map((r) => `
     <div class="list-row compact">
       ${iconHTML('warning-circle')}
@@ -3937,19 +4029,19 @@ function openRemoveSheet(lane) {
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="remove-title">
       <div class="eyebrow${safe ? '' : ' warn'}">${iconHTML(safe ? 'check-circle' : 'warning-circle', 'sm')}${safe ? 'Safe to remove' : 'Remove anyway'}</div>
-      <h1 id="remove-title">Remove ${noun} ${esc(lane.name)}</h1>
+      <h1 id="remove-title">Remove ${noun} ${esc(fresh.name)}</h1>
       <p>${safe
         ? `Merged into ${esc(state.board.teamBranch)} and clean. This only deletes the folder.`
         : `Not ready yet. You can still delete the worktree folder. The branch ref stays.`}</p>
       <div class="list">
         <div class="list-row compact">
           ${iconHTML('folder-simple')}
-          <div class="name">Folder<small class="mono">${esc(lane.folder || lane.path)}</small></div>
+          <div class="name">Folder<small class="mono">${esc(fresh.folder || fresh.path)}</small></div>
           <div class="detail">Deleted from disk</div>
         </div>
         <div class="list-row compact">
           ${iconHTML('git-branch')}
-          <div class="name">Branch<small class="mono">${esc(lane.name)}</small></div>
+          <div class="name">Branch<small class="mono">${esc(fresh.name)}</small></div>
           <div class="detail">Kept</div>
         </div>
         ${riskList}
@@ -3977,33 +4069,33 @@ function openRemoveSheet(lane) {
     submit.disabled = true;
     closeSheet();
     // #162 keep the board up — busy bar instead of a full-window loading reload.
-    if (state.selectedLane === lane.index) state.selectedLane = 0;
-    const opTab = beginOp('remove', lane.name);
+    if (state.selectedLane === fresh.index) state.selectedLane = 0;
+    const opTab = beginOp('remove', fresh.name);
     if (!opTab) return;
     const detail = (text) => {
       state.opsByTab.set(opTab, { act: 'remove', detail: text });
       paintOpBusy();
     };
     try {
-      if (lane.running) {
-        detail(`Stopping ${lane.name}`);
-        await invoke('lane.down', ...pin(lane.index)).catch(() => {});
+      if (fresh.running) {
+        detail(`Stopping ${fresh.name}`);
+        await invoke('lane.down', ...pin(fresh.index)).catch(() => {});
       }
-      detail(force ? `Force-removing ${lane.name}` : lane.name);
+      detail(force ? `Force-removing ${fresh.name}` : fresh.name);
       // Uncommitted files get a private snapshot so ⌘Z can bring the lane back whole.
-      const snap = lane.dirty ? await api.invoke('undo.snapshot', ...pin(lane.index)).catch(() => null) : null;
+      const snap = fresh.dirty ? await api.invoke('undo.snapshot', ...pin(fresh.index)).catch(() => null) : null;
       const board = await invoke(
         'lane.remove',
-        ...pin(...(force ? [lane.index, { force: true }] : [lane.index])),
+        ...pin(...(force ? [fresh.index, { force: true }] : [fresh.index])),
       );
-      const undoable = Boolean(lane.head) && (!lane.dirty || Boolean(snap));
+      const undoable = Boolean(fresh.head) && (!fresh.dirty || Boolean(snap));
       if (undoable) {
-        pushUndo(`remove lane ${lane.name}`, tabId, () => invoke('undo.restoreLane', ...pin({
-          path: lane.path, sha: snap?.sha,
-        })), { selectLane: lane.index });
+        pushUndo(`remove lane ${fresh.name}`, tabId, () => invoke('undo.restoreLane', ...pin({
+          path: fresh.path, sha: snap?.sha,
+        })), { selectLane: fresh.index });
       }
       if (settleBoard(tabId, root, board, { selectLane: 0 })) {
-        toast(`Removed worktree for ${lane.name}`, 'ok', { undo: undoable });
+        toast(`Removed worktree for ${fresh.name}`, 'ok', { undo: undoable });
       }
     } catch {
       paint();
@@ -4579,7 +4671,7 @@ async function paintFilePane(pane) {
       <button class="btn" type="button" data-open-external title="Open in ${esc(editorName())}">${iconHTML(editorIcon(), 'sm')}${esc(editorName())}</button>
       <button class="iconbtn file-pane-back" type="button" data-file-pane-back title="Close (back to graph)" aria-label="Close file view">${iconHTML('x')}</button>
     </div>
-    <div class="file-pane-body" role="region" aria-label="${esc(title)}"><div class="fx-empty">Loading…</div></div>`;
+    <div class="file-pane-body" role="region" aria-label="${esc(title)}" aria-busy="true"><div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div><div class="sk h14 w40"></div><div class="sk h14 w80"></div></div></div>`;
   bindFilePaneChrome();
   el.fileStage.querySelector('[data-open-external]')?.addEventListener('click', () => {
     invoke('os.openEditor', openPath).catch(() => {});
@@ -4635,6 +4727,8 @@ async function paintFilePane(pane) {
     if (filePaneStill(pane) && body) {
       body.innerHTML = `<div class="fx-empty">Could not load ${esc(title.toLowerCase())}</div>`;
     }
+  } finally {
+    if (filePaneStill(pane) && body) body.removeAttribute('aria-busy');
   }
 }
 
@@ -4980,11 +5074,16 @@ async function paintChanges() {
       layout.remountChanges();
       restoreChangesTreeScroll(scroll);
     };
-    if (state.changesCache?.sha === token) {
-      renderCommit(state.changesCache.data);
+    const cached = state.changesCache?.sha === token
+      ? state.changesCache.data
+      : (state.prefetchChangesCache?.sha === token ? state.prefetchChangesCache.data : null);
+    if (cached) {
+      state.changesCache = { sha: token, data: cached };
+      renderCommit(cached);
       const pane = activeFilePane();
       if (pane) await paintFilePane(pane);
       else clearFileStage();
+      prefetchNeighborCommitChanges(token);
       return;
     }
     el.changes.innerHTML = `
@@ -4992,7 +5091,7 @@ async function paintChanges() {
         <div class="title">Commit<small>Loading…</small></div>
         <button class="iconbtn" type="button" data-close-changes title="Close" aria-label="Close">${iconHTML('x')}</button>
       </div>
-      <div class="changes-tree"><div class="fx-empty">Loading changes…</div></div>`;
+      <div class="changes-tree" aria-busy="true"><div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div><div class="sk h14 w40"></div></div></div>`;
     el.changes.querySelector('[data-close-changes]')?.addEventListener('click', () => { closeChanges(); paint(); });
     layout.remountChanges();
     const tabId = state.store.activeId;
@@ -5010,6 +5109,7 @@ async function paintChanges() {
       const pane = activeFilePane();
       if (pane) await paintFilePane(pane);
       else clearFileStage();
+      prefetchNeighborCommitChanges(token);
     } catch {
       if (state.changes?.kind === 'commit' && state.changes.sha === token) {
         el.changes.querySelector('.changes-tree').innerHTML = '<div class="fx-empty">Could not load changes</div>';
@@ -5017,6 +5117,28 @@ async function paintChanges() {
       }
     }
   }
+}
+
+/** Background prefetch for the next graph neighbor (one at a time; selection supersedes). */
+let prefetchGen = 0;
+function prefetchNeighborCommitChanges(sha) {
+  const commits = state.board?.commits;
+  if (!commits?.length || !sha) return;
+  const i = commits.findIndex((c) => c.id === sha);
+  if (i < 0) return;
+  const neighbor = commits[i + 1] || commits[i - 1];
+  if (!neighbor || neighbor.isWIP || String(neighbor.id).startsWith('wip-')) return;
+  if (state.changesCache?.sha === neighbor.id) return;
+  const tabId = state.store.activeId;
+  const token = neighbor.id;
+  const gen = ++prefetchGen;
+  invoke('commit.changes', ...pin(token)).then((data) => {
+    if (gen !== prefetchGen) return;
+    if (state.store.activeId !== tabId) return;
+    if (!data?.sha) return;
+    if (state.changes?.kind === 'commit' && state.changes.sha === token) return;
+    state.prefetchChangesCache = { sha: token, data };
+  }).catch(() => {});
 }
 
 function openCommitSheet(lane) {
@@ -7176,13 +7298,22 @@ function cleanupPlan() {
   return planCleanup(state.board);
 }
 
-function openCleanup() {
+async function openCleanup() {
   if (!state.board) {
     toast('Open a repository first', 'bad');
     return;
   }
   if (state.settings.open) state.settings.open = false;
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
+  // Safe-tier classification needs Full cherry readiness — refresh before planning.
+  try {
+    const board = await invoke('board.get', state.board.root, {
+      historyLimit: state.historyLimit || 120,
+      tier: 'full',
+    });
+    if (board) applyBoard(board);
+  } catch { /* toasted; fall through with current board */ }
+  if (!state.board) return;
   const plan = planCleanup(state.board);
   state.cleanup = {
     open: true,
@@ -7625,7 +7756,7 @@ function paletteCommands() {
     {
       id: 'cleanup',
       label: 'Cleanup…',
-      run: () => { closePalette(); openCleanup(); },
+      run: () => { closePalette(); openCleanup().catch(() => {}); },
       when: !!state.board,
       match: ['cleanup', 'clear', 'prune', 'delete branches', 'remove lanes'],
     },
@@ -7897,7 +8028,9 @@ async function refresh({ loud = false } = {}) {
     // #81 / #99 fetch origin at most every 15s so ↓ pull counts track the real remote
     const fetch = Date.now() - (lastFetchAt.get(root) || 0) > 15000;
     if (fetch) lastFetchAt.set(root, Date.now());
-    board = await invoke('board.get', root, { historyLimit: limit, fetch });
+    // Quiet refresh: light tier (status/dirty). Loud / fetch: full (cherry+history+origin).
+    const tier = loud || fetch ? 'full' : 'light';
+    board = await invoke('board.get', root, { historyLimit: limit, fetch, tier });
   } catch { /* toasted */ }
   finally {
     state.refreshingByTab.delete(tabId);

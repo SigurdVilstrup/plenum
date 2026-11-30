@@ -156,7 +156,8 @@ function runSetup(command, cwd, env) {
 }
 
 export async function removeLane(root, laneIndex, { force = false } = {}) {
-  const board = await loadBoard(root);
+  // Mutate gate must use Full tier — Light/Medium never authorize `safe`.
+  const board = await loadBoard(root, { tier: 'full' });
   const lane = board.lanes.find((l) => l.index === laneIndex);
   if (!lane) throw new Error('Lane not found.');
   if (lane.isPrimary) throw new Error('Can’t remove the protected checkout.');

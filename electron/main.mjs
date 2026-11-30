@@ -6,7 +6,7 @@ import os from 'node:os';
 import { loadRepoEnv } from './load-env.mjs';
 import { isPathUnderRepos } from './repo-favicon.mjs';
 import { loadStats } from './git/stats.mjs';
-import { loadBoard, loadCommitChanges, displayPath, setTeamBranch, setBaselines } from './git/board.mjs';
+import { loadBoard, loadCommitChanges, displayPath, setTeamBranch, setBaselines, assertOpenWorktree } from './git/board.mjs';
 import { loadBranchOverview } from './git/branch-overview.mjs';
 import { watchRepo, stopWatch, stopAllWatches } from './git/watch.mjs';
 import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
@@ -453,10 +453,39 @@ ipcMain.handle('feedback.sendViaGh', async (_e, dir) => {
 });
 
 ipcMain.handle('stats.get', (_e, root, scope) => loadStats(root || activePath(), scope));
+/** In-flight board loads keyed by root+tier+historyLimit+fetch. Light never satisfies Full. */
+const boardInflight = new Map();
+function boardCacheKey(root, opts = {}) {
+  const tier = opts.tier === 'light' || opts.tier === 'medium' ? opts.tier : 'full';
+  const limit = Math.max(50, Math.min(5000, Number(opts.historyLimit) || 120));
+  return `${path.resolve(root)}|${tier}|${limit}|${opts.fetch ? 1 : 0}`;
+}
 ipcMain.handle('board.get', async (_e, root, opts) => {
-  const board = await loadBoard(root || activePath(), opts || {});
-  if (board?.root) ensureRepoWatch(board.root);
-  return board;
+  const repo = root || activePath();
+  if (!repo) throw new Error('No repository open.');
+  const o = { ...(opts || {}) };
+  if (!o.tier) o.tier = 'full';
+  const key = boardCacheKey(repo, o);
+  // If a Full for this root+limit is already running, Light/Medium waiters can share it.
+  if (o.tier !== 'full') {
+    const fullKey = boardCacheKey(repo, { ...o, tier: 'full' });
+    if (boardInflight.has(fullKey)) {
+      const board = await boardInflight.get(fullKey);
+      if (board?.root) ensureRepoWatch(board.root);
+      return board;
+    }
+  }
+  if (boardInflight.has(key)) return boardInflight.get(key);
+  const pending = loadBoard(repo, o)
+    .then((board) => {
+      if (board?.root) ensureRepoWatch(board.root);
+      return board;
+    })
+    .finally(() => {
+      if (boardInflight.get(key) === pending) boardInflight.delete(key);
+    });
+  boardInflight.set(key, pending);
+  return pending;
 });
 ipcMain.handle('repo.setTeamBranch', async (_e, name, rootArg) => {
   const root = tabRoot(rootArg);
@@ -718,21 +747,13 @@ ipcMain.handle('file.diff', (_e, ...args) => withRoot(loadFileDiff, ...args));
 ipcMain.handle('file.workingDiff', async (_e, filePath, cwdArg, pin) => {
   const root = (pin && pin.__root) ? tabRoot(pin.__root) : activePath();
   if (!root) throw new Error('No repository open.');
-  const cwd = path.resolve(String(cwdArg || root));
-  const board = await loadBoard(root);
-  if (!board.lanes.some((l) => path.resolve(l.path) === cwd) && cwd !== path.resolve(root)) {
-    throw new Error('Not an open worktree.');
-  }
+  const cwd = await assertOpenWorktree(root, cwdArg || root);
   return loadWorkingDiff(cwd, filePath);
 });
 ipcMain.handle('file.workingShow', async (_e, filePath, cwdArg, pin) => {
   const root = (pin && pin.__root) ? tabRoot(pin.__root) : activePath();
   if (!root) throw new Error('No repository open.');
-  const cwd = path.resolve(String(cwdArg || root));
-  const board = await loadBoard(root);
-  if (!board.lanes.some((l) => path.resolve(l.path) === cwd) && cwd !== path.resolve(root)) {
-    throw new Error('Not an open worktree.');
-  }
+  const cwd = await assertOpenWorktree(root, cwdArg || root);
   return loadWorkingShow(cwd, filePath);
 });
 ipcMain.handle('file.history', (_e, ...args) => withRoot(loadFileHistory, ...args));

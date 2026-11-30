@@ -28,7 +28,7 @@ function laneConfirmReason(lane, teamBranch) {
   if (lane.dirty > 0) {
     bits.push(`${lane.dirty} uncommitted file${lane.dirty === 1 ? '' : 's'}`);
   }
-  if (lane.readiness === 'unmerged') {
+  if (lane.readiness === 'unmerged' || lane.readiness === 'pending') {
     bits.push(`not merged into ${teamBranch || 'team'}`);
   } else if (lane.readiness === 'working' && !lane.dirty) {
     bits.push('working tree not clean');
