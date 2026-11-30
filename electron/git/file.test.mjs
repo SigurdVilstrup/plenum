@@ -45,6 +45,24 @@ test('loadFileDiff: unified hunks for a line add', async () => {
   }
 });
 
+test('loadFileDiff: marks binary patches', async () => {
+  const root = tempRepo();
+  try {
+    fs.writeFileSync(path.join(root, 'bin.dat'), Buffer.from([0, 1, 2, 3]));
+    git(['add', 'bin.dat'], root);
+    git(['commit', '-m', 'bin'], root);
+    fs.writeFileSync(path.join(root, 'bin.dat'), Buffer.from([0, 1, 2, 3, 4]));
+    git(['add', 'bin.dat'], root);
+    git(['commit', '-m', 'bin2'], root);
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+    const diff = await loadFileDiff(root, sha, 'bin.dat');
+    assert.equal(diff.binary, true);
+    assert.equal(diff.hunks.length, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('loadFileDiff: rejects path traversal', async () => {
   const root = tempRepo();
   try {

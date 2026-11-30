@@ -2557,6 +2557,7 @@ async function handleAction(act, lane, url) {
       return openForcePushSheet({ kind: 'lane', lane });
     }
     if (act === 'pull') {
+      if (lane.dirty > 0) setPullPhase('stash');
       return runGit('lane.pull', lane.index, `Pulled ${lane.name} from origin`, 'pull');
     }
     if (act === 'rebase') {
@@ -2609,6 +2610,12 @@ async function handleAction(act, lane, url) {
   } catch { /* toasted */ }
 }
 
+const PULL_PHASE_LABEL = {
+  stash: 'Stashing…',
+  pull: 'Pulling…',
+  pop: 'Restoring…',
+};
+
 function setActionBusy(act, on) {
   document.querySelectorAll(`[data-act="${act}"]`).forEach((btn) => {
     btn.classList.toggle('busy', on);
@@ -2617,10 +2624,26 @@ function setActionBusy(act, on) {
     if (on) {
       if (btn.dataset.busyDisable == null) btn.dataset.busyDisable = btn.disabled ? '1' : '0';
       btn.disabled = true;
+      if (act === 'pull' && btn.dataset.idleHtml == null) btn.dataset.idleHtml = btn.innerHTML;
     } else if (btn.dataset.busyDisable != null) {
       btn.disabled = btn.dataset.busyDisable === '1';
       delete btn.dataset.busyDisable;
+      if (btn.dataset.idleHtml != null) {
+        btn.innerHTML = btn.dataset.idleHtml;
+        delete btn.dataset.idleHtml;
+      }
     }
+  });
+}
+
+/** Update inline Pull busy copy while dirty auto-stash runs (#170). */
+function setPullPhase(phase) {
+  const label = PULL_PHASE_LABEL[phase];
+  if (!label) return;
+  document.querySelectorAll('[data-act="pull"].busy').forEach((btn) => {
+    if (btn.dataset.idleHtml == null) btn.dataset.idleHtml = btn.innerHTML;
+    btn.innerHTML = `${iconHTML('cloud-arrow-down', 'sm')}${esc(label)}`;
+    btn.title = label;
   });
 }
 
@@ -4158,6 +4181,45 @@ function closeChanges() {
   clearFileStage();
 }
 
+/** Instant graph selection without rebuilding rows (#171). */
+function applyGraphCommitSelection(selectedCommit) {
+  if (!el.graph) return;
+  el.graph.querySelectorAll('.row.active-commit').forEach((row) => {
+    row.classList.remove('active-commit');
+    row.style.removeProperty('--row-lane');
+  });
+  if (!selectedCommit) return;
+  let row = null;
+  if (String(selectedCommit).startsWith('wip-')) {
+    row = el.graph.querySelector(`[data-wip-lane="${CSS.escape(String(selectedCommit).slice(4))}"]`);
+  } else {
+    row = el.graph.querySelector(`[data-commit="${CSS.escape(selectedCommit)}"]`);
+  }
+  if (!row) return;
+  row.classList.add('active-commit');
+  const commit = state.board?.commits?.find((c) => c.id === selectedCommit);
+  if (commit && Number.isFinite(commit.lane)) {
+    row.style.setProperty('--row-lane', `var(--lane-${commit.lane})`);
+  }
+}
+
+/** Toggle selected-lane / dim on existing rows when the active lane changes (#171). */
+function applyGraphLaneSelection(laneIndex) {
+  if (!el.graph) return;
+  const commits = state.board?.commits || [];
+  el.graph.querySelectorAll('.row[data-commit], .row[data-wip-lane]').forEach((row) => {
+    let rowLane = null;
+    if (row.dataset.wipLane != null) rowLane = Number(row.dataset.wipLane);
+    else {
+      const hit = commits.find((c) => c.id === row.dataset.commit);
+      if (hit && Number.isFinite(hit.lane)) rowLane = hit.lane;
+    }
+    const on = rowLane === laneIndex;
+    row.classList.toggle('selected-lane', on);
+    row.classList.toggle('dim', !on);
+  });
+}
+
 /** @type {ReturnType<typeof setInterval> | null} */
 let runLogTimer = null;
 let runLogPaintGen = 0;
@@ -4558,7 +4620,11 @@ async function paintFilePane(pane) {
     } else if (mode === 'diff') {
       const data = await invoke('file.diff', ...pin(pane.sha, pane.path));
       if (!filePaneStill(pane) || !body) return;
-      body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks)}</div>`;
+      if (data.binary || data.tooLarge) {
+        body.innerHTML = `<div class="fx-empty">${data.binary ? 'Binary file' : 'Diff too large'}. Use Editor.</div>`;
+      } else {
+        body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks)}</div>`;
+      }
     } else if (mode === 'history') {
       const history = await invoke('file.history', ...pin(pane.path));
       if (!filePaneStill(pane) || !body) return;
@@ -5814,6 +5880,15 @@ function bindLane(root) {
       toast('Needs a run command', 'warn');
       return;
     }
+    const saveBtn = root.querySelector('[data-lane-save]');
+    if (saveBtn?.classList.contains('busy')) return;
+    const setSaveBusy = (on) => {
+      if (!saveBtn) return;
+      saveBtn.classList.toggle('busy', on);
+      saveBtn.disabled = on;
+      saveBtn.setAttribute('aria-busy', on ? 'true' : 'false');
+    };
+    setSaveBusy(true);
     try {
       const board = await invoke('repo.writeManifest', draftToWritePayload(d), state.lane.root);
       state.repoBoards.delete(state.lane.root);
@@ -5842,6 +5917,7 @@ function bindLane(root) {
       toast('Saved .plenum/lane.yaml', 'ok');
       renderSettings();
     } catch { /* toasted */ }
+    finally { setSaveBusy(false); }
   });
   root.querySelector('[data-lane-add-port]')?.addEventListener('click', () => {
     syncLaneDraftFromDom(root);
@@ -6180,6 +6256,15 @@ function bindSetup(root) {
       toast('Needs a run: line', 'warn');
       return;
     }
+    const writeBtn = root.querySelector('[data-write]');
+    if (writeBtn?.classList.contains('busy')) return;
+    const setWriteBusy = (on) => {
+      if (!writeBtn) return;
+      writeBtn.classList.toggle('busy', on);
+      writeBtn.disabled = on;
+      writeBtn.setAttribute('aria-busy', on ? 'true' : 'false');
+    };
+    setWriteBusy(true);
     try {
       const board = await invoke('repo.acceptManifest', s.proposedYaml, s.root);
       state.repoBoards.delete(s.root);
@@ -6188,6 +6273,7 @@ function bindSetup(root) {
       toast('Wrote .plenum/lane.yaml', 'ok');
       openSettings('lane');
     } catch { /* toasted */ }
+    finally { setWriteBusy(false); }
   });
 }
 
@@ -8123,6 +8209,11 @@ async function boot() {
       refresh().catch(() => {});
     });
   }
+  if (typeof api?.onOpProgress === 'function') {
+    api.onOpProgress((payload) => {
+      if (payload?.act === 'pull' && payload.phase) setPullPhase(payload.phase);
+    });
+  }
   if (typeof ResizeObserver !== 'undefined' && el.titlebar) {
     const ro = new ResizeObserver(() => syncSearchCollapse());
     ro.observe(el.titlebar);
@@ -8174,11 +8265,25 @@ el.graph.addEventListener('click', (e) => {
     const lane = laneByIndex(Number(wip.dataset.wipLane));
     if (!lane) return;
     const closing = state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index;
+    const laneChanged = state.selectedLane !== lane.index;
     state.selectedLane = lane.index;
     clearFileStage();
-    if (closing) closeChanges();
-    else state.changes = { kind: 'wip', laneIndex: lane.index };
-    paint();
+    if (closing) {
+      closeChanges();
+      applyGraphCommitSelection(null);
+      paint();
+      return;
+    }
+    state.changes = { kind: 'wip', laneIndex: lane.index };
+    state.changesPaintKey = '';
+    state.changesTreePaintKey = '';
+    applyGraphCommitSelection(`wip-${lane.index}`);
+    if (laneChanged) {
+      applyGraphLaneSelection(lane.index);
+      paintPanel();
+      paintHeader();
+    }
+    paintChanges();
     return;
   }
   const commit = e.target.closest('[data-commit]');
@@ -8186,9 +8291,17 @@ el.graph.addEventListener('click', (e) => {
     const sha = commit.dataset.commit;
     const closing = state.changes?.kind === 'commit' && state.changes.sha === sha;
     clearFileStage();
-    if (closing) closeChanges();
-    else state.changes = { kind: 'commit', sha };
-    paint();
+    if (closing) {
+      closeChanges();
+      applyGraphCommitSelection(null);
+      paint();
+      return;
+    }
+    state.changes = { kind: 'commit', sha };
+    state.changesPaintKey = '';
+    state.changesTreePaintKey = '';
+    applyGraphCommitSelection(sha);
+    paintChanges();
   }
 });
 el.graph.addEventListener('contextmenu', (e) => {

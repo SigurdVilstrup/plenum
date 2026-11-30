@@ -639,7 +639,11 @@ ipcMain.handle('lane.remove', (_e, ...args) => withRoot(async (root, idx, opts) 
 ipcMain.handle('lane.commit', (_e, ...args) => withRoot(ops.commitLane, ...args));
 ipcMain.handle('lane.revert', (_e, ...args) => withRoot(ops.revertLaneChanges, ...args));
 ipcMain.handle('lane.push', (_e, ...args) => withRoot(ops.pushLane, ...args));
-ipcMain.handle('lane.pull', (_e, ...args) => withRoot(ops.pullLane, ...args));
+ipcMain.handle('lane.pull', (e, ...args) => withRoot((root, laneIndex) => ops.pullLane(root, laneIndex, {
+  onProgress: (phase) => {
+    try { e.sender.send('op.progress', { act: 'pull', phase }); } catch { /* gone */ }
+  },
+}), ...args));
 ipcMain.handle('lane.rebase', async (_e, ...args) => {
   try {
     return await withRoot(ops.rebaseLane, ...args);

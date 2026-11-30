@@ -269,20 +269,21 @@ export async function loadCommitChanges(repoPath, sha) {
   if (!/^[0-9a-f]{7,40}$/i.test(id)) throw new Error('Invalid commit.');
   const metaRaw = (await git(['log', '-1', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct', id], cwd)).trim();
   const [full, short, subject, author, ct] = metaRaw.split('\x1f');
+  if (!full) throw new Error('Invalid commit.');
   const authoredAt = parseInt(ct, 10) || 0;
-  let statusMap = new Map();
-  try {
-    const ns = await git(['diff-tree', '--no-commit-id', '--name-status', '-r', '-m', '--root', full], cwd);
-    for (const line of ns.split(/\n/).filter(Boolean)) {
-      const [code, ...paths] = line.split('\t');
-      let file = paths[paths.length - 1] || '';
-      statusMap.set(file, code.startsWith('R') || code.startsWith('C') ? code[0] : code);
-    }
-  } catch { /* empty */ }
-  let stats = new Map();
-  try {
-    stats = parseNumstat(await git(['diff-tree', '--no-commit-id', '--numstat', '-r', '-m', '--root', full], cwd));
-  } catch { /* empty */ }
+  // name-status + numstat in parallel (git show drops numstat when both flags are set).
+  const [nsText, numText] = await Promise.all([
+    git(['diff-tree', '--no-commit-id', '--name-status', '-r', '-m', '--root', full], cwd).catch(() => ''),
+    git(['diff-tree', '--no-commit-id', '--numstat', '-r', '-m', '--root', full], cwd).catch(() => ''),
+  ]);
+  const statusMap = new Map();
+  for (const line of String(nsText || '').split(/\n/).filter(Boolean)) {
+    const [code, ...paths] = line.split('\t');
+    let file = paths[paths.length - 1] || '';
+    if (!file) continue;
+    statusMap.set(file, code.startsWith('R') || code.startsWith('C') ? code[0] : code);
+  }
+  const stats = parseNumstat(numText);
   const paths = new Set([...statusMap.keys(), ...stats.keys()]);
   const files = [...paths].filter(Boolean).sort().map((file) => {
     const code = statusMap.get(file) || 'M';
