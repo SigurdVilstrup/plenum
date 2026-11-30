@@ -2040,7 +2040,7 @@ function openRebaseDropMenu(x, y, fromName, ontoName) {
     return;
   }
   const { menu, add, addSep } = ctxMenuAt(x, y);
-  add(`Rebase ${lane.name} onto ${onto.name}`, () => runConflictable(
+  add(`Rebase ${lane.name} on ${onto.name}`, () => runConflictable(
     'lane.rebase',
     lane,
     onto.name,
@@ -3697,7 +3697,7 @@ function openBranchCtxMenu(x, y, name) {
   if (canRename) add('Rename…', () => openRenameBranchSheet(br), { icon: 'pencil-simple' });
   // #163 rebase: selected tip onto this row, or this row’s own tip onto…
   if (lane && !lane.isPrimary && lane.branch !== br.name) {
-    add(`Rebase ${lane.name} onto this`, () => runConflictable('lane.rebase', lane, br.name, 'rebase',
+    add(`Rebase ${lane.name} on ${br.name}`, () => runConflictable('lane.rebase', lane, br.name, 'rebase',
       `Rebased ${lane.name} onto ${br.name}`), { icon: 'arrow-counter-clockwise' });
   }
   if (br.hasLane && br.laneIndex !== 0) {
