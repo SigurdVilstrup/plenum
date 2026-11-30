@@ -5,7 +5,7 @@ const ALLOWED = new Set([
   'tabs.listImages', 'tabs.setImage', 'tabs.reorder', 'tabs.restore',
   'undo.snapshot', 'undo.restorePaths', 'undo.restoreLane', 'undo.uncommit', 'undo.restoreBranch',
   'edit.native', 'clipboard.write',
-  'board.get', 'stats.get', 'repo.refresh', 'repo.doctor', 'repo.acceptManifest', 'repo.getManifest', 'repo.writeManifest', 'repo.setTeamBranch', 'repo.setBaselines',
+  'board.get', 'stats.get', 'repo.refresh', 'repo.doctor', 'repo.acceptManifest', 'repo.getManifest', 'repo.writeManifest', 'repo.allowlistPort', 'repo.setTeamBranch', 'repo.setBaselines',
   'os.pickFolder', 'os.reveal', 'os.openExternal', 'os.openEditor', 'os.openTerminal', 'os.displayPath', 'os.platform',
   'lane.create', 'lane.remove', 'lane.commit', 'lane.revert', 'lane.push', 'lane.pull',
   'lane.rebase', 'lane.merge', 'lane.finish', 'lane.repair', 'lane.conflicts',
@@ -44,6 +44,11 @@ contextBridge.exposeInMainWorld('plenum', {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('repo.changed', handler);
     return () => ipcRenderer.removeListener('repo.changed', handler);
+  },
+  onOpProgress: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('op.progress', handler);
+    return () => ipcRenderer.removeListener('op.progress', handler);
   },
   setZoom: (f) => webFrame.setZoomFactor(Math.min(1.25, Math.max(0.8, Number(f) || 1))),
 });

@@ -43,16 +43,26 @@ function parseUnifiedHunks(patch) {
   return hunks;
 }
 
+const DIFF_TOO_LARGE = 1_500_000;
+
 /** Unified diff hunks for `filePath` as of commit `sha`. */
 export async function loadFileDiff(repoPath, sha, filePath) {
   const cwd = path.resolve(repoPath);
   const id = String(sha || '').trim();
   if (!/^[0-9a-f]{7,40}$/i.test(id)) throw new Error('Invalid commit.');
   const safe = assertSafeRepoPath(filePath);
-  const full = (await git(['rev-parse', id], cwd)).trim();
-  // --format= drops commit message; patch only for this path
-  const patch = await git(['show', '--format=', '--unified=3', full, '--', safe], cwd);
-  return { sha: full, path: safe, hunks: parseUnifiedHunks(patch) };
+  // One process: resolve sha + patch. --format= drops the commit message.
+  const raw = await git(['show', '--format=%H', '--unified=3', id, '--', safe], cwd);
+  const nl = raw.indexOf('\n');
+  const full = (nl === -1 ? raw : raw.slice(0, nl)).trim();
+  const patch = nl === -1 ? '' : raw.slice(nl + 1);
+  if (Buffer.byteLength(patch, 'utf8') > DIFF_TOO_LARGE) {
+    return { sha: full || id, path: safe, hunks: [], tooLarge: true };
+  }
+  if (/^Binary files /m.test(patch) || patch.includes('\0')) {
+    return { sha: full || id, path: safe, hunks: [], binary: true };
+  }
+  return { sha: full || id, path: safe, hunks: parseUnifiedHunks(patch) };
 }
 
 /**

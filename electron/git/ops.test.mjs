@@ -186,12 +186,14 @@ test('dirty pull auto-stashes and restores (#153)', async () => {
   let board = await loadBoard(root);
   assert.ok(board.lanes[0].dirty, 'primary should be dirty before pull');
   assert.ok(board.lanes[0].behind >= 1);
-  board = await ops.pullLane(root, 0);
+  const phases = [];
+  board = await ops.pullLane(root, 0, { onProgress: (p) => phases.push(p) });
   assert.equal(board.lanes[0].behind, 0);
   assert.ok(board.lanes[0].dirty, 'uncommitted file restored after pull');
   assert.equal(board.stashCount || 0, 0, 'auto-stash should be popped');
   assert.ok(fs.existsSync(path.join(root, 'local-wip.txt')));
   assert.ok(fs.existsSync(path.join(root, 'remote-dirty.txt')));
+  assert.deepEqual(phases, ['stash', 'pull', 'pop']);
 });
 
 test('stash and pop uncommitted', async () => {

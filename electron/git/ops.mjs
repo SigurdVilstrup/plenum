@@ -251,18 +251,21 @@ export async function pushLane(root, laneIndex, opts = {}) {
   return loadBoard(root);
 }
 
-export async function pullLane(root, laneIndex) {
+export async function pullLane(root, laneIndex, opts = {}) {
   const board = await loadBoard(root);
   const lane = laneOrPrimary(board, laneIndex);
   const ref = lane.isPrimary ? board.teamBranch : lane.branch;
   if (!ref) throw new Error('Can’t pull a detached HEAD.');
+  const onProgress = typeof opts?.onProgress === 'function' ? opts.onProgress : null;
   // Dirty trees auto-stash then pop so pull never dead-ends (#153), same idea as checkout (#136).
   let stashed = false;
   if (lane.dirty > 0) {
+    onProgress?.('stash');
     await git(['stash', 'push', '-u', '-m', `plenum: pull ${ref}`], lane.path);
     stashed = true;
   }
   try {
+    onProgress?.('pull');
     // Pass origin + ref explicitly. Bare `git pull --ff-only` depends on
     // upstream tracking and can no-op while origin/<team> is still ahead.
     await git(['pull', '--ff-only', 'origin', ref], lane.path);
@@ -277,6 +280,7 @@ export async function pullLane(root, laneIndex) {
     throw new Error(`${msg}\nTry Rebase onto main instead.`);
   } finally {
     if (stashed) {
+      onProgress?.('pop');
       try {
         await git(['stash', 'pop', 'stash@{0}'], lane.path);
       } catch {
