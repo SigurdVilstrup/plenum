@@ -111,6 +111,39 @@ function parseWorktrees(text) {
   return out;
 }
 
+/** Resolve repo toplevel + porcelain worktrees (cheap allowlist for WIP file IPC). */
+export async function listWorktrees(repoPath) {
+  const opened = path.resolve(repoPath);
+  const top = (await git(['rev-parse', '--show-toplevel'], opened)).trim();
+  const trees = parseWorktrees(await git(['worktree', 'list', '--porcelain'], top));
+  return { top, trees };
+}
+
+/** Ensure cwd is a worktree of root — never call full loadBoard for this. */
+export async function assertOpenWorktree(root, cwdArg) {
+  const cwd = fs.realpathSync.native(path.resolve(String(cwdArg || root)));
+  const { top, trees } = await listWorktrees(root);
+  const rootAbs = fs.realpathSync.native(path.resolve(top));
+  if (cwd === rootAbs || trees.some((t) => fs.realpathSync.native(path.resolve(t.path)) === cwd)) {
+    return cwd;
+  }
+  throw new Error('Not an open worktree.');
+}
+
+async function mapPool(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  }
+  const n = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: n }, () => worker()));
+  return out;
+}
+
 async function branchExists(name, cwd) {
   if (!name) return false;
   return (await gitOk(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${name}`], cwd))
@@ -242,7 +275,7 @@ export function parseNumstat(text) {
   return out;
 }
 
-async function enrichDirtyFiles(cwd, files) {
+async function enrichDirtyFiles(cwd, files, { contentCounts = true } = {}) {
   if (!files.length) return files;
   let stats = new Map();
   try {
@@ -250,7 +283,7 @@ async function enrichDirtyFiles(cwd, files) {
   } catch { /* empty or no HEAD */ }
   return files.map((f) => {
     let s = stats.get(f.path);
-    if (!s && f.code === '??') {
+    if (!s && f.code === '??' && contentCounts) {
       try {
         const raw = fs.readFileSync(path.join(cwd, f.path), 'utf8');
         s = { added: raw.length ? raw.split(/\n/).length : 0, deleted: 0 };
@@ -642,7 +675,16 @@ async function history(cwd, lanes, team, teamRef, { limit = 120 } = {}) {
   return { rows, scanned: raw.split("\x1e").filter(Boolean).length };
 }
 
-export async function loadBoard(repoPath, { historyLimit = 120, fetch = false } = {}) {
+/**
+ * @param {object} [opts]
+ * @param {number} [opts.historyLimit]
+ * @param {boolean} [opts.fetch]
+ * @param {'light'|'medium'|'full'} [opts.tier] full = history+cherry+origin; medium skips cherry+origin;
+ *   light also skips untracked content line-counts and history (caller keeps prior commits).
+ *   Light/Medium never emit readiness `safe` — mutate paths must call tier full.
+ */
+export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, tier = 'full' } = {}) {
+  const tierName = tier === 'light' || tier === 'medium' ? tier : 'full';
   const opened = path.resolve(repoPath);
   const inside = (await git(['rev-parse', '--is-inside-work-tree'], opened)).trim();
   if (inside !== 'true') throw new Error(`${opened} is not a git repository.`);
@@ -672,15 +714,22 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false } 
 
   const agents = await runningAgents();
   const treePaths = trees.map((t) => t.path);
-  const lanes = [];
-  for (let index = 0; index < trees.length; index++) {
-    const tree = trees[index];
+  const contentCounts = tierName === 'full';
+  const wantCherry = tierName === 'full';
+  const wantHistory = tierName !== 'light';
+  const wantOrigin = tierName === 'full' || fetch;
+
+  const lanes = await mapPool(trees, 6, async (tree, index) => {
     const branch = tree.branch;
     const onTeam = branch === team;
     let dirtyFiles = [];
     try {
       // -uall: list every untracked file (not just the parent dir), so Diff/Read can open each path
-      dirtyFiles = await enrichDirtyFiles(tree.path, parseDirty(await git(['status', '--porcelain', '-uall'], tree.path)));
+      dirtyFiles = await enrichDirtyFiles(
+        tree.path,
+        parseDirty(await git(['status', '--porcelain', '-uall'], tree.path)),
+        { contentCounts },
+      );
     } catch { /* empty */ }
     const dirty = dirtyFiles.length;
     const behind = hasCommit && tree.head ? await countRange(`HEAD..${teamRef}`, tree.path) : 0;
@@ -688,18 +737,21 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false } 
     const unpushed = hasCommit && tree.head ? await countUnpushed(branch, teamRef, tree.path) : 0;
     const tip = tree.head ? await tipInfo(tree.path) : null;
     const clean = dirty === 0;
-    // Local or origin team tip for "merged"; origin for behind/ahead.
-    const merged = clean && branch && branch !== team
-      && (await isPatchMerged(branch, team, tree.path) || await isPatchMerged(branch, teamRef, tree.path));
-    const readiness = index === 0
-      ? 'protected'
-      : dirty > 0
-        ? 'working'
-        : merged
-          ? 'safe'
-          : 'unmerged';
+    let readiness;
+    if (index === 0) {
+      readiness = 'protected';
+    } else if (dirty > 0) {
+      readiness = 'working';
+    } else if (!wantCherry) {
+      // Never emit safe without cherry — UI may retain prior Full readiness for same head.
+      readiness = 'pending';
+    } else {
+      const merged = Boolean(branch && branch !== team
+        && (await isPatchMerged(branch, team, tree.path) || await isPatchMerged(branch, teamRef, tree.path)));
+      readiness = merged ? 'safe' : 'unmerged';
+    }
     const alert = index === 0 && (dirty > 0 || !onTeam || ahead > 0);
-    lanes.push({
+    return {
       index,
       name: branch ?? '(detached)',
       path: tree.path,
@@ -721,24 +773,28 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false } 
       agents: agentsInLane(tree.path, agents, treePaths),
       prepared: isLanePrepared(manifest, tree.path, index === 0),
       ...laneStatus(manifest, index, getProc(top, index), getLastTest(top, index)),
-    });
-  }
+    };
+  });
 
   let branches = [];
-  try {
-    branches = await listBranches(top, lanes, team, teamRef, extraBaselines);
-  } catch { /* empty */ }
+  if (tierName !== 'light') {
+    try {
+      branches = await listBranches(top, lanes, team, teamRef, extraBaselines);
+    } catch { /* empty */ }
+  }
 
   let origin = { name: null, url: '', display: '', status: 'unknown', detail: '' };
-  try {
-    origin = await probeOrigin(top);
-  } catch { /* empty */ }
+  if (wantOrigin) {
+    try {
+      origin = await probeOrigin(top);
+    } catch { /* empty */ }
+  }
 
   const limit = Math.max(50, Math.min(5000, Number(historyLimit) || 120));
   let commits = [];
   let historyHasMore = false;
   let historyLimitUsed = limit;
-  if (hasCommit) {
+  if (wantHistory && hasCommit) {
     const hist = await history(top, lanes, team, teamRef, { limit });
     commits = hist.rows;
     historyHasMore = hist.scanned >= limit && limit < 5000;
@@ -778,13 +834,14 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false } 
       }
       : null,
     readAt: Date.now(),
+    tier: tierName,
     stashCount,
     stashes,
     historyLimit: historyLimitUsed,
     historyHasMore,
     origin,
     lanes,
-    branches,
-    commits,
+    branches: tierName === 'light' ? undefined : branches,
+    commits: wantHistory ? commits : undefined,
   };
 }

@@ -1131,6 +1131,8 @@ a.iconbtn,
 
 .diff-hunk {
   margin-top: 8px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
 }
 
 .diff-hunk-head {
@@ -2367,6 +2369,8 @@ a.navitem.back {
 }
 
 .row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--row-h);
   display: grid;
   grid-template-columns: var(--graph-tracks);
   gap: var(--graph-col-gap);
