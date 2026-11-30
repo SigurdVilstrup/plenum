@@ -2405,10 +2405,23 @@ body.is-row-resizing * {
   min-width: 0;
 }
 
-/* #156 divider under pinned tips */
+/* #166 sticky pin zone — opaque + z-index so scrolled rows stay underneath */
+.window.app .panel .branch-pins {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  /* 1px matches .branch-list gap so space under the divider stays even once stuck */
+  padding-bottom: 1px;
+  background: var(--surface-1);
+}
+/* #156 divider under pinned tips; #166 even vertical padding */
 .window.app .panel .branch-pin-divider {
   height: 0;
-  margin: 6px 10px 4px;
+  margin: 6px 10px;
   border: 0;
   border-top: 1px solid var(--hairline-strong, var(--hairline));
 }

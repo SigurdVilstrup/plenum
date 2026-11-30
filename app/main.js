@@ -2239,10 +2239,14 @@ function renderBranchListHTML(branches, board, selectedLane, refreshing = false,
     ...singles.map((s) => ({ kind: 'single', sort: s.label, ...s })),
     ...[...folders.keys()].map((key) => ({ kind: 'folder', sort: key, key, items: folders.get(key) })),
   ].sort((a, b) => (a.kind === b.kind ? a.sort.localeCompare(b.sort) : (a.kind === 'folder') === foldersFirst ? -1 : 1));
-  const parts = pinned.map((br) => branchRowHTML(br, br.short || br.name.replace(/^origin\//, ''), board, selectedLane, refreshing, true));
-  // #156 hairline under pinned block so the pin zone is obvious.
-  if (pinned.length && (singles.length || folders.size)) {
-    parts.push('<div class="branch-pin-divider" role="separator" aria-label="Pinned branches"></div>');
+  const parts = [];
+  // #166 sticky pin zone: pins (+ #156 divider) stay at the top while the list scrolls.
+  if (pinned.length) {
+    const pinParts = pinned.map((br) => branchRowHTML(br, br.short || br.name.replace(/^origin\//, ''), board, selectedLane, refreshing, true));
+    if (singles.length || folders.size) {
+      pinParts.push('<div class="branch-pin-divider" role="separator" aria-label="Pinned branches"></div>');
+    }
+    parts.push(`<div class="branch-pins">${pinParts.join('')}</div>`);
   }
   for (const entry of entries) {
     if (entry.kind === 'single') {

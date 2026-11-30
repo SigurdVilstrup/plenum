@@ -1,49 +1,51 @@
-# Feature plan: landing-polish
+# Feature plan: sticky-pins
 
 ## Goal
 
-Land the stacked-hero plenum.sh layout (shot under title, one-viewport fade, Why expand) and clear the review pass: fresh board shot, four equal USPs, mobile product image, tighter copy, mark/fade/CTA/a11y polish, and a quiet docs exit.
+Pinned branches in Local / Remote stay visible at the top of their list while the rest scrolls (#166), and the hairline under the pin block has even padding so the pin zone reads clean against the rest of the rail.
 
 ## User-visible behavior
 
-- Happy path (desktop ≥960): copy + CTA; board shot under it fading into canvas; no page scroll. Why Plenum expands four USP columns between CTA and shot, unlocks scroll, lifts fade.
-- Happy path (mobile): centered copy, Send download link, cropped board shot under CTA (no longer shot-less).
-- Empty / first-run: n/a (static site).
-- Errors: version feed still silent on failure; Windows SmartScreen note one quiet line under the button.
-- Keyboard: Enter downloads (desktop); Escape closes platform menu and Why; split menu arrow/Home/End; lavender focus rings on primary buttons; brand is a home link.
+- Happy path: with one or more pinned tips, scroll Local or Remote — pins (and the divider under them) stay stuck to the top of that list body; unpinned tips/folders scroll underneath.
+- Empty / first-run: no pins → no sticky block, no divider (unchanged).
+- Errors / conflicts: n/a (pure chrome).
+- Keyboard / shortcuts: pin/unpin stays right-click only; sticky does not change focus order beyond wrapping pins in a container (rows remain the same buttons).
 
 ## Scope
 
 | In | Out |
 | --- | --- |
-| `site/index.html` layout, copy, a11y, motion | FAQ question phrasing (#8) |
-| Fresh `site/board.jpg` from current app | Chasing avoid-ai purple scanner |
-| Optional quiet Docs/README link | New marketing sections / footer redesign |
+| Sticky wrapper around pinned rows + divider in Local/Remote lists | Changing pin/unpin behavior or storage |
+| Even divider padding (fix #156 `6px 10px 4px` asymmetry) | Sticky across the whole panel (Lanes/Worktrees headers) |
+| Opaque sticky background matching the rail | New pin UI chrome, shadows, fades, badges |
 
 ## Touch list
 
-- `site/index.html` — composition, Why (4 USPs), mobile shot, mark field, fade, typing/CTA order, keyboard, focus, brand link, Windows note, docs link
-- `site/board.jpg` — recapture
-- `.plenum/PLAN.md` — this plan
+- `app/main.js` — `renderBranchListHTML`: wrap pinned rows (+ divider when present) in `.branch-pins`
+- `app/styles/app.css` — `.branch-pins`: `position: sticky; top: 0; z-index: 1; background: var(--surface-1); display: flex; flex-direction: column; gap: 1px` (match `.branch-list` so pin-row density does not collapse); even `.branch-pin-divider` margins (`6px 10px`, keep horizontal inset)
+- tests — none new expected (render is string HTML in the renderer); cover via `npm test` / `feature-check` + manual scroll
+- docs — none (issue closes the ask)
 
 ## Risks
 
-- Recapture needs a runnable Plenum + interesting board; fall back to best available smoke/demo repo.
-- `:has(.panel.open)` scroll lock — modern browsers only; older browsers keep scroll (acceptable).
-- DOM reorder of Why vs shot must match visual + SR.
+- Regressions: opaque `surface-1` **and** `z-index: 1` required — later siblings in a flex column paint above earlier ones, so scrolled unpinned rows would cover the sticky block without a stacking context.
+- Wrapper must keep `display: flex; flex-direction: column; gap: 1px` or the 1px between pinned rows collapses.
+- Many pins: sticky block can fill most of a short list body — acceptable; leave a usable scroll strip for unpinned tips; do not add max-height/scroll inside pins unless it becomes a real complaint.
+- Nested scroll: sticky is relative to `.branch-list` (`overflow: auto`), not the outer `.panel-scroll` — correct for “stick while this list scrolls.”
+- Lane / protected assumptions: feature lane only; no electron/MCP changes.
+- MCP / CLI surface: none.
 
 ## Verify
 
-- [ ] Desktop closed: no scroll, soft bottom fade, CTA visible before typing finishes
-- [ ] Why open: four equal columns, scroll unlocked, fade off, Escape closes
-- [ ] Mobile width: shot visible under CTA
-- [ ] Split menu keyboard + focus rings
-- [ ] Visual pass screenshots shown to user
-- [ ] `feature-check` / avoid-ai on site (ignore known brand purple if needed)
+- [x] Sticky CSS fixture scrolled under pins — thread render
+- [x] Lane Electron (smoke-repo): pin `main` + `feat/alpha`, scroll Local — `stuck: true`, divider `6px 10px`
+- [ ] Remote sticky (same CSS path; not separately exercised)
+- [x] Divider spacing even (`6px 10px`)
+- [x] Opaque `surface-1` + z-index (pins stayed at listTop while scrollTop moved)
+- [x] `npm test` (369 pass) on the lane
+- [x] `feature-check --skip-test`: lane-surface ok; avoid-ai hits pre-existing
+- [ ] Context menu pin/unpin + checkout on sticky rows (handlers unchanged; light smoke only)
 
-## Decisions (pinned)
+## Open questions
 
-- Four USPs (drop “More than one repo”); keep claim-style headings, not questions.
-- Collapse gloss + sub into one supporting line where possible.
-- CTA / foot visible immediately; type only the headline.
-- Docs: GitHub README link next to GH icon (quiet).
+- None blocking — even vertical divider margin (`6px 10px`) is the default; adjust after visual pass if it still feels tight.
