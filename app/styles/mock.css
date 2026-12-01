@@ -2380,6 +2380,10 @@ a.navitem.back {
   color: var(--ink);
   transition: background 120ms ease, color 120ms ease;
 }
+/* content-visibility size/paint containment clips overflow; +N menus paint below the row. */
+.row:has(.ref-more) {
+  content-visibility: visible;
+}
 
 .row .labels {
   display: flex;
