@@ -666,6 +666,8 @@ ipcMain.handle('lane.remove', (_e, ...args) => withRoot(async (root, idx, opts) 
   return board;
 }, ...args));
 ipcMain.handle('lane.commit', (_e, ...args) => withRoot(ops.commitLane, ...args));
+ipcMain.handle('lane.stage', (_e, ...args) => withRoot(ops.stageLaneFiles, ...args));
+ipcMain.handle('lane.unstage', (_e, ...args) => withRoot(ops.unstageLaneFiles, ...args));
 ipcMain.handle('lane.revert', (_e, ...args) => withRoot(ops.revertLaneChanges, ...args));
 ipcMain.handle('lane.push', (_e, ...args) => withRoot(ops.pushLane, ...args));
 ipcMain.handle('lane.pull', (e, ...args) => withRoot((root, laneIndex) => ops.pullLane(root, laneIndex, {

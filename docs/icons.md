@@ -32,6 +32,8 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Select worktree | `tree-structure` | Tip already checked out in a worktree |
 | Open as lane | `play` | Same metaphor as Start |
 | New lane | `plus` | Section add control |
+| Stage file / all | `plus` | Unstaged section and file rows |
+| Unstage file / all | `minus` | Staged section and file rows |
 | Branch / tip mark | `git-branch` | Local list rows |
 | Remote tip mark | `cloud-arrow-down` | |
 | Pin / Unpin | `push-pin` | |

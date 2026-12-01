@@ -2251,6 +2251,17 @@ body.is-row-resizing * {
 .window.app .body.is-busy {
   cursor: progress;
 }
+/* #173 Keep changes / file panes interactive while a graph op shows progress. */
+.window.app .body.is-busy .changes,
+.window.app .body.is-busy .file-stage {
+  cursor: auto;
+}
+.window.app .body.is-busy .changes .fx-file,
+.window.app .body.is-busy .changes .fx-folder,
+.window.app .body.is-busy .changes .fx-stage-act,
+.window.app .body.is-busy .changes button {
+  cursor: pointer;
+}
 .window.app .panel.is-refreshing {
   cursor: progress;
 }
@@ -2444,10 +2455,10 @@ body.is-row-resizing * {
   padding-bottom: 1px;
   background: var(--surface-1);
 }
-/* #156 divider under pinned tips; #166 even vertical padding */
+/* #156 divider under pinned tips; #175 tighter padding (hairline only, no card shadow) */
 .window.app .panel .branch-pin-divider {
   height: 0;
-  margin: 6px 10px;
+  margin: 2px 10px 3px;
   border: 0;
   border-top: 1px solid var(--hairline-strong, var(--hairline));
 }

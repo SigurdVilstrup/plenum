@@ -196,6 +196,58 @@ function selectedDirtyPaths(lane, paths) {
   return requested;
 }
 
+function dirtyHasUnstaged(code) {
+  const c = String(code || '  ');
+  if (c === '??' || c === '!') return true;
+  return (c[1] || ' ') !== ' ';
+}
+
+function dirtyHasStaged(code) {
+  const x = String(code || '  ')[0];
+  return x !== ' ' && x !== '?';
+}
+
+/** Stage paths into the index. Empty/omitted paths → every file with an unstaged side. */
+export async function stageLaneFiles(root, laneIndex, paths) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  const status = await conflictStatusAt(lane.path);
+  if (status.operation) throw new Error(`Can’t stage while ${status.operation} is in progress. Resolve conflicts first.`);
+  const dirty = lane.dirtyFiles || [];
+  const selected = (paths == null || (Array.isArray(paths) && paths.length === 0))
+    ? dirty.filter((f) => dirtyHasUnstaged(f.code)).map((f) => f.path)
+    : selectedDirtyPaths(lane, paths);
+  if (!selected.length) return board;
+  await git(['add', '--', ...selected], lane.path);
+  return loadBoard(root);
+}
+
+/** Unstage paths from the index. Empty/omitted paths → every file with a staged side. */
+export async function unstageLaneFiles(root, laneIndex, paths) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  const status = await conflictStatusAt(lane.path);
+  if (status.operation) throw new Error(`Can’t unstage while ${status.operation} is in progress. Resolve conflicts first.`);
+  const dirty = lane.dirtyFiles || [];
+  let selected = (paths == null || (Array.isArray(paths) && paths.length === 0))
+    ? dirty.filter((f) => dirtyHasStaged(f.code)).map((f) => f.path)
+    : selectedDirtyPaths(lane, paths);
+  // Only paths that still have an index side — avoid noisy restore on pure worktree dirt.
+  if (selected.length) {
+    const staged = new Set(dirty.filter((f) => dirtyHasStaged(f.code)).map((f) => f.path));
+    selected = selected.filter((p) => staged.has(p));
+  }
+  if (!selected.length) return board;
+  await git(['restore', '--staged', '--', ...selected], lane.path);
+  return loadBoard(root);
+}
+
+/**
+ * Commit.
+ * - `paths` omitted/null → stage all dirty then commit (graph WIP / tests).
+ * - `paths` [] → commit the index only (changes panel with staging UI).
+ * - `paths` […] → path-scoped add + commit.
+ */
 export async function commitLane(root, laneIndex, message, paths) {
   const board = await loadBoard(root);
   const lane = laneOrPrimary(board, laneIndex);
@@ -203,13 +255,23 @@ export async function commitLane(root, laneIndex, message, paths) {
   if (status.operation) throw new Error(`Can’t commit while ${status.operation} is in progress. Resolve conflicts first.`);
   const msg = (message || '').trim();
   if (!msg) throw new Error('Commit message required.');
-  const selected = selectedDirtyPaths(lane, paths);
-  if (selected.length) {
-    await git(['add', '--', ...selected], lane.path);
-    await git(['commit', '-m', msg, '--', ...selected], lane.path);
-  } else {
+  if (paths === undefined || paths === null) {
     await git(['add', '-A'], lane.path);
     await git(['commit', '-m', msg], lane.path);
+  } else if (!paths.length) {
+    try {
+      await git(['commit', '-m', msg], lane.path);
+    } catch (e) {
+      const text = e?.message || String(e);
+      if (/nothing to commit|no changes added|nothing added to commit/i.test(text)) {
+        throw new Error('Nothing staged to commit. Stage files with + first.');
+      }
+      throw e;
+    }
+  } else {
+    const selected = selectedDirtyPaths(lane, paths);
+    await git(['add', '--', ...selected], lane.path);
+    await git(['commit', '-m', msg, '--', ...selected], lane.path);
   }
   return loadBoard(root);
 }

@@ -889,24 +889,54 @@ a.iconbtn,
   padding: 6px 6px 10px;
 }
 
-/* #155 Staged / Unstaged groups inside Uncommitted */
+/* #155 Staged / Unstaged groups; #177 independent scroll + resize */
+.changes-tree:has(.changes-split) {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+.changes-tree .changes-split {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+}
+
 .changes-tree .fx-section {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-height: 72px;
+  overflow: hidden;
 }
 
-.changes-tree .fx-section + .fx-section {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--hairline);
+.changes-tree .fx-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.changes-tree .changes-split-resize {
+  flex: 0 0 5px;
+  cursor: row-resize;
+  background: linear-gradient(var(--hairline), var(--hairline)) center / 100% 1px no-repeat;
 }
 
 .changes-tree .fx-section-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   padding: 2px 6px 4px;
   font-size: 11px;
   color: var(--ink-tertiary);
   line-height: 16px;
+  flex-shrink: 0;
+}
+
+.changes-tree .fx-section-label .fx-stage-act {
+  margin-left: auto;
 }
 
 .changes-foot {
@@ -1046,6 +1076,23 @@ a.iconbtn,
   display: flex;
   align-items: center;
   min-width: 0;
+  gap: 2px;
+}
+.fx-file-row .fx-stage-act {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  opacity: 0;
+  color: var(--ink-subtle);
+}
+.fx-file-row:hover .fx-stage-act,
+.fx-file-row:focus-within .fx-stage-act,
+.fx-file-row .fx-stage-act:focus-visible {
+  opacity: 1;
+}
+.fx-file-row .fx-stage-act:hover {
+  color: var(--ink);
+  background: var(--surface-2);
 }
 
 .fx-file-row .fx-file { flex: 1; width: auto; }
@@ -1170,6 +1217,17 @@ a.iconbtn,
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
+
+/* Beat add/del line ink so tokens stay readable on the wash (#174). */
+.diff-line .tok-kw { color: #ddd6fe; }
+.diff-line .tok-str { color: #fef3c7; }
+.diff-line .tok-cm { color: var(--ink-tertiary); font-style: italic; }
+.diff-line .tok-fn { color: #e0f2fe; }
+.diff-line .tok-num { color: #fed7aa; }
+[data-theme='light'] .diff-line .tok-kw { color: #5b21b6; }
+[data-theme='light'] .diff-line .tok-str { color: #92400e; }
+[data-theme='light'] .diff-line .tok-fn { color: #075985; }
+[data-theme='light'] .diff-line .tok-num { color: #9a3412; }
 
 .diff-line.ctx {
   color: var(--ink-tertiary);

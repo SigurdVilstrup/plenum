@@ -1,3 +1,5 @@
+import { highlightLine, langFromPath } from './diff-highlight.js';
+
 /** Escape git-sourced strings before innerHTML. */
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
@@ -11,15 +13,17 @@ export function diffLineMark(type) {
   return ' ';
 }
 
-/** Unified diff hunks → HTML for `.file-pane-diff`. */
-export function renderDiffBody(hunks) {
+/** Unified diff hunks → HTML for `.file-pane-diff`. Optional path enables light syntax color (#174). */
+export function renderDiffBody(hunks, { path = '' } = {}) {
   if (!hunks?.length) return '<div class="fx-empty">No textual changes</div>';
+  const lang = langFromPath(path);
   return hunks.map((h) => `
     <div class="diff-hunk">
       <div class="diff-hunk-head">${esc(h.header)}</div>
-      ${h.lines.map((l) =>
-        `<div class="diff-line ${esc(l.type)}"><span class="diff-mark">${diffLineMark(l.type)}</span>${esc(l.text)}</div>`
-      ).join('')}
+      ${h.lines.map((l) => {
+        const body = lang ? highlightLine(l.text, lang) : esc(l.text);
+        return `<div class="diff-line ${esc(l.type)}"><span class="diff-mark">${diffLineMark(l.type)}</span>${body}</div>`;
+      }).join('')}
     </div>`).join('');
 }
 

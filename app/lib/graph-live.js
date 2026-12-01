@@ -142,6 +142,10 @@ export function renderGraph(root, {
       const cx = x(c.lane);
       const cy = y(i);
       const dim = c.lane !== selectedLane ? ' dim' : '';
+      // #178 short stub from the labels column edge into the commit node when refs exist.
+      if (!c.isWIP && (c.refs || []).length) {
+        edges += `<path class="edge ref-stub${dim}" d="M0 ${cy} H${cx}" stroke="var(--hairline-strong)" stroke-width="1"/>`;
+      }
       if (c.isWIP) {
         const col = c.danger
           ? 'color-mix(in srgb, var(--danger) 65%, var(--ink-muted))'
@@ -286,6 +290,9 @@ export function renderLinearHistory(root, {
         edges += `<path class="edge" d="M${cx} ${y(i)} V${y(i + 1)}" stroke="${color}"/>`;
       } else {
         edges += `<path class="edge" d="M${cx} ${y(i)} V${height + ROW}" stroke="${color}"/>`;
+      }
+      if ((c.refs || []).length) {
+        edges += `<path class="edge ref-stub" d="M0 ${y(i)} H${cx}" stroke="var(--hairline-strong)" stroke-width="1"/>`;
       }
       if (i === 0) {
         nodes += `<circle class="node tip" cx="${cx}" cy="${y(i)}" r="5.5" fill="${color}" stroke="var(--canvas)" stroke-width="1.5"/>`;

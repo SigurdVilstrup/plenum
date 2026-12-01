@@ -26,6 +26,12 @@ import {
   resizeSectionHeights,
   writeSectionHeights,
 } from './lib/section-heights.js';
+import {
+  readWipSectionHeights,
+  writeWipSectionHeights,
+  clampWipSectionHeight,
+  WIP_SECTION_HEIGHT_MIN,
+} from './lib/wip-section-heights.js';
 import { enhanceSelects, closeSelectMenus, placeCtxMenu } from './lib/select.js';
 import {
   applyGraphColumnLayout,
@@ -881,7 +887,7 @@ function endOp(tabId, act) {
 }
 
 /** These acts show busy on the action button itself — no floating graph bar. */
-const INLINE_BUSY_ACTS = new Set(['up', 'down', 'test', 'stash', 'stashPop', 'commit', 'pull', 'push', 'forcePush']);
+const INLINE_BUSY_ACTS = new Set(['up', 'down', 'test', 'stash', 'stashPop', 'commit', 'stage', 'unstage', 'pull', 'push', 'forcePush']);
 
 function paintOpBusy() {
   const host = el.graph || el.main || document.body;
@@ -1872,20 +1878,15 @@ function paintPanel() {
     ${lanesOpen ? sectionResize('lanes') : ''}
   </div>`;
 
+  // #176 worktrees match branch-row density — only prepared lanes expand a run strip.
   const worktreesBody = visibleWorktrees.length
     ? visibleWorktrees.map((l) => {
       const isSelected = l.index === selected;
-      const cta = hasManifest
-        ? `<button class="btn primary" type="button" data-act="openAsLane">${iconHTML('play', 'sm')}Open as lane</button>`
-        : laneSetupLink();
-      return `<div class="lane-block${isSelected ? ' selected' : ''}">
-        <button class="lane-row${isSelected ? ' selected' : ''}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)}">
-          <span class="mark">${iconHTML('git-branch')}</span>
-          <span class="lane-main"><span class="name">${esc(l.name)}</span><span class="meta">not a lane</span></span>
-          ${l.folder ? `<span class="folder">${esc(l.folder)}</span>` : ''}
-        </button>
-        ${isSelected ? `<div class="lane-run">${cta}</div>` : ''}
-      </div>`;
+      return `<button class="lane-row branch-row${isSelected ? ' selected' : ''}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)} · Open as lane via header or right-click">
+        <span class="mark">${iconHTML('git-branch')}</span>
+        <span class="lane-main"><span class="name">${esc(l.name)}</span></span>
+        ${l.folder ? `<span class="folder">${esc(l.folder)}</span>` : ''}
+      </button>`;
     }).join('')
     : emptyNote(q ? 'No match' : '');
   html += `<div class="section section-accordion">
@@ -2559,6 +2560,12 @@ function paintHeader() {
     const remove = l.readiness === 'safe'
       ? `<button class="btn ghost-danger" type="button" data-act="remove">${iconHTML('x', 'sm')}Remove ${removeNoun}</button>`
       : '';
+    // #176 Open as lane lives in the header (worktrees no longer expand a run strip).
+    const openAsLane = l.prepared === false
+      ? (state.board?.hasManifest
+        ? `<button class="btn primary" type="button" data-act="openAsLane">${iconHTML('play', 'sm')}Open as lane</button>`
+        : `<button class="btn" type="button" data-act="doctor">${iconHTML('gear-six', 'sm')}Lane setup</button>`)
+      : '';
     html = `<div class="head-row">
       <div class="title">
         ${iconHTML('tree-structure')}
@@ -2566,7 +2573,7 @@ function paintHeader() {
       </div>
       <div class="facts">${merged}${dirty}${pill}</div>
       <div class="actions">
-        ${remove}${gitActionsHTML(l)}
+        ${openAsLane}${remove}${gitActionsHTML(l)}
         <span class="env-sep"></span>
         <button class="iconbtn framed" type="button" data-act="reveal" title="${REVEAL_LABEL}" aria-label="${REVEAL_LABEL}">${iconHTML('folder-simple')}</button>
         ${editorBtnHTML()}
@@ -3715,9 +3722,14 @@ function openLaneCtxMenu(x, y, lane) {
     add('Run log', () => handleAction('logs', lane), { icon: 'terminal-window' });
   }
   if (!lane.isPrimary) {
-    if (lane.prepared === false && lane.runnable) {
+    if (lane.prepared === false) {
       addSep();
-      add('Repair', () => handleAction('repair', lane), { icon: 'gear-six' });
+      if (lane.runnable || state.board?.hasManifest) {
+        add('Open as lane…', () => handleAction('openAsLane', lane), { icon: 'play' });
+      } else {
+        add('Lane setup…', () => openLaneSetup(), { icon: 'gear-six' });
+      }
+      if (lane.runnable) add('Repair', () => handleAction('repair', lane), { icon: 'gear-six' });
     }
     if (lane.ahead && !lane.dirty) {
       addSep();
@@ -4167,7 +4179,7 @@ function sumTreeStats(node) {
   return { added, deleted };
 }
 
-function renderDirtyTree(node, depth = 0, prefix = '', selectable = false, selected = new Set()) {
+function renderDirtyTree(node, depth = 0, prefix = '', selectable = false, selected = new Set(), stageAction = null) {
   const pad = `padding-left:${6 + depth * 12}px`;
   let html = '';
   for (const [name, child] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -4178,15 +4190,20 @@ function renderDirtyTree(node, depth = 0, prefix = '', selectable = false, selec
       <button class="fx-folder-toggle${collapsed ? ' collapsed' : ''}" type="button" data-dir="${esc(key)}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${esc(name)}">${iconHTML('caret-down', 'sm caret')}</button>
       ${iconHTML('folder-simple', 'sm')}<span class="name">${esc(name)}</span>${collapsed ? formatStat(sumTreeStats(child)) : ''}
     </div>`;
-    if (!collapsed) html += renderDirtyTree(child, depth + 1, key, selectable, selected);
+    if (!collapsed) html += renderDirtyTree(child, depth + 1, key, selectable, selected, stageAction);
   }
   for (const f of node.files.sort((a, b) => a.name.localeCompare(b.name))) {
     const kind = dirtyKind(f.code);
     const on = state.filePane?.path === f.path ? ' on' : '';
     const marked = selected.has(`f:${f.path}`);
+    const stageBtn = stageAction === 'stage'
+      ? `<button class="iconbtn fx-stage-act" type="button" data-stage-file="${esc(f.path)}" title="Stage" aria-label="Stage ${esc(f.name)}">${iconHTML('plus', 'sm')}</button>`
+      : stageAction === 'unstage'
+        ? `<button class="iconbtn fx-stage-act" type="button" data-unstage-file="${esc(f.path)}" title="Unstage" aria-label="Unstage ${esc(f.name)}">${iconHTML('minus', 'sm')}</button>`
+        : '';
     html += `<div class="fx-file-row${marked ? ' selected' : ''}"${selectable ? ` data-select-file="${esc(f.path)}" tabindex="0" role="treeitem" aria-selected="${marked}"` : ''} style="${pad}"><button class="fx-file${on}" type="button" data-file="${esc(f.path)}" title="${esc(f.path)}"${on ? ' aria-current="true"' : ''}>
       ${iconHTML('files', 'sm')}<span class="name">${esc(f.name)}</span>${formatStat(f)}<span class="mark ${kind}">${dirtyMark(f.code)}</span>
-    </button></div>`;
+    </button>${stageBtn}</div>`;
   }
   return html;
 }
@@ -4229,11 +4246,26 @@ function syncOpenFileHighlight() {
 }
 
 function rememberChangesTreeScroll() {
+  const staged = el.changes.querySelector('[data-wip-scroll="staged"]');
+  const unstaged = el.changes.querySelector('[data-wip-scroll="unstaged"]');
+  if (staged || unstaged) {
+    return {
+      staged: staged?.scrollTop || 0,
+      unstaged: unstaged?.scrollTop || 0,
+    };
+  }
   const tree = el.changes.querySelector('.changes-tree');
   return tree ? tree.scrollTop : 0;
 }
 
 function restoreChangesTreeScroll(scrollTop) {
+  if (scrollTop && typeof scrollTop === 'object') {
+    const staged = el.changes.querySelector('[data-wip-scroll="staged"]');
+    const unstaged = el.changes.querySelector('[data-wip-scroll="unstaged"]');
+    if (staged) staged.scrollTop = scrollTop.staged || 0;
+    if (unstaged) unstaged.scrollTop = scrollTop.unstaged || 0;
+    return;
+  }
   const tree = el.changes.querySelector('.changes-tree');
   if (tree) tree.scrollTop = scrollTop;
 }
@@ -4686,7 +4718,7 @@ async function paintFilePane(pane) {
       } else if (data.empty && !data.hunks?.length) {
         body.innerHTML = '<div class="fx-empty">No textual changes vs HEAD</div>';
       } else {
-        body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks)}</div>`;
+        body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks, { path: pane.path })}</div>`;
       }
     } else if (wip && mode === 'read') {
       const shown = await invoke('file.workingShow', ...pin(pane.path, pane.cwd));
@@ -4702,7 +4734,7 @@ async function paintFilePane(pane) {
       if (data.binary || data.tooLarge) {
         body.innerHTML = `<div class="fx-empty">${data.binary ? 'Binary file' : 'Diff too large'}. Use Editor.</div>`;
       } else {
-        body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks)}</div>`;
+        body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks, { path: pane.path })}</div>`;
       }
     } else if (mode === 'history') {
       const history = await invoke('file.history', ...pin(pane.path));
@@ -4775,7 +4807,8 @@ function bindWipCommitFields() {
   });
 }
 
-async function commitLaneMessage(lane, message, paths = []) {
+/** `paths` omitted → stage-all then commit; `[]` → index only; `[…]` → path-scoped. */
+async function commitLaneMessage(lane, message, paths) {
   const msg = String(message || '').trim();
   if (!msg) {
     toast('Commit message required', 'bad');
@@ -4938,23 +4971,133 @@ function bindChangesTree(basePath, { onFile, onRevert, onTreeRevert } = {}) {
   });
 }
 
+async function runWipStage(lane, channel, paths, okMsg) {
+  const act = channel === 'lane.stage' ? 'stage' : 'unstage';
+  const tabId = beginOp(act);
+  if (!tabId) return;
+  const root = state.board?.root;
+  const stageBtns = [...el.changes.querySelectorAll('.fx-stage-act')];
+  stageBtns.forEach((btn) => {
+    btn.classList.add('busy');
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+  });
+  try {
+    const board = await invoke(channel, ...pin(lane.index, paths));
+    if (!settleBoard(tabId, root, board)) return;
+    toast(okMsg, 'ok');
+    if (state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) paintChanges();
+  } catch { /* toasted */ }
+  finally {
+    stageBtns.forEach((btn) => {
+      btn.classList.remove('busy');
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+    });
+    endOp(tabId, act);
+  }
+}
+
+function bindWipStageActions(lane) {
+  const stagePaths = (paths) => {
+    const list = paths?.length ? paths : undefined;
+    const n = list?.length;
+    return runWipStage(lane, 'lane.stage', list || [], n ? `Staged ${n === 1 ? paths[0] : `${n} files`}` : 'Staged all');
+  };
+  const unstagePaths = (paths) => {
+    const list = paths?.length ? paths : undefined;
+    const n = list?.length;
+    return runWipStage(lane, 'lane.unstage', list || [], n ? `Unstaged ${n === 1 ? paths[0] : `${n} files`}` : 'Unstaged all');
+  };
+  el.changes.querySelectorAll('[data-stage-file]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      stagePaths([btn.dataset.stageFile]);
+    });
+  });
+  el.changes.querySelectorAll('[data-unstage-file]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      unstagePaths([btn.dataset.unstageFile]);
+    });
+  });
+  el.changes.querySelector('[data-stage-all]')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    stagePaths([]);
+  });
+  el.changes.querySelector('[data-unstage-all]')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    unstagePaths([]);
+  });
+}
+
+function bindWipSectionResize() {
+  const handle = el.changes.querySelector('[data-wip-resize]');
+  const staged = el.changes.querySelector('[data-wip-section="staged"]');
+  const unstaged = el.changes.querySelector('[data-wip-section="unstaged"]');
+  const split = el.changes.querySelector('[data-wip-split]');
+  if (!handle || !staged || !unstaged || !split) return;
+  const apply = (stagedH) => {
+    const total = split.clientHeight - handle.offsetHeight;
+    const nextStaged = clampWipSectionHeight(stagedH, { max: Math.max(WIP_SECTION_HEIGHT_MIN, total - WIP_SECTION_HEIGHT_MIN) });
+    const nextUnstaged = clampWipSectionHeight(total - nextStaged);
+    staged.style.flexBasis = `${nextStaged}px`;
+    unstaged.style.flex = `1 1 ${nextUnstaged}px`;
+    writeWipSectionHeights({ staged: nextStaged, unstaged: nextUnstaged });
+  };
+  const onMove = (clientY, startY, startH) => {
+    apply(startH + (clientY - startY));
+  };
+  handle.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = staged.offsetHeight;
+    handle.setPointerCapture?.(e.pointerId);
+    const move = (ev) => onMove(ev.clientY, startY, startH);
+    const up = () => {
+      handle.releasePointerCapture?.(e.pointerId);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+  handle.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    apply(staged.offsetHeight + (e.key === 'ArrowUp' ? -12 : 12));
+  });
+}
+
 function renderWipSections(files, selected) {
   const staged = files.filter((f) => dirtyIsStaged(f.code));
   const unstaged = files.filter((f) => dirtyIsUnstaged(f.code));
-  const sections = [];
-  if (staged.length) {
-    sections.push(`<div class="fx-section" role="group" aria-label="Staged">
-      <div class="fx-section-label">Staged · ${staged.length}</div>
-      ${renderDirtyTree(nestDirty(staged), 0, '', true, selected)}
-    </div>`);
-  }
-  if (unstaged.length || !staged.length) {
-    sections.push(`<div class="fx-section" role="group" aria-label="Unstaged">
-      <div class="fx-section-label">Unstaged · ${unstaged.length}</div>
-      ${unstaged.length ? renderDirtyTree(nestDirty(unstaged), 0, '', true, selected) : '<div class="fx-empty">No unstaged files</div>'}
-    </div>`);
-  }
-  return sections.join('') || '<div class="fx-empty">No uncommitted files</div>';
+  const heights = readWipSectionHeights();
+  const stagedTree = staged.length
+    ? renderDirtyTree(nestDirty(staged), 0, '', true, selected, 'unstage')
+    : '<div class="fx-empty">No staged files</div>';
+  const unstagedTree = unstaged.length
+    ? renderDirtyTree(nestDirty(unstaged), 0, '', true, selected, 'stage')
+    : '<div class="fx-empty">No unstaged files</div>';
+  return `<div class="changes-split" data-wip-split>
+    <div class="fx-section" role="group" aria-label="Staged" data-wip-section="staged" style="flex-basis:${heights.staged}px">
+      <div class="fx-section-label">Staged · ${staged.length}
+        ${staged.length ? `<button class="iconbtn fx-stage-act" type="button" data-unstage-all title="Unstage all" aria-label="Unstage all">${iconHTML('minus', 'sm')}</button>` : ''}
+      </div>
+      <div class="fx-scroll" data-wip-scroll="staged">${stagedTree}</div>
+    </div>
+    <div class="changes-split-resize" data-wip-resize role="separator" aria-orientation="horizontal" aria-label="Resize staged and unstaged" tabindex="0"></div>
+    <div class="fx-section" role="group" aria-label="Unstaged" data-wip-section="unstaged" style="flex:1 1 ${heights.unstaged}px; min-height:${Math.min(heights.unstaged, 120)}px">
+      <div class="fx-section-label">Unstaged · ${unstaged.length}
+        ${unstaged.length ? `<button class="iconbtn fx-stage-act" type="button" data-stage-all title="Stage all" aria-label="Stage all">${iconHTML('plus', 'sm')}</button>` : ''}
+      </div>
+      <div class="fx-scroll" data-wip-scroll="unstaged">${unstagedTree}</div>
+    </div>
+  </div>`;
 }
 
 async function paintChanges() {
@@ -4998,6 +5141,10 @@ async function paintChanges() {
     state.selectedWipEntries.set(lane.index, selected);
     const totals = sumStats(files);
     const fileLabel = `${files.length} file${files.length === 1 ? '' : 's'}`;
+    const stagedCount = files.filter((f) => dirtyIsStaged(f.code)).length;
+    const commitLabel = selected.size
+      ? `Commit ${wipSelectedPaths(lane, selected).length}`
+      : 'Commit';
     el.changes.innerHTML = `
       <div class="changes-head">
         <div class="title">Uncommitted<small>${esc(lane.name)} · ${fileLabel}</small></div>
@@ -5012,7 +5159,7 @@ async function paintChanges() {
           <textarea class="commit-msg" name="message" rows="2" placeholder="Commit message" aria-label="Commit message"></textarea>
           <div class="foot-actions">
             <button class="btn" type="button" data-stash>${iconHTML('stack', 'sm')}Stash</button>
-            <button class="btn primary" type="button" data-commit>${iconHTML('git-commit', 'sm')}Commit ${selected.size ? wipSelectedPaths(lane, selected).length : 'all'} <kbd>${MOD}↩</kbd></button>
+            <button class="btn primary" type="button" data-commit title="${selected.size ? 'Commit selected paths' : 'Commit staged files'}">${iconHTML('git-commit', 'sm')}${commitLabel} <kbd>${MOD}↩</kbd></button>
           </div>` : ''}
       </div>`;
     bindChangesTree(lane.path, {
@@ -5023,9 +5170,16 @@ async function paintChanges() {
       onRevert: (paths) => revertWorkingFiles(lane, paths),
       onTreeRevert: () => revertWorkingFiles(lane, files.map((f) => f.path)),
     });
+    bindWipStageActions(lane);
+    bindWipSectionResize();
     const ta = el.changes.querySelector('.commit-msg');
     const doCommit = async () => {
-      const paths = selected.size ? wipSelectedPaths(lane, selected) : undefined;
+      // Selection → path-scoped; otherwise index-only ([]). Graph WIP still omits paths.
+      const paths = selected.size ? wipSelectedPaths(lane, selected) : [];
+      if (!selected.size && !stagedCount) {
+        toast('Nothing staged to commit. Stage files with + first.', 'warn');
+        return;
+      }
       try { await commitLaneMessage(lane, ta?.value, paths); } catch { /* toasted */ }
     };
     el.changes.querySelector('[data-commit]')?.addEventListener('click', doCommit);
