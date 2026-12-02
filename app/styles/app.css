@@ -589,12 +589,26 @@ button.env-link {
   gap: 8px;
 }
 
+/* Same head height for rating ↔ star so the card doesn’t jump
+   (version title can wrap to two lines; star keeps title + sub). */
+.nudge-copy {
+  flex: 1;
+  min-width: 0;
+  min-height: calc(1.35em * 3 + 2px);
+}
+
+.nudge-copy strong {
+  display: block;
+  line-height: 1.35;
+}
+
 .nudge-sub {
   margin: 2px 0 0;
   color: var(--ink-tertiary);
   font-size: 12px;
   font-weight: 400;
   line-height: 1.35;
+  min-height: 1.35em;
 }
 
 .nudge-body {
@@ -620,6 +634,33 @@ button.env-link {
 }
 
 .nudge-off:hover { opacity: 1; text-decoration: underline; }
+
+/* GitHub Star silhouette: outline + star glyph, Plenum tokens (not GH brand chrome). */
+.nudge .gh-star {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+
+.nudge .gh-star:hover {
+  background: var(--surface-3);
+}
+
+.nudge .gh-star.busy {
+  color: transparent;
+}
+
+.nudge .gh-star .icon {
+  width: 14px;
+  height: 14px;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .nudge { animation: none; }

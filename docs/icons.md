@@ -75,6 +75,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Settings | `gear-six` | |
 | Account (placeholder) | `user` | |
 | Feedback | `pencil-simple` | |
+| Star on GitHub (nudge) | `star` | Outline Star control after a Good rating; accounts still use `github-logo` |
 | Filter / search | `magnifying-glass` | |
 | Select / confirm / current | `check-circle` | |
 | Close / dismiss | `x` | |

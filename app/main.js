@@ -8318,18 +8318,21 @@ function armNudgeFade(card, onFade) {
 }
 
 function showStarAsk(card, title = 'Glad it’s working.') {
+  card.setAttribute('aria-label', 'Star Plenum on GitHub');
   const head = card.querySelector('.nudge-head');
-  head.innerHTML = `<div><strong>${esc(title)}</strong>
+  head.innerHTML = `<div class="nudge-copy"><strong>${esc(title)}</strong>
       <p class="nudge-sub">A star on GitHub helps a lot.</p></div>
       <button class="iconbtn" type="button" data-nudge-x aria-label="Dismiss" title="Dismiss">${iconHTML('x', 'sm')}</button>`;
   const body = card.querySelector('.nudge-body');
-  body.innerHTML = `<button class="btn primary" type="button" data-nudge-star>${iconHTML('github-logo', 'sm')} Star on GitHub</button>
+  body.innerHTML = `<button class="btn gh-star" type="button" data-nudge-star title="Star Plenum on GitHub" aria-label="Star Plenum on GitHub">${iconHTML('star', 'sm')} Star</button>
       <button class="nudge-off" type="button" data-nudge-later>Not now</button>`;
   const done = () => { markStarAsked().catch(() => {}); };
   armNudgeFade(card, done);
   card.querySelector('[data-nudge-later]').addEventListener('click', () => { hideNudge(); done(); });
   card.querySelector('[data-nudge-star]').addEventListener('click', async () => {
     const btn = card.querySelector('[data-nudge-star]');
+    if (btn.classList.contains('busy')) return;
+    btn.classList.add('busy');
     btn.disabled = true;
     clearTimeout(nudgeFade);
     try {
@@ -8338,6 +8341,7 @@ function showStarAsk(card, title = 'Glad it’s working.') {
       hideNudge();
       toast(res?.via === 'gh' ? 'Starred. Thanks.' : 'Opened GitHub. Thanks if you star it.', 'ok');
     } catch {
+      btn.classList.remove('busy');
       btn.disabled = false;
       armNudgeFade(card, done);
     }
@@ -8378,7 +8382,8 @@ function showNudge(kind) {
   card.setAttribute('aria-label', 'Quick feedback');
   card.setAttribute('data-feedback-ignore', '');
   card.innerHTML = `
-    <div class="nudge-head"><strong>${esc(title)}</strong>
+    <div class="nudge-head"><div class="nudge-copy"><strong>${esc(title)}</strong>
+      <p class="nudge-sub" aria-hidden="true">&nbsp;</p></div>
       <button class="iconbtn" type="button" data-nudge-x aria-label="Dismiss" title="Dismiss">${iconHTML('x', 'sm')}</button></div>
     <div class="nudge-body">
       <button class="btn" type="button" data-rate="up">Good</button>
@@ -8386,11 +8391,7 @@ function showNudge(kind) {
       <button class="nudge-off" type="button" data-nudge-off title="Settings → General turns them back on">Stop asking</button>
     </div>`;
   (document.querySelector('.window.app') || document.body).appendChild(card);
-  // First post-update ask goes straight to the star; once asked, updates get the rating instead.
-  if (kind === 'update' && !state.prefs.nudge?.starAskedAt) {
-    card.setAttribute('aria-label', 'Star Plenum on GitHub');
-    return showStarAsk(card, 'Enjoying Plenum?');
-  }
+  // Always rate first; Good → showStarAsk when starAskedAt is still unset.
   armNudgeFade(card);
   card.querySelector('[data-nudge-off]').addEventListener('click', async () => {
     hideNudge();
@@ -8400,15 +8401,16 @@ function showNudge(kind) {
   card.querySelectorAll('[data-rate]').forEach((b) => b.addEventListener('click', async () => {
     clearTimeout(nudgeFade);
     const rating = b.dataset.rate;
-    card.querySelectorAll('[data-rate], [data-nudge-off]').forEach((el) => { el.disabled = true; });
+    card.querySelectorAll('[data-rate], [data-nudge-off], [data-nudge-x]').forEach((el) => { el.disabled = true; });
     if (rating === 'up') {
       try {
         await invoke('feedback.checkin', { rating: 'up', context: kind, comment: '' });
       } catch {
-        card.querySelectorAll('[data-rate], [data-nudge-off]').forEach((el) => { el.disabled = false; });
+        card.querySelectorAll('[data-rate], [data-nudge-off], [data-nudge-x]').forEach((el) => { el.disabled = false; });
         armNudgeFade(card);
         return;
       }
+      if (!document.getElementById('nudge')) return;
       if (state.prefs.nudge?.starAskedAt) {
         hideNudge();
         toast('Thanks.', 'ok');
