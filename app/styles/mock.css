@@ -1562,6 +1562,18 @@ a.iconbtn,
   align-items: center;
   gap: 4px;
   padding: 0 8px 8px 32px;
+  /* #185: reserve strip height so switching selected lanes does not shove Local/Remote. */
+  min-height: 42px;
+  box-sizing: content-box;
+}
+.protected-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-subtle);
+  margin-left: 6px;
+  vertical-align: middle;
 }
 .lane-run .iconbtn {
   width: 26px;
@@ -2706,8 +2718,30 @@ button.ref.primary:hover {
   color: var(--ink-subtle);
 }
 
-.ref.current .icon {
+.ref.current {
+  border-color: var(--primary);
+  background: var(--primary-bg);
   color: var(--ink);
+  font-weight: 600;
+}
+.ref.current .icon {
+  color: var(--primary);
+}
+.ref.current.primary {
+  /* current already uses the primary wash — keep one loud mark */
+  border-color: var(--primary);
+}
+.ref.drift {
+  border-style: dashed;
+  border-color: var(--warning);
+  color: var(--ink);
+}
+.ref.drift .ref-drift {
+  color: var(--warning);
+  margin-left: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .ref.overflow {

@@ -43,6 +43,12 @@ import {
   setColumnOn,
 } from './lib/graph-columns-pref.js';
 import {
+  defaultGraphRefPriority,
+  GRAPH_REF_PRIORITY_LABELS,
+  moveGraphRefPriority,
+  normalizeGraphRefPriority,
+} from './lib/graph-refs.js';
+import {
   FAME_CATEGORIES,
   filterAwardsByCategories,
   normalizeFameCategories,
@@ -266,12 +272,25 @@ function paintBoardGraph() {
     : state.changes?.kind === 'wip'
       ? `wip-${state.changes.laneIndex}`
       : null;
+  const lane = laneByIndex(state.selectedLane);
+  const tip = laneBranchTip(lane);
+  const labelsCol = el.graph.querySelector('.graph-cols [data-col="labels"], .graph-cols .labels');
+  const labelsWidth = labelsCol?.getBoundingClientRect?.().width
+    || parseFloat(getComputedStyle(el.graph).getPropertyValue('--graph-labels-w'))
+    || 148;
+  // #184: WIP row only for the selected dirty lane; others keep dirty counts in the rail.
+  const commits = (state.board.commits || []).filter((c) => !c.isWIP || c.lane === state.selectedLane);
   renderGraph(el.graph, {
-    commits: state.board.commits,
+    commits,
     selectedLane: state.selectedLane,
     selectedCommit,
     runningLanes: new Set(state.board.lanes.filter((l) => l.running).map((l) => l.index)),
-    currentBranch: laneByIndex(state.selectedLane)?.branch || null,
+    currentBranch: lane?.branch || null,
+    upstream: tip?.upstream || null,
+    upstreamAhead: tip?.upstreamAhead || 0,
+    upstreamBehind: tip?.upstreamBehind || 0,
+    refPriority: state.prefs.graphRefPriority,
+    labelsWidth,
     gravatar: state.prefs.gravatar !== false,
     columns: cols,
     historyHasMore: !!state.board.historyHasMore,
@@ -294,8 +313,10 @@ const layout = bindLayoutResizers({
   changes: el.changes,
   settingsNav: el.settingsNav,
   graph: el.graph,
-  onChange: () => {
+  onChange: (_widths, key) => {
     syncGraphColumnChrome(el.graph, { remount: false, measure: true });
+    // Branch/Tag width drives how many pills fit — repaint after labels resize.
+    if (key === 'labels' || key === 'graph') paintBoardGraph();
   },
 });
 
@@ -326,7 +347,7 @@ async function setPref(partial, render = true) {
   // Debounce so rapid field edits coalesce to one acknowledgment.
   clearTimeout(setPref._toast);
   setPref._toast = setTimeout(() => toast('Saved', 'ok'), 320);
-  if ('gravatar' in partial || 'graphColumns' in partial) paint();
+  if ('gravatar' in partial || 'graphColumns' in partial || 'graphRefPriority' in partial) paint();
   // Editor chrome lives on the board / file pane — refresh even while Settings is open
   // so closing Settings (or a later paint) never keeps a stale Cursor/VS Code glyph.
   if ('editor' in partial || 'editorPath' in partial || 'openLaneInEditor' in partial) {
@@ -1806,6 +1827,7 @@ function laneRowHTML(l, b, selected) {
       : `<span class="meta"></span>`;
   const folder = l.folder ? `<span class="folder">${esc(l.folder)}</span>` : '';
   const isSelected = l.index === selected;
+  // #185: one strip under the selected lane inside Lanes — section height stays put when switching.
   return `<div class="lane-block${isSelected ? ' selected' : ''}">
     <button class="lane-row${enter}${isSelected ? ' selected' : ''}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)}">
       ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneAgentsHTML(l)}</span>${folder}
@@ -1834,21 +1856,13 @@ function paintPanel() {
     || String(l.name || '').toLowerCase().includes(q)
     || String(l.branch || '').toLowerCase().includes(q)
     || String(l.folder || '').toLowerCase().includes(q);
+  const primaryVisible = matchLane(primary);
   const visibleLanes = laneList.filter(matchLane);
   const visibleWorktrees = worktrees.filter(matchLane);
   const lanesOpen = state.lanesOpen || !!q;
   const worktreesOpen = state.worktreesOpen || !!q;
-  let html = `<div class="section section-protected">
-    <div class="lane-block${primarySelected ? ' selected' : ''}">
-      <button class="lane-row ${primarySelected ? 'selected' : ''}" type="button" data-lane="0" title="Protected · Root workspace. You still commit and push here; Start works when the repo has a lane recipe.">
-        <span class="mark protected ${primary.alert ? 'alert' : ''}">${markPrimary}</span>
-        <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span><span class="meta ${primary.dirty ? 'bad' : 'ok'}">${primary.dirty ? `${primary.dirty} uncommitted` : 'clean'}</span>${laneAgentsHTML(primary)}</span>
-      </button>
-      ${primarySelected ? laneRunHTML(primary) : ''}
-    </div>
-  </div>`;
-
-  html += `<div class="section branch-search">
+  // #185: Filter first; Protected lives under Lanes for one “what’s open” map.
+  let html = `<div class="section branch-search">
     <label class="branch-search-box">${iconHTML('magnifying-glass', 'sm')}<input type="search" data-branch-filter value="${esc(state.branchFilter)}" placeholder="Filter" aria-label="Filter lanes, worktrees, and branches" spellcheck="false" autocomplete="off" /></label>
   </div>`;
 
@@ -1859,18 +1873,34 @@ function paintPanel() {
     : (hasManifest
       ? ''
       : `<button class="env-link" type="button" data-act="doctor">${iconHTML('gear-six', 'sm')}Lane setup first</button>`);
-  const lanesBody = visibleLanes.length
-    ? visibleLanes.map((l) => laneRowHTML(l, b, selected)).join('')
+  const primaryBlock = primaryVisible
+    ? `<div class="lane-block${primarySelected ? ' selected' : ''}">
+      <button class="lane-row ${primarySelected ? 'selected' : ''}" type="button" data-lane="0" title="Protected · Root workspace. You still commit and push here; Start works when the repo has a lane recipe.">
+        <span class="mark protected ${primary.alert ? 'alert' : ''}">${markPrimary}</span>
+        <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)} <span class="protected-label">Protected</span></span><span class="meta ${primary.dirty ? 'bad' : 'ok'}">${primary.dirty ? `${primary.dirty} uncommitted` : 'clean'}</span>${laneAgentsHTML(primary)}</span>
+      </button>
+      ${primarySelected ? laneRunHTML(primary) : ''}
+    </div>`
+    : '';
+  const stripInLanes = (primaryVisible && primarySelected)
+    || visibleLanes.some((l) => l.index === selected);
+  // Keep a reserved empty strip when selection is under Worktrees so Local/Remote stay put.
+  const lanesReserve = (primaryBlock || visibleLanes.length) && !stripInLanes
+    ? '<div class="lane-run" aria-hidden="true"></div>'
+    : '';
+  const lanesBody = (primaryBlock || visibleLanes.length)
+    ? `${primaryBlock}${visibleLanes.map((l) => laneRowHTML(l, b, selected)).join('')}${lanesReserve}`
     : emptyNote(lanesEmpty);
+  const laneCount = (primaryVisible ? 1 : 0) + visibleLanes.length;
   const sectionResize = (key) =>
     `<i class="section-resize" data-section-resize="${key}" title="Drag to resize · double-click to reset" aria-hidden="true"></i>`;
   html += `<div class="section section-accordion">
     <div class="branch-head">
-      <button class="lane-row branch-toggle" type="button" data-lanes aria-expanded="${lanesOpen}" title="Worktrees with Plenum runner setup.">
+      <button class="lane-row branch-toggle" type="button" data-lanes aria-expanded="${lanesOpen}" title="Protected root plus worktrees with Plenum runner setup.">
         <span class="mark">${iconHTML('caret-right')}</span>
         <span class="section-icon">${iconHTML('stack', 'sm')}</span>
         <span class="name">Lanes</span>
-        <span class="meta">${visibleLanes.length}</span>
+        <span class="meta">${laneCount}</span>
       </button>
       <button class="iconbtn add" type="button" data-new-lane aria-label="New lane from main">${iconHTML('plus', 'sm')}</button>
     </div>
@@ -5805,16 +5835,39 @@ const SETTINGS_PAGES = {
       const sw = `<button class="switch${c.on ? ' on' : ''}" type="button" role="switch" aria-checked="${c.on}" aria-label="Show ${esc(name)}" data-graph-col="${c.id}"${sole ? ' aria-disabled="true" title="Keep at least one column on"' : ''}></button>`;
       return settingsRow('list', name, '', `${i + 1} of ${cols.length}`, `${move}${sw}`, tips[c.id] || '');
     }).join('');
-    return `<h1>Graph</h1><p class="lede">Show, hide, and reorder columns on the commit table. Stays on this Mac.</p>
+    const pri = normalizeGraphRefPriority(state.prefs.graphRefPriority);
+    const priTips = {
+      tag: 'Release tags on the tip.',
+      current: 'Always kept visible — checked out here.',
+      driftedRemote: 'Tracking remote only when ahead or behind. Hidden when tips match.',
+      primary: 'Protected or team primary tip.',
+      worktree: 'Other prepared lane tips.',
+      local: 'Sibling local branches.',
+      remote: 'Other remotes (not the tracking tip).',
+    };
+    const priRows = pri.map((id, i) => {
+      const name = GRAPH_REF_PRIORITY_LABELS[id] || id;
+      const up = i === 0 ? ' disabled' : '';
+      const down = i === pri.length - 1 ? ' disabled' : '';
+      const move = `<span class="col-order" role="group" aria-label="Order for ${esc(name)}">
+          <button class="iconbtn" type="button" data-ref-pri-move="${id}" data-dir="-1" title="Move up" aria-label="Move ${esc(name)} up"${up}>${iconHTML('arrow-up', 'sm')}</button>
+          <button class="iconbtn" type="button" data-ref-pri-move="${id}" data-dir="1" title="Move down" aria-label="Move ${esc(name)} down"${down}>${iconHTML('caret-down', 'sm')}</button>
+        </span>`;
+      return settingsRow('git-branch', name, '', `${i + 1} of ${pri.length}`, move, priTips[id] || '');
+    }).join('');
+    return `<h1>Graph</h1><p class="lede">Show, hide, and reorder columns on the commit table. Stays on ${MACHINE}.</p>
       <div class="group-head">Columns<small>At least one stays on. Hidden columns keep their place when you show them again.</small></div>
       <div class="list col-pref-list">${rows}</div>
+      <div class="group-head">Branch / Tag priority<small>How many names fit the column width. Current always stays visible. Tracking remote only when ahead or behind.</small></div>
+      <div class="list col-pref-list">${priRows}</div>
       <div class="group-head">Preview<small>Sample data — same layout as the board when you go back.</small></div>
       <div class="theme-preview graph-col-preview" inert aria-hidden="true">
         <div class="graph"><div class="graph-cols" aria-hidden="true"></div><div class="rows"></div></div>
       </div>
       <div class="group-head">Reset</div>
       <div class="list">
-        ${settingsRow('arrow-counter-clockwise', 'Default columns', '', 'Branch / Tag, Graph, Author, Commit, SHA, When — all on', '<button class="btn" type="button" data-graph-cols-reset>Reset</button>', 'Restores the shipping order and turns every column back on.')}
+        ${settingsRow('arrow-counter-clockwise', 'Default columns', '', 'Branch / Tag, Graph, Commit, When — Author and SHA off', '<button class="btn" type="button" data-graph-cols-reset>Reset</button>', 'Restores the shipping column order and visibility.')}
+        ${settingsRow('arrow-counter-clockwise', 'Default Branch / Tag priority', '', 'Tags, current, drifted remote, then the rest', '<button class="btn" type="button" data-graph-ref-pri-reset>Reset</button>', 'Restores the shipping pill priority. Current still force-pins.')}
       </div>`;
   },
   accounts: () => {
@@ -7485,11 +7538,17 @@ function paintSettingsGraphPreview(root = el.settingsBody) {
   const cols = state.settings.page === 'appearance' ? defaultGraphColumns() : graphColumnPrefs();
   const gravatar = state.settings.page === 'appearance' ? false : state.prefs.gravatar !== false;
   applyGraphColumnLayout(graph, cols, { widths: layout.widths, measure: false, headers: true });
+  const labelsCol = graph.querySelector('.graph-cols [data-col="labels"], .graph-cols .labels');
+  const labelsWidth = labelsCol?.getBoundingClientRect?.().width
+    || parseFloat(getComputedStyle(graph).getPropertyValue('--graph-labels-w'))
+    || 148;
   renderGraph(preview, {
     commits: PREVIEW_COMMITS,
     selectedLane: 1,
     selectedCommit: 'a1b2c3d',
     currentBranch: 'feat/hover',
+    refPriority: state.prefs.graphRefPriority,
+    labelsWidth,
     gravatar,
     columns: cols,
   });
@@ -7538,6 +7597,33 @@ function bindGraphColumns(root) {
   });
   root.querySelector('[data-graph-cols-reset]')?.addEventListener('click', () => {
     save(defaultGraphColumns()).catch(() => {});
+  });
+}
+
+function bindGraphRefPriority(root) {
+  const save = async (next) => {
+    const normalized = normalizeGraphRefPriority(next);
+    if (normalized.join(',') === normalizeGraphRefPriority(state.prefs.graphRefPriority).join(',')) return;
+    const top = el.settingsBody.scrollTop;
+    await setPref({ graphRefPriority: normalized }, false);
+    if (state.settings.open && state.settings.page === 'graph') {
+      renderSettings();
+      el.settingsBody.scrollTop = top;
+    }
+  };
+  root.querySelectorAll('[data-ref-pri-move]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      const id = btn.dataset.refPriMove;
+      const dir = Number(btn.dataset.dir) || 0;
+      const cur = normalizeGraphRefPriority(state.prefs.graphRefPriority);
+      const next = moveGraphRefPriority(cur, id, dir);
+      if (next.join(',') === cur.join(',')) return;
+      save(next).catch(() => {});
+    });
+  });
+  root.querySelector('[data-graph-ref-pri-reset]')?.addEventListener('click', () => {
+    save(defaultGraphRefPriority()).catch(() => {});
   });
 }
 
@@ -7906,7 +7992,10 @@ function renderSettings() {
   el.settingsBody.innerHTML = (SETTINGS_PAGES[page] || SETTINGS_PAGES.general)();
   enhanceSelects(el.settingsBody);
   if (page === 'appearance' || page === 'graph') paintSettingsGraphPreview(el.settingsBody);
-  if (page === 'graph') bindGraphColumns(el.settingsBody);
+  if (page === 'graph') {
+    bindGraphColumns(el.settingsBody);
+    bindGraphRefPriority(el.settingsBody);
+  }
   if (page === 'accounts') { bindIdentity(el.settingsBody); bindAccounts(el.settingsBody); }
   if (page === 'repositories') bindRepos(el.settingsBody);
   if (page === 'lane') bindLane(el.settingsBody);
