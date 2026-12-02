@@ -2208,6 +2208,10 @@ body.is-row-resizing * {
   /* Room under the last tip so it doesn’t kiss the next section hairline */
   padding: 0 0 8px;
 }
+/* #186 Remote is usually last — bottom pad read as a stray gap under collapsed folders */
+.window.app .branch-list[data-section="remote"] {
+  padding-bottom: 0;
+}
 
 .window.app .graph {
   position: relative;

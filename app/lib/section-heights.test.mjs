@@ -59,15 +59,44 @@ test('corrupt storage falls back to defaults', () => {
 
 test('applySectionHeights sets height and max-height', () => {
   const nodes = [
-    { dataset: { section: 'lanes' }, style: {} },
-    { dataset: { section: 'local' }, style: {} },
+    { dataset: { section: 'lanes' }, style: {}, hasAttribute: () => false },
+    { dataset: { section: 'local' }, style: {}, hasAttribute: () => false },
   ];
   const root = { querySelectorAll: () => nodes };
-  applySectionHeights(root, { lanes: 96, local: 220 });
+  applySectionHeights(root, { lanes: 96, local: 220 }, { openKeys: ['lanes', 'local'] });
   assert.equal(nodes[0].style.height, '96px');
   assert.equal(nodes[0].style.maxHeight, '96px');
   assert.equal(nodes[1].style.height, '220px');
   assert.equal(nodes[1].style.maxHeight, '220px');
+});
+
+test('applySectionHeights clears hidden bodies and skips Remote height when a sibling is open', () => {
+  const nodes = [
+    {
+      dataset: { section: 'remote' },
+      style: { height: '160px', maxHeight: '160px' },
+      hasAttribute: (name) => name === 'hidden',
+    },
+    {
+      dataset: { section: 'local' },
+      style: {},
+      hasAttribute: () => false,
+    },
+    {
+      dataset: { section: 'remote' },
+      style: {},
+      hasAttribute: () => false,
+    },
+  ];
+  // First node simulates a collapsed Remote still in the DOM; third is open Remote with Local.
+  const openRemote = nodes[2];
+  const root = { querySelectorAll: () => [nodes[0], nodes[1], openRemote] };
+  applySectionHeights(root, { local: 200, remote: 160 }, { openKeys: ['local', 'remote'] });
+  assert.equal(nodes[0].style.height, '');
+  assert.equal(nodes[0].style.maxHeight, '');
+  assert.equal(nodes[1].style.height, '200px');
+  assert.equal(openRemote.style.maxHeight, '160px');
+  assert.equal(openRemote.style.height, ''); // #186 content-sized when sibling open
 });
 
 test('fitHeightsToBudget shrinks proportionally and floors at min', () => {
@@ -90,6 +119,17 @@ test('allocateOpenHeights gives leftover to the last open section', () => {
   assert.equal(allocated.lanes, 100);
   assert.equal(allocated.local, 300); // last open absorbs leftover
   assert.equal(allocated.lanes + allocated.local, 400);
+});
+
+test('allocateOpenHeights prefers Local over Remote for leftover (#186)', () => {
+  const allocated = allocateOpenHeights(
+    { lanes: 100, local: 100, remote: 100 },
+    ['local', 'remote'],
+    400,
+  );
+  assert.equal(allocated.remote, 100);
+  assert.equal(allocated.local, 300);
+  assert.equal(allocated.local + allocated.remote, 400);
 });
 
 test('allocateOpenHeights shrinks when prefs exceed budget', () => {

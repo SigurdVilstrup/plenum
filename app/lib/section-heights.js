@@ -133,7 +133,8 @@ export function allocateOpenHeights(heights, openKeys, budget, { min = SECTION_H
 
   const leftover = floorBudget - sum;
   if (leftover > 0) {
-    const sink = keys[keys.length - 1];
+    // #186: prefer not to inflate Remote — collapsed folders make empty pad obvious.
+    const sink = [...keys].reverse().find((k) => k !== 'remote') || keys[keys.length - 1];
     out[sink] = out[sink] + leftover;
   }
   return out;
@@ -188,16 +189,29 @@ export function resizeSectionHeights(heights, key, nextPx, openKeys, budget, { m
 /**
  * Apply height + max-height so open bodies actually occupy their rail share
  * (last open fills down to the next section — no void between lists).
+ * Hidden bodies drop inline sizes so a collapsed Remote leaves no ghost pad (#186).
  */
-export function applySectionHeights(root, heights) {
+export function applySectionHeights(root, heights, { openKeys } = {}) {
   const h = normalizeSectionHeights(heights);
   if (!root?.querySelectorAll) return h;
+  const open = openKeys || openSectionKeys(root);
+  const remoteOnly = open.length === 1 && open[0] === 'remote';
   for (const el of root.querySelectorAll('[data-section]')) {
     const key = el.dataset.section;
     if (!key || h[key] == null) continue;
+    if (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) {
+      el.style.height = '';
+      el.style.maxHeight = '';
+      continue;
+    }
     const px = `${h[key]}px`;
-    el.style.height = px;
     el.style.maxHeight = px;
+    // Short Remote lists keep content height when a sibling can absorb leftover fill.
+    if (key === 'remote' && !remoteOnly) {
+      el.style.height = '';
+    } else {
+      el.style.height = px;
+    }
   }
   return h;
 }
@@ -221,6 +235,6 @@ export function layoutPanelSections(root, heights = readSectionHeights()) {
   const keys = openSectionKeys(root);
   const budget = measureOpenBodyBudget(scroll);
   const allocated = allocateOpenHeights(preferred, keys, budget);
-  applySectionHeights(root, allocated);
+  applySectionHeights(root, allocated, { openKeys: keys });
   return allocated;
 }
