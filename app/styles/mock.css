@@ -1078,19 +1078,16 @@ a.iconbtn,
   min-width: 0;
   gap: 2px;
 }
+/* #180: + / − stay visible as peer buttons (not hover-only glyphs) */
 .fx-file-row .fx-stage-act {
   flex: 0 0 auto;
   width: 22px;
   height: 22px;
-  opacity: 0;
+  opacity: 1;
   color: var(--ink-subtle);
 }
-.fx-file-row:hover .fx-stage-act,
-.fx-file-row:focus-within .fx-stage-act,
+.fx-file-row .fx-stage-act:hover,
 .fx-file-row .fx-stage-act:focus-visible {
-  opacity: 1;
-}
-.fx-file-row .fx-stage-act:hover {
   color: var(--ink);
   background: var(--surface-2);
 }
