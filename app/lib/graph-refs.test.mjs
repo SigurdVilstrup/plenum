@@ -1,35 +1,96 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { visibleRefs } from './graph-refs.js';
+import {
+  visibleRefs,
+  maxRefsForWidth,
+  defaultGraphRefPriority,
+  normalizeGraphRefPriority,
+  moveGraphRefPriority,
+} from './graph-refs.js';
 
-test('default max is one pill; rest become overflow', () => {
-  const refs = [{ name: 'a' }, { name: 'b' }, { name: 'c' }];
-  assert.deepEqual(visibleRefs(refs), {
-    shown: [{ name: 'a' }],
-    overflow: 2,
-  });
+test('maxRefsForWidth scales with column width', () => {
+  assert.equal(maxRefsForWidth(40), 1);
+  assert.ok(maxRefsForWidth(200) >= 2);
+  assert.ok(maxRefsForWidth(900) <= 8);
 });
 
-test('overflow when more than max', () => {
-  const refs = [{ name: 'a' }, { name: 'b' }, { name: 'c' }];
-  assert.deepEqual(visibleRefs(refs, { max: 2 }), {
-    shown: [{ name: 'a' }, { name: 'b' }],
-    overflow: 1,
-  });
+test('normalizeGraphRefPriority fills defaults with tags first', () => {
+  assert.deepEqual(normalizeGraphRefPriority(null)[0], 'tag');
+  assert.deepEqual(normalizeGraphRefPriority(['remote', 'tag'])[0], 'remote');
+  assert.ok(normalizeGraphRefPriority(['remote', 'tag']).includes('current'));
 });
 
-test('pins current as the single shown pill', () => {
-  const refs = [{ name: 'a' }, { name: 'b' }, { name: 'c' }];
-  assert.deepEqual(visibleRefs(refs, { currentBranch: 'c' }), {
-    shown: [{ name: 'c' }],
-    overflow: 2,
-  });
+test('moveGraphRefPriority swaps neighbors', () => {
+  const cur = defaultGraphRefPriority();
+  const next = moveGraphRefPriority(cur, 'tag', 1);
+  assert.equal(next[0], 'current');
+  assert.equal(next[1], 'tag');
+  assert.deepEqual(moveGraphRefPriority(cur, 'tag', -1), cur);
 });
 
-test('pins current first when max is 2', () => {
-  const refs = [{ name: 'a' }, { name: 'b' }, { name: 'c' }];
-  assert.deepEqual(visibleRefs(refs, { max: 2, currentBranch: 'c' }), {
-    shown: [{ name: 'c' }, { name: 'a' }],
-    overflow: 1,
+test('pins current and fills remaining by priority (tags before locals)', () => {
+  const refs = [
+    { name: 'a', tag: false },
+    { name: 'v1', tag: true },
+    { name: 'c', tag: false },
+  ];
+  const { shown, overflow } = visibleRefs(refs, {
+    max: 2,
+    currentBranch: 'c',
+    priority: defaultGraphRefPriority(),
   });
+  assert.equal(shown[0].name, 'c');
+  assert.equal(shown[1].name, 'v1');
+  assert.equal(overflow, 1);
+});
+
+test('injects drifted upstream and never when in sync', () => {
+  const local = [{ name: 'feat', tag: false }];
+  const sync = visibleRefs(local, {
+    max: 3,
+    currentBranch: 'feat',
+    upstream: 'origin/feat',
+    upstreamAhead: 0,
+    upstreamBehind: 0,
+  });
+  assert.equal(sync.shown.length, 1);
+  assert.ok(!sync.ranked.some((r) => r.name === 'origin/feat'));
+
+  const drift = visibleRefs(local, {
+    max: 3,
+    currentBranch: 'feat',
+    upstream: 'origin/feat',
+    upstreamAhead: 0,
+    upstreamBehind: 2,
+  });
+  assert.ok(drift.shown.some((r) => r.name === 'origin/feat'));
+  assert.equal(drift.shown.find((r) => r.name === 'origin/feat').driftBehind, 2);
+});
+
+test('does not inject drifted upstream on non-current-tip rows', () => {
+  const history = [{ name: 'other', tag: false }];
+  const { ranked } = visibleRefs(history, {
+    max: 3,
+    currentBranch: 'feat',
+    upstream: 'origin/feat',
+    upstreamAhead: 0,
+    upstreamBehind: 2,
+  });
+  assert.ok(!ranked.some((r) => r.name === 'origin/feat'));
+});
+
+test('strips in-sync upstream if present in refs', () => {
+  const refs = [
+    { name: 'feat' },
+    { name: 'origin/feat', remote: true },
+  ];
+  const { shown, ranked } = visibleRefs(refs, {
+    max: 3,
+    currentBranch: 'feat',
+    upstream: 'origin/feat',
+    upstreamAhead: 0,
+    upstreamBehind: 0,
+  });
+  assert.ok(!ranked.some((r) => r.name === 'origin/feat'));
+  assert.equal(shown[0].name, 'feat');
 });

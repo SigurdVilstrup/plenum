@@ -5,6 +5,10 @@ import {
   isLegacyAllOnGraphColumns,
   normalizeGraphColumns,
 } from './graph-columns-pref.mjs';
+import {
+  defaultGraphRefPriority,
+  normalizeGraphRefPriority,
+} from './graph-ref-priority.mjs';
 import { DEFAULT_FAME_CATEGORIES, normalizeFameCategories } from './fame-categories.mjs';
 
 const TTL_MIN = 30_000;
@@ -41,6 +45,7 @@ export function defaultPrefs() {
     credentialHosts: [],
     repoOverrides: {},
     graphColumns: defaultGraphColumns(),
+    graphRefPriority: defaultGraphRefPriority(),
     forcePushMode: 'lease',
   };
 }
@@ -99,6 +104,7 @@ export function getPrefs(userDataDir) {
   merged.graphColumns = normalizeGraphColumns(
     legacyGraph ? defaultGraphColumns() : merged.graphColumns,
   );
+  merged.graphRefPriority = normalizeGraphRefPriority(merged.graphRefPriority);
   const ver = Number(raw.version) || 1;
   if (legacyGraph || ver < PREFS_VERSION || !Array.isArray(raw.statsFameCategories)) {
     merged.version = PREFS_VERSION;
@@ -137,6 +143,8 @@ function sanitize(partial) {
       }
     } else if (k === 'graphColumns') {
       if (Array.isArray(v)) out[k] = normalizeGraphColumns(v);
+    } else if (k === 'graphRefPriority') {
+      if (Array.isArray(v)) out[k] = normalizeGraphRefPriority(v);
     } else if (k === 'statsFameCategories') {
       if (Array.isArray(v)) out[k] = normalizeFameCategories(v);
     } else if (k === 'warmTabTtlMs' || k === 'zoom') out[k] = v;

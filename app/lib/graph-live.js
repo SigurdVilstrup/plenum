@@ -3,8 +3,10 @@
 import { authorLabel } from './authorship-pill.js';
 import { authorHue, authorInitial, gravatarUrl } from './author-avatar.js';
 import { aiToolBadgeHTML } from './ai-tool-badge.js';
-import { visibleRefs } from './graph-refs.js';
+import { visibleRefs, defaultGraphRefPriority, maxRefsForWidth } from './graph-refs.js';
 import { defaultGraphColumns, normalizeGraphColumns, visibleColumns } from './graph-columns-pref.js';
+
+const maxRefsForWidthSafe = (w) => maxRefsForWidth(w);
 
 const ROW = 30;
 const COL_X0 = 14;
@@ -48,7 +50,17 @@ function rowCells(cols, cells, titles = {}) {
   return visibleColumns(cols).map((c) => cell(c.id, cells[c.id] ?? '', titles[c.id] || '')).join('');
 }
 
+const driftSuffix = (r) => {
+  const ahead = Number(r.driftAhead) || 0;
+  const behind = Number(r.driftBehind) || 0;
+  if (behind && ahead) return ` · ${behind}↓ ${ahead}↑`;
+  if (behind) return ` · ${behind}↓`;
+  if (ahead) return ` · ${ahead}↑`;
+  return '';
+};
+
 const refPill = (r, { running = false, current = false, readonly = false } = {}) => {
+  const drifted = (Number(r.driftAhead) || 0) > 0 || (Number(r.driftBehind) || 0) > 0;
   const cls = [
     'ref',
     r.primary && 'primary',
@@ -57,6 +69,7 @@ const refPill = (r, { running = false, current = false, readonly = false } = {})
     r.worktree && 'worktree',
     running && 'running',
     current && 'current',
+    drifted && 'drift',
   ].filter(Boolean).join(' ');
   const ic = current
     ? 'check-circle'
@@ -65,19 +78,19 @@ const refPill = (r, { running = false, current = false, readonly = false } = {})
         : r.worktree ? 'tree-structure'
           : 'git-branch';
   const dot = running ? '<i class="run-dot" title="Running"></i>' : '';
-  const body = `${icon(ic)}<span class="ref-name">${esc(r.name)}</span>${dot}`;
+  const drift = driftSuffix(r);
+  const body = `${icon(ic)}<span class="ref-name">${esc(r.name)}</span>${drift ? `<span class="ref-drift mono">${esc(drift.trim())}</span>` : ''}${dot}`;
   // Tags stay inert spans; branch pills (incl. overflow menu) are buttons for right-click.
   if (r.tag || readonly) {
-    return `<span class="${cls}" title="${esc(r.name)}">${body}</span>`;
+    return `<span class="${cls}" title="${esc(r.name)}${esc(drift)}">${body}</span>`;
   }
   const title = current
     ? `${esc(r.name)} · checked out here`
-    : `${esc(r.name)} · Right-click to checkout, or open as lane`;
+    : drifted
+      ? `${esc(r.name)}${esc(drift)} · tracking tip vs current`
+      : `${esc(r.name)} · Right-click to checkout, or open as lane`;
   return `<button type="button" class="${cls}" data-branch-name="${esc(r.name)}" title="${title}">${body}</button>`;
 };
-
-/** Keep type order in +N menus: primary → lane → local → remote → tag. */
-const refKindRank = (r) => (r.primary ? 0 : r.worktree ? 1 : r.tag ? 4 : r.remote ? 3 : 2);
 
 /** Uniform row centers - no day-divider gaps. */
 export function layoutGraphRows(commits) {
@@ -91,6 +104,11 @@ export function renderGraph(root, {
   selectedCommit = null,
   runningLanes = new Set(),
   currentBranch = null,
+  upstream = null,
+  upstreamAhead = 0,
+  upstreamBehind = 0,
+  refPriority = null,
+  labelsWidth = 0,
   gravatar = true,
   columns = null,
   historyHasMore = false,
@@ -201,9 +219,17 @@ export function renderGraph(root, {
       return;
     }
     const list = c.refs || [];
-    const { shown, overflow } = visibleRefs(list, { currentBranch });
+    const refOpts = {
+      currentBranch,
+      upstream,
+      upstreamAhead,
+      upstreamBehind,
+      priority: refPriority || defaultGraphRefPriority(),
+      max: maxRefsForWidthSafe(labelsWidth),
+    };
+    const { shown, overflow, ranked } = visibleRefs(list, refOpts);
     const hidden = overflow
-      ? list.filter((r) => !shown.includes(r)).slice().sort((a, b) => refKindRank(a) - refKindRank(b) || a.name.localeCompare(b.name))
+      ? ranked.filter((r) => !shown.includes(r))
       : [];
     const pillOpts = (r) => ({
       running: r.worktree && !r.primary && runningLanes.has(c.lane),
@@ -311,10 +337,12 @@ export function renderLinearHistory(root, {
   const tips = new Set(commits.filter((c) => c.isTip || c.refs?.some((r) => !r.tag)).map((c) => c.id));
   const parts = commits.map((c) => {
     const list = c.refs || [];
-    const { shown, overflow } = visibleRefs(list, { currentBranch });
-    const hidden = overflow
-      ? list.filter((r) => !shown.includes(r)).slice().sort((a, b) => refKindRank(a) - refKindRank(b) || a.name.localeCompare(b.name))
-      : [];
+    const { shown, overflow, ranked } = visibleRefs(list, {
+      currentBranch,
+      priority: defaultGraphRefPriority(),
+      max: 3,
+    });
+    const hidden = overflow ? ranked.filter((r) => !shown.includes(r)) : [];
     const pillOpts = (r) => ({
       running: r.worktree && !r.primary && runningLanes.has(c.lane),
       current: !!currentBranch && r.name === currentBranch,

@@ -163,6 +163,18 @@ test('graphColumns default hides author+sha; sanitize order, junk, and last-on',
   assert.equal(allOff.graphColumns.find((c) => c.id === 'commit').on, true);
 });
 
+test('graphRefPriority defaults tags-first and sanitizes junk', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  const d = getPrefs(dir).graphRefPriority;
+  assert.equal(d[0], 'tag');
+  assert.ok(d.includes('current'));
+  const p = setPrefs({ graphRefPriority: ['remote', 'nope', 'tag', 'remote'] }, dir);
+  assert.equal(p.graphRefPriority[0], 'remote');
+  assert.equal(p.graphRefPriority[1], 'tag');
+  assert.ok(p.graphRefPriority.includes('current'));
+  assert.ok(!p.graphRefPriority.includes('nope'));
+});
+
 test('getPrefs migrates legacy all-on graph columns once', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({
