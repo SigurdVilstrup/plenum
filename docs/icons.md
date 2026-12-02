@@ -18,7 +18,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Push / Push to \<remote\> | `arrow-up` | Not a cloud; direction is “up to remote” |
 | Pull | `cloud-arrow-down` | Behind counts use the same glyph |
 | Fetch | `arrows-clockwise` | Remote tips |
-| Force push | `warning-circle` | Confirm sheet + menu |
+| Force push | `warning-circle` | Overlay after reject + toolbar / menu (mode in Settings) |
 | Stash / Pop stash | `stack` | Same mark for both |
 | Rebase onto… | `arrow-counter-clockwise` | Mutate, not danger-colored by default |
 | Finish lane (merge) | `git-merge` | |

@@ -41,6 +41,7 @@ export function defaultPrefs() {
     credentialHosts: [],
     repoOverrides: {},
     graphColumns: defaultGraphColumns(),
+    forcePushMode: 'lease',
   };
 }
 
@@ -78,6 +79,7 @@ const ENUMS = {
   diffTool: ['internal', 'opendiff', 'vscode', 'cursor', 'windsurf'],
   mergeTool: ['internal', 'opendiff', 'vscode', 'cursor', 'windsurf'],
   statsFame: ['mine', 'all'],
+  forcePushMode: ['lease', 'force'],
 };
 const ABS_PATHS = ['editorPath', 'terminalPath', 'cloneDefaultPath', 'diffToolPath', 'mergeToolPath'];
 const BOOLS = ['openLaneInEditor', 'reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts'];
@@ -90,6 +92,7 @@ export function getPrefs(userDataDir) {
   delete merged.accent;
   delete merged.lightPalette;
   if (!ENUMS.chroma.includes(merged.chroma)) merged.chroma = 'muted';
+  if (!ENUMS.forcePushMode.includes(merged.forcePushMode)) merged.forcePushMode = 'lease';
   merged.statsFameCategories = normalizeFameCategories(merged.statsFameCategories);
   // #133: collapse Author + SHA when prefs still look like the old all-on default.
   const legacyGraph = isLegacyAllOnGraphColumns(raw.graphColumns);

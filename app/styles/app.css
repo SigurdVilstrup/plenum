@@ -564,6 +564,41 @@ button.env-link {
   animation: toast-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
+/* Push rejected / lease refused — overlays the graph; does not shift rows. */
+.push-choice {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 36px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--hairline-strong));
+  border-radius: 8px;
+  box-shadow: var(--shadow-pop);
+  animation: fade-up 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.push-choice .msg {
+  flex: 1;
+  min-width: 180px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+.push-choice .msg .mono {
+  color: var(--ink);
+}
+.push-choice .actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
 .nudge {
   position: absolute;
   right: 16px;

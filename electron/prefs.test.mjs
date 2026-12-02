@@ -67,6 +67,14 @@ test('setPrefs accepts statsFame mine|all', () => {
   assert.equal(setPrefs({ statsFame: 'nope' }, dir).statsFame, 'all');
 });
 
+test('forcePushMode defaults to lease and sanitizes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  assert.equal(getPrefs(dir).forcePushMode, 'lease');
+  assert.equal(setPrefs({ forcePushMode: 'force' }, dir).forcePushMode, 'force');
+  assert.equal(setPrefs({ forcePushMode: 'nope' }, dir).forcePushMode, 'force');
+  assert.equal(setPrefs({ forcePushMode: 'lease' }, dir).forcePushMode, 'lease');
+});
+
 test('statsFameCategories defaults to five and sanitizes', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   assert.deepEqual(getPrefs(dir).statsFameCategories, ['ai', 'lines', 'biggest', 'fav', 'streak']);

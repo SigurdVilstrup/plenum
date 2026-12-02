@@ -291,7 +291,7 @@ export async function revertLaneChanges(root, laneIndex, paths) {
 /**
  * Push the lane tip to origin.
  * Default is a normal fast-forward push for every lane.
- * Opt into rewrite only via confirm sheet: `{ force: 'lease'|'force' }` or `{ forceWithLease: true }`.
+ * Opt into rewrite via `{ force: 'lease'|'force' }` or `{ forceWithLease: true }` (UI uses Settings forcePushMode).
  * Primary never force-pushes.
  */
 export async function pushLane(root, laneIndex, opts = {}) {
@@ -307,8 +307,8 @@ export async function pushLane(root, laneIndex, opts = {}) {
   } catch (e) {
     try {
       await git(['push', ...flags], lane.path);
-    } catch {
-      throw annotatePushReject(e, lane.branch || 'HEAD');
+    } catch (e2) {
+      throw annotatePushReject(e2, lane.branch || 'HEAD', { force: mode });
     }
   }
   return loadBoard(root);
@@ -456,7 +456,7 @@ export async function pushBranchToRemote(root, { branch, force } = {}) {
   try {
     await git(['push', ...flags, '-u', 'origin', name], board.root);
   } catch (e) {
-    throw annotatePushReject(e, name);
+    throw annotatePushReject(e, name, { force: mode });
   }
   return loadBoard(root);
 }
@@ -473,11 +473,17 @@ function forcePushFlags(mode, { defaultLease = false } = {}) {
   return [];
 }
 
-function annotatePushReject(err, name) {
+function annotatePushReject(err, name, { force } = {}) {
   const msg = err?.message || String(err);
+  if (force === 'lease' && /stale info|remote.*(contain|have).*(work|commits)|fetch first|lease/i.test(msg)) {
+    const e = new Error(`Force push with lease refused — origin moved for ${name}.`);
+    e.code = 'FORCE_LEASE_REJECTED';
+    e.cause = err;
+    return e;
+  }
   if (/non-fast-forward|rejected|stale info|failed to push|fetch first/i.test(msg)) {
     const e = new Error(
-      `${name} was rejected by origin (non-fast-forward). Pull or rebase, or use Force push…`,
+      `${name} was rejected by origin (non-fast-forward). Pull or force push.`,
     );
     e.code = 'PUSH_REJECTED';
     e.cause = err;

@@ -2411,7 +2411,7 @@ function gitActionsHTML(l) {
     const up = tip?.upstream || 'upstream';
     const ahead = tip?.upstreamAhead || 0;
     const behind = tip?.upstreamBehind || 0;
-    a.push(`<button class="btn danger" type="button" data-act="forcePush" title="Recommended after a rebase. Diverged from ${esc(up)} (${ahead}↑ ${behind}↓). Opens a confirm, then force-with-lease.">${iconHTML('warning-circle', 'sm')}Force push</button>`);
+    a.push(`<button class="btn danger" type="button" data-act="forcePush" title="Recommended after a rebase. Diverged from ${esc(up)} (${ahead}↑ ${behind}↓). Uses Settings → Force push mode (default: with lease).">${iconHTML('warning-circle', 'sm')}Force push</button>`);
   } else {
     // Prefer upstream ahead when the tip tracks a remote; else lane.unpushed (first-push / no upstream).
     const pushCount = tip?.upstream ? (tip.upstreamAhead || 0) : (l.unpushed || 0);
@@ -2645,7 +2645,11 @@ async function handleAction(act, lane, url) {
       return pushLaneTip(lane);
     }
     if (act === 'forcePush') {
-      return openForcePushSheet({ kind: 'lane', lane });
+      if (lane?.isPrimary) {
+        toast('Protected primary never force-pushes', 'bad');
+        return;
+      }
+      return pushLaneTip(lane, { force: forcePushModePref() });
     }
     if (act === 'pull') {
       if (lane.dirty > 0) setPullPhase('stash');
@@ -2759,6 +2763,17 @@ function isPushRejected(err) {
   return err?.code === 'PUSH_REJECTED' || /non-fast-forward|rejected by origin|Force push/i.test(msg);
 }
 
+function isForceLeaseRejected(err) {
+  const msg = err?.message || String(err || '');
+  return err?.code === 'FORCE_LEASE_REJECTED'
+    || /lease refused|stale info|remote.*(contain|have).*(work|commits)|fetch first/i.test(msg);
+}
+
+/** Settings → Force push. Default lease. */
+function forcePushModePref() {
+  return state.prefs?.forcePushMode === 'force' ? 'force' : 'lease';
+}
+
 /** Strip git chatter ("To /path.git") so toasts stay human. */
 function cleanGitMessage(err) {
   return String(err?.message || err || '')
@@ -2780,11 +2795,96 @@ function humanForcePushError(err) {
   if (/uncommitted|local changes|overwritten|index|working tree/i.test(msg + raw)) {
     return 'Commit or stash before force-pushing.';
   }
-  if (/lease|stale info|remote.*(contain|have).*(work|commits)|fetch first/i.test(msg + raw)) {
-    return 'Force push aborted — the remote moved. Fetch, then decide again.';
+  if (isForceLeaseRejected(err)) {
+    return 'Force push aborted — the remote moved. Pull, or force push to overwrite.';
   }
   if (/protected|never force/i.test(msg)) return msg;
   return msg.split('\n')[0] || 'Force push failed.';
+}
+
+function closePushChoice() {
+  document.getElementById('push-choice')?.remove();
+}
+
+/**
+ * Overlay on the graph after push reject or lease refuse.
+ * reason 'lease-failed' → Force push button overwrites (plain --force) for that click.
+ */
+function openPushChoice({ kind, lane, branch, reason = 'rejected' }) {
+  const allowForce = kind === 'branch' || (lane && !lane.isPrimary);
+  const overwrite = reason === 'lease-failed';
+  const tip = kind === 'lane' && lane ? laneBranchTip(lane) : null;
+  const label = kind === 'branch'
+    ? (branch?.short || branch?.name || 'branch')
+    : (lane?.name || 'lane');
+  const remote = tip?.upstream
+    || (kind === 'branch' ? `origin/${branch?.short || branch?.name}` : `origin/${lane?.branch || label}`);
+  const msg = overwrite
+    ? `Lease refused — <span class="mono">${esc(remote)}</span> moved. Pull to update, or force push to overwrite it.`
+    : `Local and remote diverged on <span class="mono">${esc(label)}</span>. Pull to update, or force push to rewrite <span class="mono">${esc(remote)}</span>.`;
+  const forceTitle = overwrite
+    ? 'Overwrites origin even if it moved. Use only when you mean to discard those remote commits.'
+    : (forcePushModePref() === 'force'
+      ? 'Overwrites the remote tip (Settings → Force).'
+      : 'Rewrites the remote tip with lease (Settings default). Refuses if someone else moved origin.');
+  const forceLabel = overwrite ? 'Force push · overwrite' : 'Force push';
+
+  closePushChoice();
+  closeSheet();
+  const host = el.graph;
+  if (!host) {
+    toast(overwrite ? humanForcePushError({ message: 'lease refused' }) : 'Push rejected — local and remote diverged.', 'bad');
+    return;
+  }
+  const bar = document.createElement('div');
+  bar.id = 'push-choice';
+  bar.className = 'push-choice';
+  bar.setAttribute('role', 'dialog');
+  bar.setAttribute('aria-label', overwrite ? 'Force push lease refused' : 'Push rejected');
+  bar.innerHTML = `
+    <div class="msg">${msg}</div>
+    <div class="actions">
+      <button class="btn" type="button" data-push-choice="pull" title="Update this tip from origin. Fast-forward when possible.">${iconHTML('cloud-arrow-down', 'sm')}Pull · fast-forward</button>
+      ${allowForce ? `<button class="btn danger" type="button" data-push-choice="force" title="${esc(forceTitle)}">${iconHTML('warning-circle', 'sm')}${esc(forceLabel)}</button>` : ''}
+      <button class="btn" type="button" data-push-choice="cancel" title="Dismiss">Cancel</button>
+    </div>`;
+  host.append(bar);
+  bar.querySelector('[data-push-choice=cancel]')?.focus();
+
+  bar.querySelector('[data-push-choice=pull]')?.addEventListener('click', async () => {
+    const ctx = { kind, lane, branch, reason };
+    closePushChoice();
+    try {
+      if (kind === 'lane' && lane) {
+        if (lane.dirty > 0) setPullPhase('stash');
+        await runGit('lane.pull', lane.index, `Pulled ${lane.name} from origin`, 'pull');
+      } else if (kind === 'branch' && branch) {
+        // Call invoke directly so ff failures rethrow (updateBranchRow swallows).
+        const tip = branch.short || branch.name;
+        const tabId = beginOp('branch-update', tip);
+        if (!tabId) throw new Error('busy');
+        const root = state.board?.root;
+        try {
+          const board = await invoke('branch.update', ...pin({ branch: branch.name }));
+          if (settleBoard(tabId, root, board)) {
+            toast(branch.remote ? `Fetched ${branch.name}` : `Pulled ${tip} from origin`, 'ok');
+          }
+        } finally {
+          endOp(tabId, 'branch-update');
+        }
+      }
+    } catch {
+      // ff-only pull often refuses on diverge — keep the choice available.
+      openPushChoice(ctx);
+    }
+  });
+  bar.querySelector('[data-push-choice=force]')?.addEventListener('click', async () => {
+    closePushChoice();
+    const mode = overwrite ? 'force' : forcePushModePref();
+    if (kind === 'branch' && branch) await pushBranchRow(branch.name, { force: mode });
+    else if (lane) await pushLaneTip(lane, { force: mode });
+  });
+  bar.querySelector('[data-push-choice=cancel]')?.addEventListener('click', () => closePushChoice());
 }
 
 async function pushLaneTip(lane, { force } = {}) {
@@ -2796,6 +2896,7 @@ async function pushLaneTip(lane, { force } = {}) {
     const board = await api.invoke('lane.push', ...pin(lane.index, force ? { force } : undefined));
     if (settleBoard(tabId, root, board)) {
       state.flashMarks.add(lane.index);
+      closePushChoice();
       toast(
         force === 'force'
           ? `Force-pushed ${lane.name} to origin`
@@ -2807,9 +2908,9 @@ async function pushLaneTip(lane, { force } = {}) {
     }
   } catch (e) {
     if (!force && isPushRejected(e)) {
-      toast('Push rejected — local and remote diverged. Force push if you meant to rewrite the remote.', 'bad', {
-        action: { label: 'Force push…', run: () => openForcePushSheet({ kind: 'lane', lane }) },
-      });
+      openPushChoice({ kind: 'lane', lane, reason: 'rejected' });
+    } else if (force === 'lease' && isForceLeaseRejected(e)) {
+      openPushChoice({ kind: 'lane', lane, reason: 'lease-failed' });
     } else if (force) {
       toast(humanForcePushError(e), 'bad');
     } else {
@@ -2818,50 +2919,6 @@ async function pushLaneTip(lane, { force } = {}) {
   } finally {
     endOp(tabId, act);
   }
-}
-
-/** Always confirm before rewriting a remote tip. Defaults to --force-with-lease. */
-function openForcePushSheet({ kind, lane, branch }) {
-  if (kind === 'lane' && lane?.isPrimary) {
-    toast('Protected primary never force-pushes', 'bad');
-    return;
-  }
-  const label = kind === 'branch' ? (branch?.short || branch?.name) : lane?.name;
-  const tip = kind === 'lane' && lane ? laneBranchTip(lane) : null;
-  const up = tip?.upstream || (kind === 'branch' ? `origin/${branch?.short || branch?.name}` : null);
-  const ahead = tip?.upstreamAhead || 0;
-  const behind = tip?.upstreamBehind || 0;
-  const counts = tip && (ahead || behind)
-    ? `<p class="lede mono">${ahead}↑ ahead · ${behind}↓ behind ${esc(up)}</p>`
-    : (up ? `<p class="lede">Remote tip: <span class="mono">${esc(up)}</span></p>` : '');
-  openSheet(`
-    <form class="modal" role="dialog" aria-labelledby="force-push-title">
-      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Force push</div>
-      <h1 id="force-push-title">${esc(label || 'origin')}</h1>
-      <p>Rewrites the remote tip to match this side. Prefer lease after a rebase; plain force overwrites whatever is on origin.</p>
-      ${counts}
-      <div class="list">
-        <label class="list-row compact choice">
-          <input type="radio" name="force" value="lease" checked />
-          <div class="name">Force with lease<small><span class="mono">--force-with-lease</span> — refuses if someone else moved the remote tip.</small></div>
-        </label>
-        <label class="list-row compact choice">
-          <input type="radio" name="force" value="force" />
-          <div class="name">Force<small><span class="mono">--force</span> — overwrites the remote tip. Destructive.</small></div>
-        </label>
-      </div>
-      <div class="row-end">
-        <button class="btn" type="button" data-close>Cancel</button>
-        <button class="btn danger" type="submit">${iconHTML('warning-circle', 'sm')}Force push</button>
-      </div>
-    </form>`);
-  el.sheetLayer.querySelector('form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const mode = el.sheetLayer.querySelector('input[name=force]:checked')?.value || 'lease';
-    closeSheet();
-    if (kind === 'branch') await pushBranchRow(branch.name, { force: mode });
-    else if (lane) await pushLaneTip(lane, { force: mode });
-  });
 }
 
 async function runUp(lane, { force = false } = {}) {
@@ -3574,6 +3631,7 @@ async function pushBranchRow(name, { force } = {}) {
     const board = await invoke('branch.push', ...pin(payload));
     if (settleBoard(tabId, root, board)) {
       const tip = br.short || br.name;
+      closePushChoice();
       toast(
         force === 'force' ? `Force-pushed ${tip} to origin`
           : force === 'lease' ? `Force-pushed ${tip} (with lease) to origin`
@@ -3582,7 +3640,9 @@ async function pushBranchRow(name, { force } = {}) {
       );
     }
   } catch (e) {
-    if (!force && isPushRejected(e)) openForcePushSheet({ kind: 'branch', branch: br });
+    if (!force && isPushRejected(e)) openPushChoice({ kind: 'branch', branch: br, reason: 'rejected' });
+    else if (force === 'lease' && isForceLeaseRejected(e)) openPushChoice({ kind: 'branch', branch: br, reason: 'lease-failed' });
+    else if (force) toast(humanForcePushError(e), 'bad');
   } finally { endOp(tabId, 'branch-push'); }
 }
 
@@ -3713,7 +3773,9 @@ function openLaneCtxMenu(x, y, lane) {
     const canPush = tip?.upstream ? (tip.upstreamAhead || 0) > 0 : Boolean(lane.unpushed);
     if (canPush) add(`Push to ${pushRemoteName(tip)}`, () => handleAction('push', lane), { icon: 'arrow-up' });
   }
-  add('Force push…', () => openForcePushSheet({ kind: 'lane', lane }), { icon: 'warning-circle' });
+  if (!lane.isPrimary) {
+    add('Force push', () => pushLaneTip(lane, { force: forcePushModePref() }), { icon: 'warning-circle' });
+  }
   // run
   if (lane.runnable && (lane.prepared !== false || lane.isPrimary)) {
     addSep();
@@ -3782,7 +3844,7 @@ function openBranchCtxMenu(x, y, name) {
       updateBranchRow(br.name);
     }, { icon: 'cloud-arrow-down' });
     if (!br.hasLane) {
-      add('Force push…', () => openForcePushSheet({ kind: 'branch', branch: br }), { icon: 'warning-circle' });
+      add('Force push', () => pushBranchRow(br.name, { force: forcePushModePref() }), { icon: 'warning-circle' });
     }
   }
   // mutate
@@ -5625,6 +5687,10 @@ const SETTINGS_PAGES = {
       <div class="list">
         ${settingsRow('folder-simple', 'Clone path', 'Open Repository starts here', '', custom('cloneDefaultPath', '~/Dev'), 'Folder the Open Repository picker jumps to first. ~/… or an absolute path.')}
         ${settingsRow('tree-structure', 'Lanes folder', 'Default for new repos', 'Override per repo under Repository', custom('defaultLanesFolder', '.worktrees'), 'Where Create lane puts worktrees when a repo has no override. Relative paths sit inside the checkout.')}
+      </div>
+      <div class="group-head">Git</div>
+      <div class="list">
+        ${settingsRow('warning-circle', 'Force push', '', 'Used after a rejected push and from Force push', optionGroup('forcePushMode', [['lease', 'With lease'], ['force', 'Force']], p.forcePushMode === 'force' ? 'force' : 'lease', { label: 'Force push' }), 'With lease rewrites origin but refuses if someone else moved it. Force overwrites origin even if it moved.')}
       </div>
       <div class="group-head">Tabs</div>
       <div class="list">
@@ -7927,7 +7993,7 @@ function paletteCommands() {
       const tip = laneBranchTip(lane);
       return tip?.upstream ? (tip.upstreamAhead || 0) > 0 : Boolean(lane.unpushed);
     })() },
-    { id: 'forcePush', label: `Force push ${lane?.name || ''} (with lease)…`.trim(), run: () => handleAction('forcePush', lane), when: lane && !lane.isPrimary && laneDivergedFromUpstream(lane), match: ['force', 'lease'] },
+    { id: 'forcePush', label: `Force push ${lane?.name || ''}`.trim(), run: () => handleAction('forcePush', lane), when: lane && !lane.isPrimary && laneDivergedFromUpstream(lane), match: ['force', 'lease'] },
     { id: 'pull', label: `Pull ${lane?.name || ''} (ff-only)`.trim(), run: () => handleAction('pull', lane), when: !!lane },
     { id: 'rebase', label: 'Rebase on main', run: () => handleAction('rebase', lane), when: lane && !lane.isPrimary && lane.behind },
     { id: 'finish', label: 'Finish lane…', run: () => handleAction('finish', lane), when: lane && !lane.isPrimary && lane.ahead && !lane.dirty },
@@ -8027,6 +8093,10 @@ document.addEventListener('keydown', (e) => {
       });
       return;
     }
+    if (document.getElementById('push-choice')) {
+      closePushChoice();
+      return;
+    }
     if (!el.paletteLayer.hidden) closePalette();
     else if (el.sheetLayer.classList.contains('open')) {
       if (el.sheetLayer.querySelector('form[data-sending="1"]')) return;
@@ -8089,6 +8159,7 @@ async function selectTab(id) {
     else if (state.settings.open) closeSettings();
     return;
   }
+  closePushChoice();
   const prevId = state.store.activeId;
   if (state.cleanup.open) closeCleanup({ repaint: false });
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
@@ -8270,7 +8341,7 @@ function nudgeBusy() {
   return !document.hasFocus() || document.hidden || !state.board || state.loading || state.settings.open
     || state.branchOverview.open || state.cleanup.open
     || el.sheetLayer.classList.contains('open') || !el.paletteLayer.hidden || !el.toast.hidden
-    || !!document.querySelector('.tour-layer, #nudge')
+    || !!document.querySelector('.tour-layer, #nudge, #push-choice')
     || !!a?.matches?.('input, textarea, select, [contenteditable]');
 }
 
