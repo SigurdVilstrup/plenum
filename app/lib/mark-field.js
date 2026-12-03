@@ -4,15 +4,15 @@
 export const MARK_PATH = 'M12.50,6.00 L11.24,6.29 L9.98,6.97 L8.91,8.13 L8.23,10.27 L8.23,12.01 L8.91,14.05 L9.88,15.22 L11.63,16.09 L12.99,16.28 L30.74,16.19 L32.58,16.57 L33.55,17.16 L53.54,17.16 L51.50,16.38 L41.22,16.38 L38.99,15.60 L37.63,14.44 L36.75,12.99 L36.17,9.78 L35.40,8.13 L34.33,7.07 L32.49,6.19 L31.42,6.00 Z M10.07,15.31 L11.04,15.90 L12.99,16.28 L30.74,16.19 L32.00,16.38 L33.75,17.25 L34.72,18.22 L35.49,19.68 L35.78,21.04 L35.69,22.88 L35.20,24.24 L34.13,25.60 L32.68,26.47 L31.81,26.66 L12.99,26.66 L11.63,26.96 L10.17,27.83 L37.72,27.83 L38.99,26.96 L40.73,26.47 L51.60,26.47 L53.05,26.08 L54.22,25.31 L55.28,23.85 L55.67,22.69 L55.77,20.84 L55.09,18.71 L53.44,17.06 L51.50,16.38 L41.22,16.38 L39.76,15.99 L38.60,15.31 Z M33.55,25.99 L31.81,26.66 L12.99,26.66 L11.92,26.86 L9.98,27.93 L9.01,29.09 L8.23,31.32 L8.43,33.75 L9.01,35.01 L9.88,35.98 L11.14,36.75 L12.79,37.14 L31.22,37.14 L32.39,37.43 L33.65,38.21 L53.63,38.21 L52.57,37.63 L51.40,37.34 L40.73,37.34 L39.47,37.04 L38.31,36.46 L37.14,35.49 L36.27,34.23 L35.78,32.58 L35.88,30.74 L36.56,29.09 L37.63,27.83 L39.47,26.76 L40.73,26.47 L51.60,26.47 L53.15,25.99 Z M10.46,36.37 L11.14,36.75 L12.79,37.14 L31.22,37.14 L32.10,37.34 L33.84,38.31 L35.10,39.86 L35.69,41.41 L35.78,43.54 L35.40,45.00 L34.52,46.36 L33.55,47.13 L32.00,47.72 L12.31,47.81 L11.24,48.10 L10.27,48.69 L38.01,48.69 L39.28,47.91 L40.83,47.52 L51.79,47.52 L53.83,46.75 L54.99,45.49 L55.67,43.84 L55.67,41.31 L54.90,39.47 L53.25,37.92 L51.40,37.34 L40.73,37.34 L39.47,37.04 L38.21,36.37 Z M33.94,46.84 L32.78,47.52 L31.13,47.81 L11.82,47.91 L9.98,48.88 L8.72,50.53 L8.23,52.47 L8.52,54.80 L9.10,55.96 L10.27,57.13 L11.63,57.81 L12.60,58.00 L31.13,58.00 L32.10,57.81 L33.26,57.32 L34.72,56.06 L35.59,54.41 L36.27,50.82 L37.04,49.56 L38.50,48.30 L40.83,47.52 L51.79,47.52 L53.63,46.84 Z';
 
 const DEFAULT_DARK_STOPS = [
-  [0, 0x8b, 0x93, 0xe8],
-  [0.48, 0x5e, 0x6a, 0xd2],
-  [1, 0x3f, 0x48, 0xa8],
+  [0, 0xdb, 0xe4, 0xff],
+  [0.5, 0x63, 0x66, 0xf1],
+  [1, 0x7c, 0x3a, 0xed],
 ];
 
 const DEFAULT_LIGHT_STOPS = [
-  [0, 0x73, 0x7d, 0xdf],
-  [0.48, 0x55, 0x60, 0xc9],
-  [1, 0x36, 0x3f, 0x99],
+  [0, 0x7b, 0x84, 0xf2],
+  [0.5, 0x4f, 0x46, 0xe5],
+  [1, 0x5b, 0x21, 0xb6],
 ];
 
 export function easeOutCubic(t) {
@@ -88,6 +88,43 @@ export function lerpMarkColor(t, stops = DEFAULT_DARK_STOPS) {
   const g = (a[2] + (b[2] - a[2]) * u) | 0;
   const bl = (a[3] + (b[3] - a[3]) * u) | 0;
   return `rgb(${r},${g},${bl})`;
+}
+
+function rgba(rgb, alpha) {
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})`;
+}
+
+/**
+ * Derive wide, low-intensity radial bloom layers matching the active mark palette.
+ */
+export function deriveGlowLayers(stops = DEFAULT_DARK_STOPS, theme = 'dark') {
+  const isLight = theme === 'light';
+  const mid = stops[1].slice(1, 4);
+  const bot = stops[2].slice(1, 4);
+  const bridge = stops === DEFAULT_DARK_STOPS ? [0x5e, 0x6a, 0xd2] : mixRgb(mid, bot, 0.35);
+  return [
+    {
+      radius: 340,
+      stops: [
+        [0, rgba(mid, isLight ? 0.08 : 0.12)],
+        [0.35, rgba(bridge, isLight ? 0.048 : 0.075)],
+        [0.68, rgba(bot, isLight ? 0.018 : 0.03)],
+        [1, rgba(bot, 0)],
+      ],
+    },
+    {
+      radius: 460,
+      stops: [
+        [0, rgba(bot, isLight ? 0.03 : 0.045)],
+        [0.55, rgba(bridge, isLight ? 0.012 : 0.018)],
+        [1, rgba(bridge, 0)],
+      ],
+    },
+  ];
+}
+
+function markColorAt(lx, ly, stops) {
+  return lerpMarkColor(ly * 0.75 + lx * 0.25, stops);
 }
 
 /** Sample normalized glyph coordinates (`0..1`) from an RGBA bitmap buffer. */
@@ -168,6 +205,7 @@ export function createMarkField({
   let running = false;
   let curNow = now();
   let stops = deriveMarkStops(getPrimaryColor(), getTheme());
+  let glowLayers = deriveGlowLayers(stops, getTheme());
   const mark = { cx: 0, cy: 0, scale: 96 };
   const pointer = { x: 0, y: 0, active: false };
   const intro = { t0: 0, active: false };
@@ -219,7 +257,7 @@ export function createMarkField({
     mark.cx = gRect && gRect.width > 0 ? (gRect.left - sRect.left) + mark.scale * 0.5 : W * 0.5;
     mark.cy = gRect && gRect.height > 0 ? (gRect.top - sRect.top) + mark.scale * 0.5 : H * 0.35;
 
-    if (!homesCache) homesCache = sampleHomes(220, 5);
+    if (!homesCache) homesCache = sampleHomes(210, 3);
     if (!dots.length || resetPositions) {
       dots = homesCache.map((h, idx) => {
         const hx = mark.cx + (h.lx - 0.5) * mark.scale;
@@ -236,7 +274,7 @@ export function createMarkField({
           phase: idx * 0.09 + Math.random() * 1.5,
           delay: Math.random() * 440,
           alpha: 1,
-          color: lerpMarkColor(h.ly, stops),
+          color: markColorAt(h.lx, h.ly, stops),
         };
       });
     } else {
@@ -282,10 +320,29 @@ export function createMarkField({
       d.delay = Math.random() * 440;
       d.x = d.sx;
       d.y = d.sy;
-      d.alpha = 0.15;
+      d.alpha = 0.22;
     }
     draw();
     startLoop();
+  }
+
+  function drawGlow(strength) {
+    if (strength <= 0.01 || typeof ctx.createRadialGradient !== 'function') return;
+    const bloomScale = Math.max(1, Math.min(1.25, Math.min(W, H) / 600));
+    ctx.globalAlpha = strength;
+    for (let i = 0; i < glowLayers.length; i += 1) {
+      const layer = glowLayers[i];
+      const radius = layer.radius * bloomScale;
+      const grad = ctx.createRadialGradient(mark.cx, mark.cy, 0, mark.cx, mark.cy, radius);
+      for (let j = 0; j < layer.stops.length; j += 1) {
+        grad.addColorStop(layer.stops[j][0], layer.stops[j][1]);
+      }
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(mark.cx, mark.cy, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
 
   function draw() {
@@ -293,6 +350,15 @@ export function createMarkField({
     ctx.clearRect(0, 0, W, H);
     const elapsed = curNow - intro.t0;
     let introDone = true;
+    let glowStrength = 1;
+    if (mode === 'loading' && !reduce) {
+      glowStrength = 0.78 + 0.22 * Math.sin(curNow * 0.0022);
+    } else if (intro.active && !reduce) {
+      const raw = Math.max(0, Math.min(1, elapsed / 1300));
+      glowStrength = 0.25 + 0.75 * easeOutCubic(raw);
+    }
+    drawGlow(glowStrength);
+
     const r = 90;
     const r2 = r * r;
     const pull = 6;
@@ -317,7 +383,7 @@ export function createMarkField({
         if (p < 1) introDone = false;
         d.x = d.sx + (d.hx - d.sx) * p;
         d.y = d.sy + (d.hy - d.sy) * p;
-        d.alpha = 0.18 + 0.82 * p;
+        d.alpha = 0.22 + 0.78 * p;
       } else {
         if (pointer.active && !reduce && mode === 'welcome') {
           const dx = pointer.x - d.hx;
@@ -341,7 +407,7 @@ export function createMarkField({
       ctx.globalAlpha = d.alpha;
       ctx.beginPath();
       ctx.fillStyle = d.color;
-      ctx.arc(d.x, d.y, 1.08, 0, Math.PI * 2);
+      ctx.arc(d.x, d.y, 0.58, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
@@ -426,9 +492,11 @@ export function createMarkField({
   }
 
   function refreshTheme() {
-    stops = deriveMarkStops(getPrimaryColor(), getTheme());
+    const theme = getTheme();
+    stops = deriveMarkStops(getPrimaryColor(), theme);
+    glowLayers = deriveGlowLayers(stops, theme);
     for (let i = 0; i < dots.length; i += 1) {
-      dots[i].color = lerpMarkColor(dots[i].ly, stops);
+      dots[i].color = markColorAt(dots[i].lx, dots[i].ly, stops);
     }
     if (active && !running) draw();
   }

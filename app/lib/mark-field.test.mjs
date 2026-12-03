@@ -5,6 +5,7 @@ import {
   easeOutCubic,
   parseCssColor,
   deriveMarkStops,
+  deriveGlowLayers,
   lerpMarkColor,
   sampleHomesFromData,
   createMarkField,
@@ -37,22 +38,34 @@ function fakeSlot() {
   };
 }
 
-function fakeCanvas() {
+function fakeCanvas({ withGradient = false } = {}) {
   const calls = [];
+  const arcs = [];
+  const gradients = [];
   const ctx = {
     setTransform() {},
     clearRect() { calls.push('clearRect'); },
     beginPath() {},
-    arc() {},
+    arc(x, y, r) { arcs.push({ x, y, r }); },
     fill() { calls.push('fill'); },
     globalAlpha: 1,
     fillStyle: '',
   };
+  if (withGradient) {
+    ctx.createRadialGradient = (x0, y0, r0, x1, y1, r1) => {
+      const stops = [];
+      const grad = { addColorStop(pos, col) { stops.push([pos, col]); } };
+      gradients.push({ x0, y0, r0, x1, y1, r1, stops });
+      return grad;
+    };
+  }
   return {
     width: 0,
     height: 0,
     getContext: () => ctx,
     calls,
+    arcs,
+    gradients,
   };
 }
 
@@ -71,10 +84,18 @@ test('parseCssColor and deriveMarkStops handle default and custom chromas', () =
 
   const darkDefault = deriveMarkStops('#5e6ad2', 'dark');
   const lightDefault = deriveMarkStops('#5e6ad2', 'light');
-  assert.equal(lerpMarkColor(0, darkDefault), 'rgb(139,147,232)');
-  assert.equal(lerpMarkColor(0.48, darkDefault), 'rgb(94,106,210)');
-  assert.equal(lerpMarkColor(1, darkDefault), 'rgb(63,72,168)');
+  assert.equal(lerpMarkColor(0, darkDefault), 'rgb(219,228,255)');
+  assert.equal(lerpMarkColor(0.5, darkDefault), 'rgb(99,102,241)');
+  assert.equal(lerpMarkColor(1, darkDefault), 'rgb(124,58,237)');
   assert.notEqual(lerpMarkColor(0, lightDefault), lerpMarkColor(0, darkDefault));
+
+  const darkGlow = deriveGlowLayers(darkDefault, 'dark');
+  const lightGlow = deriveGlowLayers(lightDefault, 'light');
+  assert.equal(darkGlow.length, 2);
+  assert.equal(darkGlow[0].radius, 340);
+  assert.equal(darkGlow[1].radius, 460);
+  assert.ok(darkGlow[0].stops[0][1].includes(',0.12)'));
+  assert.ok(lightGlow[0].stops[0][1].includes(',0.08)'));
 
   const fairytale = deriveMarkStops('#e2b85a', 'dark');
   assert.deepEqual(fairytale[1], [0.48, 226, 184, 90]);
@@ -262,6 +283,30 @@ test('createMarkField stops rAF after welcome intro settles and after pointer se
   assert.equal(field.isRunning(), false);
 
   field.refreshTheme();
+  field.destroy();
+});
+
+test('createMarkField renders wide radial glow layers and 0.58px stardust dots', () => {
+  const stage = fakeStage(800, 600);
+  const slot = fakeSlot();
+  const canvas = fakeCanvas({ withGradient: true });
+
+  const field = createMarkField({
+    stage,
+    slot,
+    canvas,
+    mode: 'settled',
+    reducedMotion: false,
+    sampleHomes: () => [{ lx: 0.5, ly: 0.5 }],
+    raf: () => 1,
+    cancelRaf: () => {},
+  });
+
+  field.setActive(true);
+  assert.equal(canvas.gradients.length, 2);
+  assert.equal(canvas.gradients[0].r1, 340);
+  assert.equal(canvas.gradients[1].r1, 460);
+  assert.ok(canvas.arcs.some((a) => a.r === 0.58));
   field.destroy();
 });
 
