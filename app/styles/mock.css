@@ -3297,7 +3297,6 @@ a.navitem {
   max-width: 110px;
   flex: none;
   align-self: start;
-  line-height: 0;
 }
 .pl-select.todo-op .pl-select-trigger {
   height: 28px;
@@ -3307,12 +3306,20 @@ a.navitem {
   border-radius: var(--radius-md);
   background: var(--surface-1);
   gap: 4px;
-  line-height: 0;
+  /* Keep label readable — line-height:0 hid "pick" in the trigger. */
+  line-height: 28px;
+}
+.pl-select.todo-op .pl-select-value {
+  line-height: 28px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .pl-select.todo-op .pl-select-trigger .icon {
   width: 12px;
   height: 12px;
   display: block;
+  flex: none;
 }
 .list-row.todo-row .name {
   min-width: 0;
