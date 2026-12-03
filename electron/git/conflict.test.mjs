@@ -155,6 +155,55 @@ test('stash apply conflict abort restores snapshot and keeps stash', async () =>
   assert.equal(text, 'local\n');
 });
 
+test('stash pop conflict keeps entry and abort restores', async () => {
+  const { root } = await fixture();
+  let board = await ops.createLane(root, { name: 'sp', branch: 'feat/sp' });
+  const lane = board.lanes.find((l) => l.name === 'feat/sp');
+  fs.writeFileSync(path.join(lane.path, 'a.txt'), 'stashed\n');
+  board = await ops.stashLane(root, lane.index);
+  fs.writeFileSync(path.join(lane.path, 'a.txt'), 'local\n');
+  await git(['add', 'a.txt'], lane.path);
+  await git(['commit', '-m', 'local'], lane.path);
+  let caught;
+  try {
+    await ops.stashPopLane(root, lane.index, 'stash@{0}');
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(caught?.code, 'CONFLICT');
+  assert.equal(caught.operation, 'stash');
+  assert.ok((await loadStashCount(root)) >= 1, 'pop conflict must not drop');
+  await ops.conflictAbort(root, lane.index, caught.conflictRoot);
+  assert.equal((await conflictStatusAt(lane.path)).operation, null);
+  assert.equal(fs.readFileSync(path.join(lane.path, 'a.txt'), 'utf8'), 'local\n');
+});
+
+test('rebase-i conflict continue', async () => {
+  const { root } = await fixture();
+  const rebaseI = await import('./rebase-i.mjs');
+  let board = await ops.createLane(root, { name: 'ri', branch: 'feat/ri' });
+  const lane = board.lanes.find((l) => l.name === 'feat/ri');
+  fs.writeFileSync(path.join(lane.path, 'a.txt'), 'lane\n');
+  await git(['add', 'a.txt'], lane.path);
+  await git(['commit', '-m', 'lane'], lane.path);
+  fs.writeFileSync(path.join(root, 'a.txt'), 'main\n');
+  await git(['add', 'a.txt'], root);
+  await git(['commit', '-m', 'main'], root);
+  const entries = await rebaseI.listRebaseRange(root, lane.index, { onto: 'main' });
+  let caught;
+  try {
+    await rebaseI.rebaseInteractive(root, lane.index, { onto: 'main', entries });
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(caught?.code, 'CONFLICT');
+  assert.equal(caught.operation, 'rebase');
+  fs.writeFileSync(path.join(lane.path, 'a.txt'), 'resolved\n');
+  await git(['add', 'a.txt'], lane.path);
+  await conflictContinueAt(lane.path);
+  assert.equal((await conflictStatusAt(lane.path)).operation, null);
+});
+
 test('wrong continue when clean throws', async () => {
   const { root } = await fixture();
   await assert.rejects(() => conflictContinueAt(root), /No rebase|stash conflict/i);
