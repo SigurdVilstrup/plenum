@@ -243,7 +243,7 @@ Phase commits: one public-facing family per commit where possible. Final squash:
 - [x] Bisect ≠ detached nag; End bisect; graph good/bad/skip pills (board marks)
 - [x] Reflog reset-to uses Reset gates (UI opens Reset sheet)
 - [x] Ops sea trial at scale (`electron/git/sea-trial.test.mjs`) + focused unit suites green
-- [ ] Human UI pass: empty/inflight sheets on a dirty multi-remote dogfood repo (#49)
+- [x] Human UI pass via Electron CDP on dirty multi-remote fixture (sheets + preload allowlist fix); screenshots under `.scratch/ui-sea/`
 
 
 ## Plan reviews (resolved into this doc)
