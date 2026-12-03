@@ -73,6 +73,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Edit history… | `list` | Interactive rebase todo UI |
 | Cherry-pick… | `git-commit` | Onto current branch |
 | Create tag… | `star` | Lightweight / annotated (glyph may swap to `tag` when vendored) |
+| Delete tag… | `x` | Local (+ optional origin) danger sheet |
 | Stage / unstage hunks | `plus` / `minus` | On file diff pane |
 | Clean untracked… | `x` | Distinct from Discard · danger |
 | Clone… | `cloud-arrow-down` | Empty state |

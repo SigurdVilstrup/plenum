@@ -233,16 +233,17 @@ Phase commits: one public-facing family per commit where possible. Final squash:
 
 ## Verify
 
-- [ ] Tip tree + Edit history chooser copy
-- [ ] Soft/mixed/hard/merge/keep × clean/dirty; Protected gates
-- [ ] Conflict fixtures for every conflictable op including stash Abort→snapshot
-- [ ] Edit history: whitelist opcodes, Run/Abort, edit-pause → Amend → Continue, dirty block
-- [ ] Hunk stage on file pane only; Discard ≠ Clean
-- [ ] Pull choice only when diverged; Protected diverge has in-app next step
-- [ ] Remotes in Settings+sheets; submodules fact+sheet; Start policy
-- [ ] Bisect ≠ detached nag; End bisect; pills not glows
-- [ ] Reflog reset-to uses Reset gates
-- [ ] `npm test` / `feature-check` + #49 at scale
+- [x] Tip tree + Edit history chooser copy (ops + UI shipped; edit-pause unit green)
+- [x] Soft/mixed/hard/merge/keep × clean/dirty; Protected gates (unit)
+- [x] Conflict fixtures for every conflictable op including stash Abort→snapshot + Skip (unit)
+- [x] Edit history: whitelist opcodes, Run/Abort, edit-pause → Amend → Continue, dirty block (unit)
+- [x] Hunk stage/unstage on file pane; Discard ≠ Clean (unit + Discard-all checkbox sheet)
+- [x] Pull choice only when diverged; Protected diverge has in-app next step (ops + UI)
+- [x] Remotes in Settings+sheets; submodules fact+sheet; Start policy (ops + UI)
+- [x] Bisect ≠ detached nag; End bisect; graph good/bad/skip pills (board marks)
+- [x] Reflog reset-to uses Reset gates (UI opens Reset sheet)
+- [ ] `npm test` / `feature-check` + #49 at-scale sea trial (ops walk pending this commit; UI chrome still needs a human pass on a large dirty multi-remote repo)
+
 
 ## Plan reviews (resolved into this doc)
 
@@ -267,11 +268,11 @@ Happy = success path. Fail = refused/error/Protected. Empty = nothing to do / di
 | # | Git / behavior | UI verb | Status | Phase | Unit | Manual H/F/E/I |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | `config user.name/email` get/set | Settings → Identity | Have | 9 | identity.test | H F |
-| 2 | `init` | Init… (empty) | Build | 7 | clone.test init fresh; refuse existing `.git` | H F E |
-| 3 | `clone <url> [dir]` | Clone… | Build | 7 | clone empty ok; refuse non-empty; no cred log | H F E |
-| 4 | `clone --branch` | Clone sheet branch | Build | 7 | clone branch | H |
-| 5 | `clone --depth` | Clone sheet depth | Build | 7 | shallow clone | H |
-| 6 | `clone` rename origin | Clone sheet remote name | Build | 7 | custom origin name | H |
+| 2 | `init` | Init… (empty) | Have | 7 | clone.test init fresh; refuse existing `.git` | H F E |
+| 3 | `clone <url> [dir]` | Clone… | Have | 7 | clone empty ok; refuse non-empty; no cred log | H F E |
+| 4 | `clone --branch` | Clone sheet branch | Have | 7 | clone branch | H |
+| 5 | `clone --depth` | Clone sheet depth | Have | 7 | shallow clone | H |
+| 6 | `clone` rename origin | Clone sheet remote name | Have | 7 | custom origin name | H |
 
 ### Stage & commit
 
@@ -281,16 +282,16 @@ Happy = success path. Fail = refused/error/Protected. Empty = nothing to do / di
 | 11 | `add <path>` | Stage | Have | 9 | stage.test | H E |
 | 12 | `add -A` / stage all | Stage all / Commit toolbar | Have | 9 | ops commit | H |
 | 13 | `restore --staged` | Unstage | Have | 9 | stage.test | H |
-| 14 | hunk stage (`apply --cached`) | Stage hunks on file diff | Build | 4 | hunks.test stage | H F (binary) |
-| 15 | hunk unstage (reverse apply) | Unstage hunks | Build | 4 | hunks.test unstage | H |
+| 14 | hunk stage (`apply --cached`) | Stage hunks on file diff | Have | 4 | hunks.test stage | H F (binary) |
+| 15 | hunk unstage (reverse apply) | Unstage hunks | Have | 4 | hunks.test unstage | H |
 | 16 | `commit -m` | Commit | Have | 9 | ops | H F (empty msg) E |
-| 17 | `commit --amend` | Amend… | Build | 3 | amend unpushed; Protected published refuse; feature published ok | H F |
+| 17 | `commit --amend` | Amend… | Have | 3 | amend unpushed; Protected published refuse; feature published ok | H F |
 | 18 | soft uncommit `reset --soft HEAD~1` | Undo commit ⌘Z | Have | 3/9 | undo.test | H F (pushed) |
-| 19 | Discard WIP `restore` + `clean -f` path | Discard changes… | Have (rename) | 1 | undo revert | H F E |
-| 20 | Discard all / `reset --hard HEAD` WIP | Discard all… | Build | 3 | reset hard HEAD | H F (checkbox) |
-| 21 | `clean` untracked path | Clean untracked… | Build | 4 | clean path | H F |
-| 22 | `clean -fd` tree | Clean all untracked… | Build | 4 | clean tree | H F |
-| 23 | `restore --source=<commit> -- <file>` | Restore file at commit… | Build | 4 | restoreFromCommit | H F |
+| 19 | Discard WIP `restore` + `clean -f` path | Discard changes… | Have | 1 | undo revert | H F E |
+| 20 | Discard all / `reset --hard HEAD` WIP | Discard all… | Have | 3 | reset hard HEAD | H F (checkbox) |
+| 21 | `clean` untracked path | Clean untracked… | Have | 4 | clean path | H F |
+| 22 | `clean -fd` tree | Clean all untracked… | Have | 4 | clean tree | H F |
+| 23 | `restore --source=<commit> -- <file>` | Restore file at commit… | Have | 4 | restoreFromCommit | H F |
 
 ### Inspect
 
@@ -303,9 +304,9 @@ Happy = success path. Fail = refused/error/Protected. Empty = nothing to do / di
 | 34 | `blame` | Blame | Have | 9 | file | H |
 | 35 | `log --follow` | File history | Have | 9 | file | H |
 | 36 | branch overview / numstat | Overview… | Have | 9 | branch-overview | H |
-| 37 | `reflog` browse | Reflog… | Build | 8 | reflog.list | H E |
-| 38 | recover tip from reflog | Recover / Create branch | Build | 8 | reflog recover | H F |
-| 39 | reset-to from reflog | → Reset to… sheet | Build | 8 | uses reset gates | H F |
+| 37 | `reflog` browse | Reflog… | Have | 8 | reflog.list | H E |
+| 38 | recover tip from reflog | Recover / Create branch | Have | 8 | reflog recover | H F |
+| 39 | reset-to from reflog | → Reset to… sheet | Have | 8 | uses reset gates | H F |
 
 ### Branch & checkout
 
@@ -315,9 +316,9 @@ Happy = success path. Fail = refused/error/Protected. Empty = nothing to do / di
 | 41 | `worktree add -b` / new lane | New lane… | Have | 9 | ops createLane | H F |
 | 42 | `checkout` / switch branch | Checkout / Check out | Have | 9 | checkout + auto-stash | H F (dirty) |
 | 43 | `checkout` remote track | Check out remote tip | Have | 9 | ops | H |
-| 44 | `checkout <commit>` detached | Check out commit… | Build | 7 | detached + gates | H F (Protected) |
-| 45 | create branch from commit | Create branch here… | Build | 7 | from detached/commit | H |
-| 46 | `branch -c` | Copy branch… | Build | 7 | branch copy | H F |
+| 44 | `checkout <commit>` detached | Check out commit… | Have | 7 | detached + gates | H F (Protected) |
+| 45 | create branch from commit | Create branch here… | Have | 7 | from detached/commit | H |
+| 46 | `branch -c` | Copy branch… | Have | 7 | branch copy | H F |
 | 47 | `branch -m` | Rename… | Have | 9 | ops | H F (team) |
 | 48 | `branch -d` / `-D` | Delete… | Have | 9 | ops | H F |
 | 49 | `push --delete` | Delete remote tip | Have | 9 | ops | H F |
@@ -329,15 +330,15 @@ Happy = success path. Fail = refused/error/Protected. Empty = nothing to do / di
 | --- | --- | --- | --- | --- | --- | --- |
 | 60 | `fetch --prune` | Refresh / Fetch | Have | 9 | board | H |
 | 61 | `pull --ff-only` | Pull (ff) | Have | 6/9 | ops pull | H F E |
-| 62 | `pull --rebase` | Pull with rebase | Build | 6 | feature ok; Protected refuse | H F |
-| 63 | `pull` merge | Pull with merge | Build | 6 | feature ok; Protected refuse | H F |
-| 64 | diverge Pull choice sheet | only when diverged | Build | 6 | — | H E (ff ok → no sheet) |
-| 65 | Protected diverge CTAs | Create lane / Reset to origin… | Build | 6 | ops refuse + UI path | H |
+| 62 | `pull --rebase` | Pull with rebase | Have | 6 | feature ok; Protected refuse | H F |
+| 63 | `pull` merge | Pull with merge | Have | 6 | feature ok; Protected refuse | H F |
+| 64 | diverge Pull choice sheet | only when diverged | Have | 6 | — | H E (ff ok → no sheet) |
+| 65 | Protected diverge CTAs | Create lane / Reset to origin… | Have | 6 | ops refuse + UI path | H |
 | 66 | dirty pull auto-stash | (internal) | Have | 9 | ops #153 | H |
 | 67 | `push` / `-u` | Push | Have | 9 | ops | H F E |
 | 68 | `push --force-with-lease` / `--force` | Force push | Have | 9 | ops; never Protected | H F |
-| 69 | `push --tags` | Push tags… | Build | 6 | push tags | H E |
-| 70 | `push --all` | Push all branches… | Build | 6 | push all | H F |
+| 69 | `push --tags` | Push tags… | Have | 6 | push tags | H E |
+| 70 | `push --all` | Push all branches… | Have | 6 | push all | H F |
 | 71 | update free tip from remote | Fetch / Update branch | Have | 9 | branch.update | H F |
 | 72 | push free tip | Push to origin… | Have | 9 | branch.push | H |
 
@@ -346,87 +347,87 @@ Happy = success path. Fail = refused/error/Protected. Empty = nothing to do / di
 | # | Git / behavior | UI verb | Status | Phase | Unit | Manual H/F/E/I |
 | --- | --- | --- | --- | --- | --- | --- |
 | 80 | `rebase <onto>` | Rebase onto… | Have | 2/9 | ops; conflict | H F I |
-| 81 | `rebase --continue` | Conflict Continue | Have→ext | 2 | rebase continue | I |
-| 82 | `rebase --abort` | Conflict Abort | Have→ext | 2 | rebase abort | I |
-| 83 | `rebase --skip` | Conflict Skip | Build | 2 | skip when valid | I |
-| 84 | `rebase -i` todo UI | Edit history… | Build | 3 | squash/drop/reword; ban exec; todo applied | H F I |
-| 85 | rebase-i `edit` stop | Amend… then Continue | Build | 3 | edit pause | I |
+| 81 | `rebase --continue` | Conflict Continue | Have | 2 | rebase continue | I |
+| 82 | `rebase --abort` | Conflict Abort | Have | 2 | rebase abort | I |
+| 83 | `rebase --skip` | Conflict Skip | Have | 2 | skip when valid | I |
+| 84 | `rebase -i` todo UI | Edit history… | Have | 3 | squash/drop/reword; ban exec; todo applied | H F I |
+| 85 | rebase-i `edit` stop | Amend… then Continue | Have | 3 | edit pause | I |
 | 86 | `merge` / Finish `--no-ff` | Finish… merge | Have | 6/9 | ops finish | H F I |
 | 87 | `merge --ff-only` | Finish ff | Have | 6/9 | ops | H F |
-| 88 | `merge --squash` | Finish/merge squash | Build | 6 | squash one commit | H |
-| 89 | `merge --no-commit` | Finish/merge no-commit | Build | 6 | leaves uncommitted merge | H |
-| 90 | `merge --abort` / continue | Conflict Abort/Continue | Have→ext | 2 | merge walk | I |
-| 91 | `cherry-pick` | Cherry-pick onto current… | Build | 3 | happy + conflict | H F I |
-| 92 | `cherry-pick --continue/--abort/--skip` | Conflict sheet | Build | 2–3 | continue/abort/skip | I |
-| 93 | `revert` | Revert commit… | Build | 3 | happy + conflict | H F I |
-| 94 | `revert --continue/--abort` | Conflict sheet | Build | 2–3 | continue/abort | I |
+| 88 | `merge --squash` | Finish/merge squash | Have | 6 | squash one commit | H |
+| 89 | `merge --no-commit` | Finish/merge no-commit | Have | 6 | leaves uncommitted merge | H |
+| 90 | `merge --abort` / continue | Conflict Abort/Continue | Have | 2 | merge walk | I |
+| 91 | `cherry-pick` | Cherry-pick onto current… | Have | 3 | happy + conflict | H F I |
+| 92 | `cherry-pick --continue/--abort/--skip` | Conflict sheet | Have | 2–3 | continue/abort/skip | I |
+| 93 | `revert` | Revert commit… | Have | 3 | happy + conflict | H F I |
+| 94 | `revert --continue/--abort` | Conflict sheet | Have | 2–3 | continue/abort | I |
 
 ### Reset family
 
 | # | Git / behavior | UI verb | Status | Phase | Unit | Manual H/F/E/I |
 | --- | --- | --- | --- | --- | --- | --- |
-| 100 | `reset --soft <commit>` | Reset to… Soft | Build | 3 | soft clean/dirty; Protected published refuse | H F |
-| 101 | `reset --mixed <commit>` | Reset to… Mixed (default) | Build | 3 | mixed | H F |
-| 102 | `reset --hard <commit>` | Reset to… Hard | Build | 3 | hard + checkbox; Protected block | H F |
-| 103 | `reset --merge <commit>` | Reset to… Merge | Build | 3 | merge mode | H F |
-| 104 | `reset --keep <commit>` | Reset to… Keep | Build | 3 | keep mode | H F |
-| 105 | reset undo (`rememberReset`) | ⌘Z after reset | Build | 3 | restore tip+tree or Can’t undo | H |
+| 100 | `reset --soft <commit>` | Reset to… Soft | Have | 3 | soft clean/dirty; Protected published refuse | H F |
+| 101 | `reset --mixed <commit>` | Reset to… Mixed (default) | Have | 3 | mixed | H F |
+| 102 | `reset --hard <commit>` | Reset to… Hard | Have | 3 | hard + checkbox; Protected block | H F |
+| 103 | `reset --merge <commit>` | Reset to… Merge | Have | 3 | merge mode | H F |
+| 104 | `reset --keep <commit>` | Reset to… Keep | Have | 3 | keep mode | H F |
+| 105 | reset undo (`rememberReset`) | ⌘Z after reset | Have | 3 | restore tip+tree or Can’t undo | H |
 
 ### Stash
 
 | # | Git / behavior | UI verb | Status | Phase | Unit | Manual H/F/E/I |
 | --- | --- | --- | --- | --- | --- | --- |
 | 110 | `stash push -u` | Stash | Have | 5/9 | ops stash | H E |
-| 111 | `stash list` / show | Stash… sheet list/preview | Have→ext | 5 | show | H E |
+| 111 | `stash list` / show | Stash… sheet list/preview | Have | 5 | show | H E |
 | 112 | `stash pop` | Pop | Have | 5/9 | pop | H F I |
-| 113 | `stash apply` | Apply | Build | 5 | keeps entry | H F I |
-| 114 | `stash drop` | Drop | Build | 5 | drop | H F |
-| 115 | `stash clear` | Clear… | Build | 5 | clear + checkbox | H F E |
-| 116 | stash conflict Continue/Abort | Conflict sheet | Build | 2+5 | Abort→snapshot; Pop no-drop on conflict | I |
+| 113 | `stash apply` | Apply | Have | 5 | keeps entry | H F I |
+| 114 | `stash drop` | Drop | Have | 5 | drop | H F |
+| 115 | `stash clear` | Clear… | Have | 5 | clear + checkbox | H F E |
+| 116 | stash conflict Continue/Abort | Conflict sheet | Have | 2+5 | Abort→snapshot; Pop no-drop on conflict | I |
 
 ### Tags
 
 | # | Git / behavior | UI verb | Status | Phase | Unit | Manual H/F/E/I |
 | --- | --- | --- | --- | --- | --- | --- |
 | 120 | tag decoration on graph | pills | Have | 9 | board | H E |
-| 121 | `tag <name>` lightweight | Create tag… | Build | 5 | create | H F |
-| 122 | `tag -a -m` annotated | Create tag… annotated | Build | 5 | annotated | H |
+| 121 | `tag <name>` lightweight | Create tag… | Have | 5 | create | H F |
+| 122 | `tag -a -m` annotated | Create tag… annotated | Have | 5 | annotated | H |
 | 123 | signed tag if configured | Create tag… signed | Have | 5 | hide if no signing | H E |
-| 124 | `push` tag / `--tags` | Push tag / Push tags… | Build | 5–6 | push | H |
-| 125 | `tag -d` / `push --delete` tag | Delete tag… | Build | 5 | local+remote | H F |
+| 124 | `push` tag / `--tags` | Push tag / Push tags… | Have | 5–6 | push | H |
+| 125 | `tag -d` / `push --delete` tag | Delete tag… | Have | 5 | local+remote | H F |
 
 ### Remotes
 
 | # | Git / behavior | UI verb | Status | Phase | Unit | Manual H/F/E/I |
 | --- | --- | --- | --- | --- | --- | --- |
 | 130 | `remote -v` / probe origin | Origin health | Have | 6/9 | remote-health | H |
-| 131 | `remote add` | Add remote… | Build | 6 | add | H F |
-| 132 | `remote rename` | Rename remote… | Build | 6 | rename | H |
-| 133 | `remote set-url` | Set URL… | Build | 6 | set-url; no cred log | H F |
-| 134 | `remote remove` | Remove remote… | Build | 6 | refuse in-use origin | H F |
+| 131 | `remote add` | Add remote… | Have | 6 | add | H F |
+| 132 | `remote rename` | Rename remote… | Have | 6 | rename | H |
+| 133 | `remote set-url` | Set URL… | Have | 6 | set-url; no cred log | H F |
+| 134 | `remote remove` | Remove remote… | Have | 6 | refuse in-use origin | H F |
 | 135 | HTTPS credentials | Accounts | Have | 9 | credentials | H |
 
 ### Submodules
 
 | # | Git / behavior | UI verb | Status | Phase | Unit | Manual H/F/E/I |
 | --- | --- | --- | --- | --- | --- | --- |
-| 140 | submodule status fact | lane-row fact | Build | 8 | board fact | H E |
-| 141 | `submodule init` | Init… | Build | 8 | init | H F |
-| 142 | `submodule update` | Update… | Build | 8 | update | H |
-| 143 | `submodule sync` | Sync… | Build | 8 | sync | H |
-| 144 | `submodule deinit` | Deinit… | Build | 8 | deinit danger | H F |
-| 145 | Start vs dirty/uninit | warn / block + CTA | Build | 8 | Start policy | H F |
+| 140 | submodule status fact | lane-row fact | Have | 8 | board fact | H E |
+| 141 | `submodule init` | Init… | Have | 8 | init | H F |
+| 142 | `submodule update` | Update… | Have | 8 | update | H |
+| 143 | `submodule sync` | Sync… | Have | 8 | sync | H |
+| 144 | `submodule deinit` | Deinit… | Have | 8 | deinit danger | H F |
+| 145 | Start vs dirty/uninit | warn / block + CTA | Have | 8 | Start policy | H F |
 
 ### Bisect
 
 | # | Git / behavior | UI verb | Status | Phase | Unit | Manual H/F/E/I |
 | --- | --- | --- | --- | --- | --- | --- |
-| 150 | `bisect start` | Bisect… Start | Build | 8 | start; Protected refuse | H F |
-| 151 | `bisect good` / `bad` | Good / Bad | Build | 8 | marks | H |
-| 152 | `bisect skip` | Skip | Build | 8 | skip | H |
-| 153 | `bisect reset` | End bisect | Build | 8 | clears state | H |
-| 154 | bisect vs detached chrome | no Create-branch nag | Build | 8 | board bisecting | H |
-| 155 | one worktree at a time | refuse 2nd | Build | 8 | second wt refuse | F |
+| 150 | `bisect start` | Bisect… Start | Have | 8 | start; Protected refuse | H F |
+| 151 | `bisect good` / `bad` | Good / Bad | Have | 8 | marks | H |
+| 152 | `bisect skip` | Skip | Have | 8 | skip | H |
+| 153 | `bisect reset` | End bisect | Have | 8 | clears state | H |
+| 154 | bisect vs detached chrome | no Create-branch nag | Have | 8 | board bisecting | H |
+| 155 | one worktree at a time | refuse 2nd | Have | 8 | second wt refuse | F |
 
 ### Lanes / worktrees (product — keep)
 
@@ -452,3 +453,9 @@ Happy = success path. Fail = refused/error/Protected. Empty = nothing to do / di
 ### Phase exit rule
 
 A phase may exit only when **every Build row assigned to that phase** has its Unit column checked green and Manual H/F/E/I cells that apply exercised. Phase 9 exercises **every Have row** once at scale (#49).
+
+
+## Phase 9 status
+
+Ops-level Happy/Fail for Build families covered by `electron/git/{history,more-ops,conflict,plan-coverage}.test.mjs` and the sea-trial walk.
+Remaining before merge: run `node .agents/skills/plenum-dev/scripts/feature-check.mjs git-primary-client`, full `npm test`, and one human UI pass of empty/inflight sheets on a dirty multi-remote dogfood repo (#49).

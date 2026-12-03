@@ -791,12 +791,14 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
 
   // Bisect state lives in each worktree's git dir (not only Protected's).
   let bisecting = false;
+  let bisectCwd = null;
   for (const tree of trees) {
     try {
       const gitDir = (await git(['rev-parse', '--git-dir'], tree.path)).trim();
       const abs = path.isAbsolute(gitDir) ? gitDir : path.join(tree.path, gitDir);
       if (fs.existsSync(path.join(abs, 'BISECT_LOG')) || fs.existsSync(path.join(abs, 'BISECT_START'))) {
         bisecting = true;
+        bisectCwd = tree.path;
         break;
       }
     } catch { /* empty */ }
@@ -824,6 +826,40 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     const hist = await history(top, lanes, team, teamRef, { limit });
     commits = hist.rows;
     historyHasMore = hist.scanned >= limit && limit < 5000;
+    if (bisecting && bisectCwd) {
+      try {
+        const { listBisectMarks } = await import('./bisect.mjs');
+        const marks = await listBisectMarks(bisectCwd);
+        if (marks.size) {
+          for (const row of commits) {
+            const kinds = marks.get(String(row.id || '').toLowerCase())
+              || marks.get(String(row.id || '').slice(0, 40).toLowerCase());
+            // Full SHA match: also try prefix match against short keys.
+            let hit = kinds;
+            if (!hit) {
+              for (const [sha, ks] of marks) {
+                if (row.id?.startsWith(sha) || sha.startsWith(row.id)) {
+                  hit = ks;
+                  break;
+                }
+              }
+            }
+            if (!hit?.length) continue;
+            row.refs = [
+              ...(row.refs || []),
+              ...hit.map((kind) => ({
+                name: kind,
+                bisect: kind,
+                tag: false,
+                remote: false,
+                primary: false,
+                worktree: false,
+              })),
+            ];
+          }
+        }
+      } catch { /* bisect marks optional */ }
+    }
   }
 
   let stashes = [];

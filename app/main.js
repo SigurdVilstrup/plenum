@@ -5206,9 +5206,17 @@ async function commitLaneMessage(lane, message, paths) {
   return true;
 }
 
-async function revertWorkingFiles(lane, paths) {
+async function revertWorkingFiles(lane, paths, { confirmed = false } = {}) {
   const names = paths.length === 1 ? paths[0] : `${paths.length} files`;
-  if (!window.confirm(`Discard uncommitted changes to ${names}?`)) return;
+  const allDirty = (lane.dirtyFiles || []).length > 0
+    && paths.length >= (lane.dirtyFiles || []).length;
+  if (!confirmed) {
+    if (allDirty) {
+      openDiscardAllSheet(lane, paths);
+      return;
+    }
+    if (!window.confirm(`Discard uncommitted changes to ${names}?`)) return;
+  }
   const tabId = state.store.activeId;
   const root = state.board?.root;
   try {
@@ -5222,6 +5230,31 @@ async function revertWorkingFiles(lane, paths) {
     toast(paths.length === 1 ? `Discarded ${paths[0]}` : `Discarded ${paths.length} files`, 'ok', { undo: Boolean(snap) });
     if (state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) paintChanges();
   } catch { /* toasted */ }
+}
+
+function openDiscardAllSheet(lane, paths) {
+  const n = paths?.length || (lane.dirtyFiles || []).length;
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="discard-all-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Discard all</div>
+      <h1 id="discard-all-title">Discard ${n} uncommitted path${n === 1 ? '' : 's'}</h1>
+      <p>Restores tracked files to HEAD and removes matching untracked paths. Tip stays put.</p>
+      <label class="check"><input type="checkbox" name="ack" /> I get it. Discard all local changes.</label>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn danger" type="submit" data-discard-all-go disabled>Discard all</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form');
+  const go = form.querySelector('[data-discard-all-go]');
+  form.querySelector('[name=ack]')?.addEventListener('change', (e) => { go.disabled = !e.target.checked; });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!form.querySelector('[name=ack]')?.checked) return;
+    const list = paths?.length ? paths : (lane.dirtyFiles || []).map((f) => f.path);
+    closeSheet();
+    await revertWorkingFiles(lane, list, { confirmed: true });
+  });
 }
 
 function wipSelectedPaths(lane, selected) {
@@ -8435,7 +8468,7 @@ function paletteCommands() {
     { id: 'discardAll', label: 'Discard all…', run: () => {
       const files = lane?.dirtyFiles || [];
       if (!files.length) { toast('Nothing to discard', 'bad'); return; }
-      revertWorkingFiles(lane, files.map((f) => f.path));
+      openDiscardAllSheet(lane, files.map((f) => f.path));
     }, when: lane && lane.dirty, match: ['discard'] },
     { id: 'push', label: (() => {
       const tip = lane ? laneBranchTip(lane) : null;
@@ -8450,6 +8483,19 @@ function paletteCommands() {
     { id: 'editHistory', label: 'Edit history…', run: () => openEditHistorySheet(), when: lane && !lane.isPrimary && !laneDetached(lane) && !boardBisecting() },
     { id: 'clean', label: 'Clean untracked…', run: () => openCleanSheet(lane), when: !!lane },
     { id: 'pushTags', label: 'Push tags…', run: () => runGit('lane.pushTags', lane.index, 'Pushed tags', 'pushTags'), when: !!lane && !laneDetached(lane) && !boardBisecting() },
+    { id: 'deleteTag', label: 'Delete tag…', run: () => {
+      const tip = lane?.head;
+      const tags = (state.board?.commits || [])
+        .flatMap((c) => (c.refs || []).filter((r) => r.tag).map((r) => r.name));
+      const uniq = [...new Set(tags)];
+      if (!uniq.length) { toast('No tags on the visible graph', 'bad'); return; }
+      if (uniq.length === 1) return openDeleteTagSheet(uniq[0]);
+      const tipTags = (state.board?.commits?.find((c) => c.id === tip)?.refs || [])
+        .filter((r) => r.tag)
+        .map((r) => r.name);
+      if (tipTags.length === 1) return openDeleteTagSheet(tipTags[0]);
+      openDeleteTagSheet(uniq[0]);
+    }, when: !!lane, match: ['delete tag', 'remove tag'] },
     { id: 'pushAll', label: 'Push all branches…', run: () => openPushAllSheet(lane), when: !!lane && !laneDetached(lane) && !boardBisecting() },
     { id: 'remotes', label: 'Remotes…', run: () => openRemotesSheet(), when: !!state.board },
     { id: 'reflog', label: 'Reflog…', run: () => openReflogSheet(lane), when: !!lane },
@@ -9432,6 +9478,8 @@ el.graph.addEventListener('click', (e) => {
   if (e.target.closest('[data-wip-msg]')) return;
   // Branch pills (incl. overflow menu): checkout / switch is right-click only.
   if (e.target.closest('[data-branch-name]')) return;
+  // Tag pills: Delete is right-click only.
+  if (e.target.closest('[data-tag-name]')) return;
   // Clicking the +N chrome itself shouldn’t open the commit.
   if (e.target.closest('.ref-more')) return;
   const wip = e.target.closest('[data-wip-lane]');
@@ -9475,6 +9523,13 @@ el.graph.addEventListener('click', (e) => {
   }
 });
 el.graph.addEventListener('contextmenu', (e) => {
+  const tag = e.target.closest('[data-tag-name]');
+  if (tag && el.graph.contains(tag)) {
+    e.preventDefault();
+    e.stopPropagation();
+    openTagCtxMenu(e.clientX, e.clientY, tag.dataset.tagName);
+    return;
+  }
   const ref = e.target.closest('[data-branch-name]');
   if (ref && el.graph.contains(ref)) {
     e.preventDefault();
@@ -9694,6 +9749,16 @@ function openCommitCtxMenu(x, y, sha) {
   }
   addSep();
   add('Create tag…', () => openCreateTagSheet(sha), { icon: 'star' });
+  const tagNames = (state.board?.commits?.find((c) => c.id === sha)?.refs || [])
+    .filter((r) => r.tag)
+    .map((r) => r.name);
+  if (tagNames.length === 1) {
+    add(`Delete tag ${tagNames[0]}…`, () => openDeleteTagSheet(tagNames[0]), { icon: 'x', danger: true });
+  } else if (tagNames.length > 1) {
+    for (const name of tagNames) {
+      add(`Delete tag ${name}…`, () => openDeleteTagSheet(name), { icon: 'x', danger: true });
+    }
+  }
   add('Restore this file…', () => {
     const filePath = state.filePane?.path || state.changes?.path;
     if (!filePath) {
@@ -9910,7 +9975,10 @@ function openResetSheet(sha, subject, opts = {}) {
     const mode = form.querySelector('[name=mode]:checked')?.value || 'mixed';
     if (mode === 'hard' && !form.querySelector('[name=ack]')?.checked) return;
     closeSheet();
-    await runGit('lane.reset', lane.index, `Reset ${mode} to ${short}`, 'reset', null, {
+    await runGit('lane.reset', lane.index, `Reset ${mode} to ${short}`, 'reset', {
+      label: `reset ${mode}`,
+      run: () => invoke('undo.restoreReset', ...pin(lane.index)),
+    }, {
       sha,
       mode,
       ackHard: mode === 'hard',
@@ -9947,6 +10015,46 @@ async function openCreateTagSheet(sha) {
     closeSheet();
     await runGit('tag.create', lane.index, signed ? `Signed tag ${name}` : `Tagged ${name}`, 'tagCreate', null, { sha, name, message, signed });
   });
+}
+
+function openDeleteTagSheet(name, { remoteHint = false } = {}) {
+  const lane = requireSelectedLane();
+  if (!lane) return;
+  const tag = String(name || '').trim();
+  if (!tag) return;
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="deltag-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Delete tag</div>
+      <h1 id="deltag-title">${esc(tag)}</h1>
+      <p>Removes the local tag. Optionally delete it from <span class="mono">origin</span> too.</p>
+      <label class="check"><input type="checkbox" name="remote" ${remoteHint ? 'checked' : ''} /> Also delete from origin</label>
+      <label class="check"><input type="checkbox" name="ack" /> I get it. Delete this tag.</label>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn danger" type="submit" data-del-tag-go disabled>Delete tag</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form');
+  const go = form.querySelector('[data-del-tag-go]');
+  const sync = () => {
+    go.disabled = !form.querySelector('[name=ack]')?.checked;
+  };
+  form.querySelector('[name=ack]')?.addEventListener('change', sync);
+  sync();
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!form.querySelector('[name=ack]')?.checked) return;
+    const remote = Boolean(form.querySelector('[name=remote]')?.checked);
+    closeSheet();
+    await runGit('tag.delete', lane.index, remote ? `Deleted ${tag} (local + origin)` : `Deleted ${tag}`, 'tagDelete', null, { name: tag, remote });
+  });
+}
+
+function openTagCtxMenu(x, y, name) {
+  const { menu, add } = ctxMenuAt(x, y);
+  add('Copy name', () => copyText(name, 'tag name'), { icon: 'files' });
+  add('Delete tag…', () => openDeleteTagSheet(name), { icon: 'x', danger: true });
+  attachCtxMenu(menu);
 }
 el.graph.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;

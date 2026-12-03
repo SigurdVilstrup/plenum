@@ -2738,6 +2738,25 @@ button.ref.primary:hover {
   color: var(--ink-subtle);
 }
 
+.ref.bisect {
+  border-color: transparent;
+  background: var(--surface-3);
+  color: var(--ink-subtle);
+  text-transform: lowercase;
+}
+.ref.bisect-bad,
+.ref.bisect-culprit {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.ref.bisect-good {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+.ref.bisect-skip {
+  color: var(--ink-subtle);
+}
+
 .ref.current {
   border-color: var(--primary);
   background: var(--primary-bg);

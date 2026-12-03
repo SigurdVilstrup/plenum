@@ -84,6 +84,11 @@ fs.copyFileSync(src, dest);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+  // Modern git exits 0 when stopped for `edit` / `break` — still surface Amend → Continue.
+  const after = await git(['status'], lane.path).catch(() => '');
+  if (/rebase in progress|you are currently editing|edit the commit|you are currently editing a commit/i.test(after)) {
+    throw conflictPayload(lane.path, [], 'rebase-edit');
+  }
   return loadBoard(root);
 }
 

@@ -66,27 +66,39 @@ const labelsCellHTML = (shownPillsHTML, overflowHTML = '') => (
 
 const refPill = (r, { running = false, current = false, readonly = false } = {}) => {
   const drifted = (Number(r.driftAhead) || 0) > 0 || (Number(r.driftBehind) || 0) > 0;
+  const bisect = r.bisect ? String(r.bisect) : '';
   const cls = [
     'ref',
     r.primary && 'primary',
     r.remote && 'remote',
     r.tag && 'tag',
+    bisect && `bisect bisect-${bisect}`,
     r.worktree && 'worktree',
     running && 'running',
     current && 'current',
     drifted && 'drift',
   ].filter(Boolean).join(' ');
-  const ic = current
-    ? 'check-circle'
-    : r.tag ? 'git-commit'
-      : r.primary ? 'shield-check'
-        : r.worktree ? 'tree-structure'
-          : 'git-branch';
+  const ic = bisect
+    ? 'magnifying-glass'
+    : current
+      ? 'check-circle'
+      : r.tag ? 'git-commit'
+        : r.primary ? 'shield-check'
+          : r.worktree ? 'tree-structure'
+            : 'git-branch';
   const dot = running ? '<i class="run-dot" title="Running"></i>' : '';
   const drift = driftSuffix(r);
   const body = `${icon(ic)}<span class="ref-name">${esc(r.name)}</span>${drift ? `<span class="ref-drift mono">${esc(drift.trim())}</span>` : ''}${dot}`;
-  // Tags stay inert spans; branch pills (incl. overflow menu) are buttons for right-click.
-  if (r.tag || readonly) {
+  // Bisect marks are facts only (not interactive).
+  if (bisect) {
+    return `<span class="${cls}" title="Bisect ${esc(bisect)}">${body}</span>`;
+  }
+  // Tag pills: right-click Delete tag…
+  if (r.tag) {
+    if (readonly) return `<span class="${cls}" title="${esc(r.name)}">${body}</span>`;
+    return `<button type="button" class="${cls}" data-tag-name="${esc(r.name)}" title="${esc(r.name)} · Right-click to delete">${body}</button>`;
+  }
+  if (readonly) {
     return `<span class="${cls}" title="${esc(r.name)}${esc(drift)}">${body}</span>`;
   }
   const title = current

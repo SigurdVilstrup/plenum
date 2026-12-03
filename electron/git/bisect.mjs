@@ -21,6 +21,43 @@ export async function bisectStatus(root) {
   return { active: false, root: board.lanes[0]?.path || root };
 }
 
+/**
+ * Map commit SHA → bisect pill kinds (good / bad / skip / culprit).
+ * Reads refs/bisect/*; culprit from BISECT_LOG “first bad commit” when present.
+ */
+export async function listBisectMarks(cwd) {
+  const marks = new Map();
+  const add = (sha, kind) => {
+    const id = String(sha || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{7,40}$/.test(id)) return;
+    const cur = marks.get(id) || [];
+    if (!cur.includes(kind)) cur.push(kind);
+    marks.set(id, cur);
+  };
+  try {
+    const raw = await git(['for-each-ref', 'refs/bisect/', '--format=%(refname)%09%(objectname)'], cwd);
+    for (const line of raw.split(/\n/).filter(Boolean)) {
+      const [ref, sha] = line.split('\t');
+      if (!sha) continue;
+      const leaf = String(ref || '').split('/').pop() || '';
+      if (leaf === 'bad' || leaf.startsWith('bad-')) add(sha, 'bad');
+      else if (leaf.startsWith('good')) add(sha, 'good');
+      else if (leaf.startsWith('skip')) add(sha, 'skip');
+    }
+  } catch { /* no bisect refs */ }
+  try {
+    const abs = await gitDir(cwd);
+    const logPath = path.join(abs, 'BISECT_LOG');
+    if (fs.existsSync(logPath)) {
+      const log = fs.readFileSync(logPath, 'utf8');
+      const m = /^(?:#\s*)?([0-9a-f]{7,40})\s+is the first bad commit/mi.exec(log)
+        || /^# first bad commit:\s*\[([0-9a-f]{7,40})\]/mi.exec(log);
+      if (m?.[1]) add(m[1], 'culprit');
+    }
+  } catch { /* empty */ }
+  return marks;
+}
+
 export async function bisectStart(root, laneIndex, { bad, good } = {}) {
   const board = await loadBoard(root);
   const lane = board.lanes.find((l) => l.index === laneIndex);
