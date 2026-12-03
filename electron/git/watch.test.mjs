@@ -1,11 +1,17 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEBOUNCE_MS,
+  isWatchingRepo,
   isWatchSuppressed,
   releaseWatch,
   resetWatchSuppressions,
+  stopWatch,
   suppressWatch,
+  watchRepo,
 } from './watch.mjs';
 
 test('watch suppression is ref-counted and holds cooldown after final release', () => {
@@ -27,4 +33,19 @@ test('watch suppression is ref-counted and holds cooldown after final release', 
   assert.equal(isWatchSuppressed(root, 2349), true);
   assert.equal(isWatchSuppressed(root, 2350), false);
   resetWatchSuppressions();
+});
+
+test('isWatchingRepo tracks active repo watches by resolved path', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-watch-'));
+  try {
+    fs.mkdirSync(path.join(dir, '.git'));
+    assert.equal(isWatchingRepo(dir), false);
+    watchRepo(dir, () => {});
+    assert.equal(isWatchingRepo(dir), true);
+    assert.equal(isWatchingRepo(`${dir}${path.sep}`), true);
+    stopWatch(dir);
+    assert.equal(isWatchingRepo(dir), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

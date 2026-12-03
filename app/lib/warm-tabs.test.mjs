@@ -8,6 +8,7 @@ import {
   emptyViewChrome,
   captureViewChrome,
   applyChromeToEntry,
+  boardsEqual,
 } from './warm-tabs.js';
 
 test('shouldFreeze after ttl', () => {
@@ -88,4 +89,44 @@ test('applyChromeToEntry writes onto warm entry', () => {
   assert.equal(entry.selectedLane, 1);
   assert.deepEqual(entry.changes, { kind: 'wip', laneIndex: 1 });
   assert.equal(entry.graphScrollTop, 12);
+});
+
+test('boardsEqual ignores readAt, tier, displayRoot, and lane displayPath', () => {
+  const a = {
+    root: '/repo',
+    readAt: 1000,
+    tier: 'local',
+    displayRoot: '~/repo',
+    lanes: [{ index: 0, path: '/repo', head: 'abc', dirty: 0, displayPath: '~/repo' }],
+    commits: [{ id: 'abc', lane: 0, subject: 'init', parents: [] }],
+  };
+  const b = {
+    root: '/repo',
+    readAt: 2500,
+    tier: 'full',
+    lanes: [{ index: 0, path: '/repo', head: 'abc', dirty: 0 }],
+    commits: [{ id: 'abc', lane: 0, subject: 'init', parents: [] }],
+  };
+  assert.equal(boardsEqual(a, b), true);
+});
+
+test('boardsEqual detects lane, commit, or origin changes', () => {
+  const base = () => ({
+    root: '/repo',
+    readAt: 1,
+    origin: { status: 'ok' },
+    lanes: [{ index: 0, path: '/repo', head: 'abc', dirty: 0, dirtyFiles: [] }],
+    commits: [{ id: 'abc', lane: 0, subject: 'init', parents: [] }],
+  });
+  const dirtyChanged = base();
+  dirtyChanged.lanes[0].dirty = 1;
+  assert.equal(boardsEqual(base(), dirtyChanged), false);
+
+  const originChanged = base();
+  originChanged.origin = { status: 'missing' };
+  assert.equal(boardsEqual(base(), originChanged), false);
+
+  const commitAdded = base();
+  commitAdded.commits.unshift({ id: 'def', lane: 0, subject: 'next', parents: ['abc'] });
+  assert.equal(boardsEqual(base(), commitAdded), false);
 });

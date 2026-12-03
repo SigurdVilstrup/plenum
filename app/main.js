@@ -11,6 +11,7 @@ import {
   emptyViewChrome,
   captureViewChrome,
   applyChromeToEntry,
+  boardsEqual,
 } from './lib/warm-tabs.js';
 import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-pane.js';
 import { groupBranchesByPrefix } from './lib/branch-folders.js';
@@ -118,6 +119,7 @@ const state = {
   board: null,
   selectedLane: 0,
   loading: false,
+  loadingSoft: false,
   loadError: null,
   enteringLanes: new Set(),
   flashMarks: new Set(),
@@ -478,13 +480,14 @@ function toast(msg, kind = '', { undo = false, link = null, action = null } = {}
 }
 
 let loadingTimer = null;
-let loadingShownAt = 0;
-const LOADING_MIN_MS = 900; // #86 hold skeleton briefly so cold switches don't flash
-function setLoading(on, title = 'Opening repository…', path = '', { immediate = false } = {}) {
+const LOADING_SOFT_DELAY_MS = 180;
+function setLoading(on, title = 'Opening repository…', path = '', { immediate = false, soft = false } = {}) {
   state.loading = on;
   clearTimeout(loadingTimer);
   if (on) {
     state.loadError = null;
+    const canSoft = Boolean(soft && !immediate && el.loading.hidden);
+    state.loadingSoft = canSoft;
     el.loadingTitle.textContent = title;
     el.loadingPath.textContent = path;
     if (el.loadingErrorMsg) el.loadingErrorMsg.hidden = true;
@@ -492,31 +495,29 @@ function setLoading(on, title = 'Opening repository…', path = '', { immediate 
     el.empty.hidden = true;
     const show = () => {
       if (!state.loading || state.settings.open) return;
-      loadingShownAt = Date.now();
+      state.loadingSoft = false;
+      el.body.classList.remove('is-tab-loading-soft');
       el.loading.hidden = false;
       el.panel.hidden = true;
       el.main.hidden = true;
       el.laneHead.hidden = true;
-      el.changes.hidden = true;
+      closeChanges();
+      closeRunLog();
       syncMarkScreens();
     };
     if (immediate) show();
     else {
+      if (canSoft && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
+        el.body.classList.add('is-tab-loading-soft');
+      }
       syncMarkScreens();
-      loadingTimer = setTimeout(show, 150);
+      loadingTimer = setTimeout(show, canSoft ? LOADING_SOFT_DELAY_MS : 150);
     }
   } else {
-    const hide = () => {
-      if (state.loading) return;
-      el.loading.hidden = true;
-      syncMarkScreens();
-    };
-    const shownFor = loadingShownAt ? Date.now() - loadingShownAt : LOADING_MIN_MS;
-    if (!el.loading.hidden && shownFor < LOADING_MIN_MS && !state.loadError) {
-      loadingTimer = setTimeout(hide, LOADING_MIN_MS - shownFor);
-    } else {
-      hide();
-    }
+    state.loadingSoft = false;
+    el.body.classList.remove('is-tab-loading-soft');
+    if (!el.loading.hidden) el.loading.hidden = true;
+    syncMarkScreens();
   }
 }
 
@@ -780,7 +781,7 @@ function snapshotWarm(id) {
   }, state.warmTtlMs + 50);
 }
 
-function resetViewChrome() {
+function resetViewChrome({ preserveDom = false } = {}) {
   const chrome = emptyViewChrome();
   state.selectedLane = chrome.selectedLane;
   state.changes = null;
@@ -794,6 +795,7 @@ function resetViewChrome() {
   state.changesTreePaintKey = '';
   state.changesCache = null;
   state.pendingGraphScroll = null;
+  if (preserveDom) return;
   el.changes.hidden = true;
   el.changes.innerHTML = '';
   delete el.changes.dataset.wipLane;
@@ -836,18 +838,49 @@ function restoreViewChrome(entry) {
 /** Apply a board only if this tab is still visible; otherwise refresh its warm cache. */
 const nonWipSeqByTab = new Map();
 
+function preserveDisplayPaths(target, prev) {
+  if (!target) return target;
+  if (!target.displayRoot) {
+    if (prev?.root === target.root && prev.displayRoot) target.displayRoot = prev.displayRoot;
+    else if (pathCache.has(target.root)) target.displayRoot = pathCache.get(target.root);
+  }
+  for (const l of target.lanes || []) {
+    if (l.displayPath) continue;
+    const old = prev?.lanes?.find((x) => x.path === l.path);
+    if (old?.displayPath) l.displayPath = old.displayPath;
+    else if (pathCache.has(l.path)) l.displayPath = pathCache.get(l.path);
+  }
+  return target;
+}
+
 function settleBoard(tabId, root, board, opts) {
   if (!board) return false;
   if (opts?.expectedSeq != null && !boardSeq.accept(tabId, opts.expectedSeq)) return false;
   if (opts?.expectedSeq == null) boardSeq.bump(tabId);
   if (!opts?.fromWip && tabId) nonWipSeqByTab.set(tabId, (nonWipSeqByTab.get(tabId) || 0) + 1);
   if (state.store.activeId === tabId) {
+    const merged = mergeTieredBoard(board, state.board);
+    const projected = tabId && merged ? wipQueue.projectBoard(tabId, merged) : merged;
+    if (
+      opts?.selectLane == null
+      && opts?.enterLane == null
+      && !opts?.forcePaint
+      && boardsEqual(state.board, projected)
+    ) {
+      if (state.board && projected) {
+        if (projected.readAt) state.board.readAt = projected.readAt;
+        if (projected.tier === 'full') state.board.tier = 'full';
+      }
+      return true;
+    }
     applyBoard(board, opts);
     return true;
   }
   const w = state.warmTabs.get(tabId);
   if (w && (!root || w.path === root || board.root === w.path)) {
-    w.board = mergeTieredBoard(board, w.board) || board;
+    const merged = mergeTieredBoard(board, w.board) || board;
+    preserveDisplayPaths(merged, w.board);
+    w.board = merged;
     if (board.historyLimit) w.historyLimit = board.historyLimit;
   }
   return false;
@@ -1067,13 +1100,18 @@ async function warmRefresh(id) {
     if (!board || !boardSeq.accept(id, seq) || wipQueue.hasPendingTab(id)) return;
     const cur = state.warmTabs.get(id);
     if (!cur || cur.frozen) return;
-    cur.board = mergeTieredBoard(board, cur.board) || board;
+    const merged = mergeTieredBoard(board, cur.board) || board;
+    preserveDisplayPaths(merged, cur.board);
+    cur.board = merged;
     if (board.historyLimit) cur.historyLimit = board.historyLimit;
-    if (state.store.activeId === id) applyBoard(board, { keepSeq: true });
+    if (state.store.activeId === id) {
+      const projected = wipQueue.projectBoard(id, merged);
+      if (!boardsEqual(state.board, projected)) applyBoard(board, { keepSeq: true });
+    }
   } catch { /* silent */ }
 }
 
-async function applyBoard(board, { selectLane, enterLane, skipGraph = false, skipFilePane = false, keepSeq = false } = {}) {
+async function applyBoard(board, { selectLane, enterLane, skipGraph = false, skipFilePane = false, keepSeq = false, tabSwitch = false } = {}) {
   const prev = state.board;
   const tabId = state.store.activeId;
   if (!keepSeq && tabId) boardSeq.bump(tabId);
@@ -1082,15 +1120,13 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
   state.board = board;
   if (board) {
     state.loading = false;
+    state.loadingSoft = false;
     state.loadError = null;
     clearTimeout(loadingTimer);
+    el.body.classList.remove('is-tab-loading-soft');
     if (board.historyLimit) state.historyLimit = board.historyLimit;
-    // Paint immediately; fill pretty paths after (don't block first frame).
-    if (prev?.root === board.root && prev.displayRoot) board.displayRoot = prev.displayRoot;
-    for (const l of board.lanes) {
-      const old = prev?.lanes?.find((x) => x.path === l.path);
-      if (old?.displayPath) l.displayPath = old.displayPath;
-    }
+    // Paint immediately; fill pretty paths synchronously from cache when warm.
+    preserveDisplayPaths(board, prev);
     if (enterLane != null) state.enteringLanes.add(enterLane);
     if (selectLane != null) state.selectedLane = selectLane;
     else if (!board.lanes.some((l) => l.index === state.selectedLane)) {
@@ -1103,7 +1139,15 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
       }
     }
   }
+  if (tabSwitch) el.body.classList.add('is-tab-switching');
   paint({ skipGraph, skipFilePane });
+  if (state.pendingGraphScroll != null) {
+    const rows = el.graph?.querySelector('.rows');
+    if (rows) {
+      rows.scrollTop = state.pendingGraphScroll;
+      state.pendingGraphScroll = null;
+    }
+  }
   maybeStartTour();
   maybePromptProtected(board);
   requestAnimationFrame(() => {
@@ -1116,35 +1160,43 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
     }
     const op = state.opsByTab.get(state.store.activeId);
     if (op?.act) setActionBusy(op.act, true);
+    if (tabSwitch) {
+      requestAnimationFrame(() => el.body.classList.remove('is-tab-switching'));
+    }
   });
   if (board?.root) {
     const tabId = state.store.activeId;
     const root = board.root;
-    prettyPath(board.root).then((p) => {
-      if (state.store.activeId !== tabId || state.board?.root !== root) return;
-      if (state.board.displayRoot !== p) {
-        state.board.displayRoot = p;
-        paintHeader();
-      }
-    }).catch(() => {});
-    Promise.all((board.lanes || []).map(async (l) => {
-      const p = await prettyPath(l.path);
-      return { path: l.path, displayPath: p };
-    })).then((rows) => {
-      if (state.store.activeId !== tabId || state.board?.root !== root) return;
-      let changed = false;
-      for (const row of rows) {
-        const lane = state.board.lanes.find((l) => l.path === row.path);
-        if (lane && lane.displayPath !== row.displayPath) {
-          lane.displayPath = row.displayPath;
-          changed = true;
+    if (!board.displayRoot) {
+      prettyPath(board.root).then((p) => {
+        if (state.store.activeId !== tabId || state.board?.root !== root) return;
+        if (state.board.displayRoot !== p) {
+          state.board.displayRoot = p;
+          paintHeader();
         }
-      }
-      if (changed) {
-        paintPanel();
-        paintHeader();
-      }
-    }).catch(() => {});
+      }).catch(() => {});
+    }
+    const missingLanes = (board.lanes || []).filter((l) => !l.displayPath);
+    if (missingLanes.length) {
+      Promise.all(missingLanes.map(async (l) => {
+        const p = await prettyPath(l.path);
+        return { path: l.path, displayPath: p };
+      })).then((rows) => {
+        if (state.store.activeId !== tabId || state.board?.root !== root) return;
+        let changed = false;
+        for (const row of rows) {
+          const lane = state.board.lanes.find((l) => l.path === row.path);
+          if (lane && lane.displayPath !== row.displayPath) {
+            lane.displayPath = row.displayPath;
+            changed = true;
+          }
+        }
+        if (changed) {
+          paintPanel();
+          paintHeader();
+        }
+      }).catch(() => {});
+    }
   }
 }
 
@@ -1224,6 +1276,7 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
   el.body.classList.toggle('cleanup-open', cleanupOpen);
   if (state.settings.open) {
     // Settings owns the body; the board repaints on close.
+    el.body.classList.remove('is-tab-loading-soft');
     closeRunLog();
     for (const n of [el.empty, el.loading, el.laneHead, el.panel, el.main, el.changes]) n.hidden = true;
     if (el.branchOverview) el.branchOverview.hidden = true;
@@ -1231,6 +1284,7 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
     return;
   }
   if (overviewOpen) {
+    el.body.classList.remove('is-tab-loading-soft');
     closeRunLog();
     for (const n of [el.empty, el.loading, el.laneHead, el.panel, el.main, el.changes]) n.hidden = true;
     if (el.cleanup) el.cleanup.hidden = true;
@@ -1238,6 +1292,7 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
     return;
   }
   if (cleanupOpen) {
+    el.body.classList.remove('is-tab-loading-soft');
     closeRunLog();
     for (const n of [el.empty, el.loading, el.laneHead, el.panel, el.main, el.changes]) n.hidden = true;
     if (el.branchOverview) el.branchOverview.hidden = true;
@@ -1248,6 +1303,7 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
   // Empty state is only for "no tabs". A selected tab without a board yet is loading -
   // never the "Open a repository" marketing empty (that was the dogfood bug).
   if (!tab) {
+    el.body.classList.remove('is-tab-loading-soft');
     el.empty.hidden = false;
     el.loading.hidden = true;
     el.laneHead.hidden = true;
@@ -1258,6 +1314,10 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
     return;
   }
   if (!state.board) {
+    if (state.loadingSoft && !state.loadError && el.loading.hidden) {
+      return;
+    }
+    el.body.classList.remove('is-tab-loading-soft');
     el.empty.hidden = true;
     el.laneHead.hidden = true;
     el.panel.hidden = true;
@@ -1284,6 +1344,7 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
     }
     return;
   }
+  el.body.classList.remove('is-tab-loading-soft');
   el.empty.hidden = true;
   el.loading.hidden = true;
   el.laneHead.hidden = false;
@@ -1293,8 +1354,10 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
   paintHeader();
   if (!skipGraph || !el.graph?.querySelector('.rows .row')) paintBoardGraph();
   if (state.changes) paintChanges({ skipFilePane });
+  else if (!el.changes.hidden || !el.fileStage.hidden) closeChanges();
   // Drawer picks its own lane via the header select — do not snap to board selection.
   if (state.runLog) paintRunLog().catch(() => {});
+  else if (el.runLog && !el.runLog.hidden) closeRunLog();
   const op = state.opsByTab.get(state.store.activeId);
   if (op?.act) setActionBusy(op.act, true);
 }
@@ -1549,15 +1612,52 @@ function scrollActiveTabIntoView() {
   syncTabScrollFades();
 }
 
-function paintTabs() {
+let lastTabsRenderSig = '';
+let lastTabsActiveId = null;
+let lastTabsLoadingId = null;
+
+function tabsRenderSignature(tabs = state.store.tabs) {
+  const fav = state.prefs?.tabFavicons !== false ? '1' : '0';
+  return `${fav}\n${tabs.map((t) => `${t.id}\0${t.title}\0${t.icon || ''}\0${t.iconManual ? 1 : 0}\0${t.favicon || ''}`).join('\n')}`;
+}
+
+function paintTabs({ force = false } = {}) {
+  const activeId = state.store.activeId;
+  const loadingId = state.loading && activeId ? activeId : null;
+  const sig = tabsRenderSignature(state.store.tabs);
+  const existing = el.tabstripScroll.children;
+  if (
+    !force
+    && sig === lastTabsRenderSig
+    && existing.length === state.store.tabs.length
+    && !el.tabstripScroll.querySelector('.tab.renaming')
+  ) {
+    if (activeId === lastTabsActiveId && loadingId === lastTabsLoadingId) return;
+    const activeChanged = activeId !== lastTabsActiveId;
+    for (let i = 0; i < existing.length; i += 1) {
+      const btn = existing[i];
+      const t = state.store.tabs[i];
+      const isActive = t.id === activeId;
+      btn.classList.toggle('active', isActive);
+      btn.classList.toggle('is-loading', t.id === loadingId);
+      if (isActive) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    }
+    lastTabsActiveId = activeId;
+    lastTabsLoadingId = loadingId;
+    if (activeChanged) requestAnimationFrame(() => scrollActiveTabIntoView());
+    return;
+  }
+
   const frag = document.createDocumentFragment();
   for (const t of state.store.tabs) {
     const btn = document.createElement('button');
-    btn.className = `tab${t.id === state.store.activeId ? ' active' : ''}`;
+    const isActive = t.id === activeId;
+    btn.className = `tab${isActive ? ' active' : ''}${t.id === loadingId ? ' is-loading' : ''}`;
     btn.type = 'button';
     btn.dataset.id = t.id;
     btn.draggable = true;
-    if (t.id === state.store.activeId) btn.setAttribute('aria-current', 'page');
+    if (isActive) btn.setAttribute('aria-current', 'page');
     btn.appendChild(tabGlyph(t));
     const title = document.createElement('span');
     title.className = 'tab-title';
@@ -1611,6 +1711,9 @@ function paintTabs() {
     });
     frag.appendChild(btn);
   }
+  lastTabsRenderSig = sig;
+  lastTabsActiveId = activeId;
+  lastTabsLoadingId = loadingId;
   el.tabstripScroll.replaceChildren(frag);
 
   requestAnimationFrame(() => {
@@ -1666,7 +1769,7 @@ async function closeTab(tab) {
   if (warm?.board) {
     restoreViewChrome(warm);
     if (warm.timerId) { clearInterval(warm.timerId); warm.timerId = null; }
-    applyBoard(warm.board, { selectLane: warm.selectedLane });
+    applyBoard(warm.board, { selectLane: warm.selectedLane, tabSwitch: true });
     refresh().catch(() => {});
   } else if (res.board) {
     resetViewChrome();
@@ -9295,41 +9398,50 @@ async function selectTab(id) {
   const seq = ++state.switchSeq;
   state.store = { ...state.store, activeId: id };
   state.busy = state.opsByTab.has(id);
-  paintTabs();
   const warm = state.warmTabs.get(id);
   const tab = state.store.tabs.find((t) => t.id === id);
   let usedWarm = false;
   if (warm?.board) {
     usedWarm = true;
     restoreViewChrome(warm);
-    applyBoard(warm.board, { selectLane: warm.selectedLane });
     if (warm.timerId) { clearInterval(warm.timerId); warm.timerId = null; }
+    applyBoard(warm.board, { selectLane: warm.selectedLane, tabSwitch: true });
   } else {
-    // Cold tab: clear previous chrome; show loading (not the empty "Open a repository" state).
-    resetViewChrome();
+    // Cold tab: soft load state keeps previous DOM gently dimmed for the grace window
+    // so fast local loads swap in cleanly without flashing the fullscreen canvas.
+    resetViewChrome({ preserveDom: el.loading.hidden });
     state.board = null;
-    setLoading(true, 'Opening repository…', tab?.path || '', { immediate: true });
-    paint();
+    setLoading(true, 'Opening repository…', tab?.path || '', { soft: true });
+    paintTabs();
   }
   // Optimistic: Settings body follows the tab strip immediately (don’t wait on cold board.get).
   if (keepSettings) syncSettingsAfterTabSwitch({ afterSelect: false });
   try {
-    const res = await invoke('tabs.select', id);
-    if (seq !== state.switchSeq || state.store.activeId !== id) return;
-    applyStore(res.store);
+    const selectPromise = invoke('tabs.select', id);
+    let res = null;
     if (!usedWarm) {
-      const root = tab?.path || res.store.tabs.find((t) => t.id === id)?.path;
-      let board = null;
-      let loadErr = null;
-      try {
-        board = root
-          ? await invoke('board.get', root, { historyLimit: state.historyLimit || 120, tier: 'local' })
-          : null;
-      } catch (e) { loadErr = e; }
+      const knownRoot = tab?.path;
+      const boardPromise = knownRoot
+        ? invoke('board.get', knownRoot, { historyLimit: state.historyLimit || 120, tier: 'local' })
+            .then((board) => ({ board, err: null }))
+            .catch((err) => ({ board: null, err }))
+        : Promise.resolve(null);
+      const [selectRes, boardRes] = await Promise.all([selectPromise, boardPromise]);
+      res = selectRes;
       if (seq !== state.switchSeq || state.store.activeId !== id) return;
+      applyStore(res.store);
+      const root = knownRoot || res.store.tabs.find((t) => t.id === id)?.path;
+      let board = boardRes?.board ?? null;
+      let loadErr = boardRes?.err ?? null;
+      if (!knownRoot && root) {
+        try {
+          board = await invoke('board.get', root, { historyLimit: state.historyLimit || 120, tier: 'local' });
+        } catch (e) { loadErr = e; }
+        if (seq !== state.switchSeq || state.store.activeId !== id) return;
+      }
       if (board) {
         setLoading(false);
-        applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0 });
+        applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0, tabSwitch: true });
         triggerBackgroundFetch(id, board.root, nonWipSeqByTab.get(id) || 0, { checkOrigin: true, force: true });
       } else {
         state.board = null;
@@ -9340,23 +9452,28 @@ async function selectTab(id) {
         setLoading(false);
         paint();
       }
-    } else if (warm.frozen) {
-      warm.frozen = false;
-      warm.leftAt = Date.now();
-      await refresh();
-      if (seq !== state.switchSeq || state.store.activeId !== id) return;
-      const e = state.warmTabs.get(id);
-      if (e) {
-        applyChromeToEntry(e, captureViewChrome(state, graphScrollTop()));
-        e.board = state.board;
-        e.path = state.board?.root || e.path;
-        e.leftAt = Date.now();
-        e.frozen = false;
-        if (e.timerId) clearInterval(e.timerId);
-        e.timerId = setInterval(() => warmRefresh(id), WARM_REFRESH_MS);
-      }
     } else {
-      refresh().catch(() => {});
+      res = await selectPromise;
+      if (seq !== state.switchSeq || state.store.activeId !== id) return;
+      applyStore(res.store);
+      if (warm.frozen) {
+        warm.frozen = false;
+        warm.leftAt = Date.now();
+        await refresh();
+        if (seq !== state.switchSeq || state.store.activeId !== id) return;
+        const e = state.warmTabs.get(id);
+        if (e) {
+          applyChromeToEntry(e, captureViewChrome(state, graphScrollTop()));
+          e.board = state.board;
+          e.path = state.board?.root || e.path;
+          e.leftAt = Date.now();
+          e.frozen = false;
+          if (e.timerId) clearInterval(e.timerId);
+          e.timerId = setInterval(() => warmRefresh(id), WARM_REFRESH_MS);
+        }
+      } else {
+        refresh().catch(() => {});
+      }
     }
   } catch (e) {
     if (seq === state.switchSeq && !usedWarm) {

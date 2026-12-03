@@ -79,13 +79,19 @@ function watchPaths(root) {
   });
 }
 
+export function isWatchingRepo(root) {
+  if (!root) return false;
+  return watchers.has(rootKey(root));
+}
+
 export function watchRepo(root, onChange) {
   if (!root) return () => {};
-  stopWatch(root);
+  const key = rootKey(root);
+  stopWatch(key);
   const paths = watchPaths(root);
   if (!paths.length) return () => {};
 
-  const entry = { key: rootKey(root), watchers: [], timer: null, onChange };
+  const entry = { key, watchers: [], timer: null, onChange };
   const fire = () => {
     if (isWatchSuppressed(root)) {
       clearTimeout(entry.timer);
@@ -107,18 +113,19 @@ export function watchRepo(root, onChange) {
       entry.watchers.push(w);
     } catch { /* some volumes refuse watch */ }
   }
-  watchers.set(root, entry);
-  return () => stopWatch(root);
+  watchers.set(key, entry);
+  return () => stopWatch(key);
 }
 
 export function stopWatch(root) {
-  const entry = watchers.get(root);
+  const key = rootKey(root);
+  const entry = watchers.get(key);
   if (!entry) return;
   clearTimeout(entry.timer);
   for (const w of entry.watchers) {
     try { w.close(); } catch { /* already closed */ }
   }
-  watchers.delete(root);
+  watchers.delete(key);
 }
 
 export function stopAllWatches() {

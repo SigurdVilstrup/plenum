@@ -87,3 +87,63 @@ export function applyChromeToEntry(entry, chrome) {
   });
   return entry;
 }
+
+const BOARD_IGNORED_TOP = new Set(['readAt', 'displayRoot', 'tier']);
+const BOARD_IGNORED_LANE = new Set(['displayPath']);
+
+function deepEqual(a, b, ignoredKeys = null) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i];
+    if (ignoredKeys?.has(k)) continue;
+    if (!deepEqual(a[k], b[k])) return false;
+  }
+  for (let i = 0; i < keysB.length; i += 1) {
+    const k = keysB[i];
+    if (ignoredKeys?.has(k)) continue;
+    if (!(k in a) && b[k] !== undefined) return false;
+  }
+  return true;
+}
+
+/**
+ * True when two merged board snapshots represent identical UI state
+ * (ignoring `readAt`, `tier`, and renderer-only display path caches).
+ */
+export function boardsEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || a.root !== b.root) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i];
+    if (BOARD_IGNORED_TOP.has(k)) continue;
+    if (k === 'lanes') {
+      const la = a.lanes;
+      const lb = b.lanes;
+      if (!Array.isArray(la) || !Array.isArray(lb) || la.length !== lb.length) return false;
+      for (let j = 0; j < la.length; j += 1) {
+        if (!deepEqual(la[j], lb[j], BOARD_IGNORED_LANE)) return false;
+      }
+      continue;
+    }
+    if (!deepEqual(a[k], b[k])) return false;
+  }
+  for (let i = 0; i < keysB.length; i += 1) {
+    const k = keysB[i];
+    if (BOARD_IGNORED_TOP.has(k)) continue;
+    if (!(k in a) && b[k] !== undefined) return false;
+  }
+  return true;
+}

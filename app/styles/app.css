@@ -201,6 +201,21 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   box-shadow: inset -2px 0 0 var(--primary);
 }
 
+.window.app .titlebar .tab.active.is-loading .tab-icon,
+.window.app .titlebar .tab.active.is-loading .icon {
+  animation: tab-load-pulse 1s ease-in-out infinite;
+}
+
+@keyframes tab-load-pulse {
+  0%, 100% { opacity: 0.95; }
+  50% { opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .window.app .titlebar .tab.active.is-loading .tab-icon,
+  .window.app .titlebar .tab.active.is-loading .icon { animation: none; opacity: 0.65; }
+}
+
 .window.app .iconbtn.framed.primary {
   background: var(--primary);
   border-color: transparent;
@@ -325,6 +340,19 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 
 .body.with-changes #changes {
   animation: changes-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.body.is-tab-switching #changes {
+  animation: none;
+}
+
+.window.app .body.is-tab-loading-soft > #lane-head,
+.window.app .body.is-tab-loading-soft > #panel,
+.window.app .body.is-tab-loading-soft > #main,
+.window.app .body.is-tab-loading-soft > #changes {
+  opacity: 0.52;
+  pointer-events: none;
+  transition: opacity 140ms ease;
 }
 
 @keyframes changes-in {

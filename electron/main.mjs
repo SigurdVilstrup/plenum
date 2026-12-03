@@ -11,7 +11,7 @@ import { loadBoard, postRemoteBoard, loadCommitChanges, displayPath, setTeamBran
 import { probeOrigin, originSummaryFromUrl } from './git/remote-health.mjs';
 import { createBoardCoordinator } from './git/board-coord.mjs';
 import { loadBranchOverview } from './git/branch-overview.mjs';
-import { watchRepo, stopWatch, stopAllWatches, suppressWatch, releaseWatch } from './git/watch.mjs';
+import { watchRepo, stopWatch, stopAllWatches, isWatchingRepo, suppressWatch, releaseWatch } from './git/watch.mjs';
 import { git } from './git/run.mjs';
 import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
 import * as ops from './git/ops.mjs';
@@ -258,7 +258,7 @@ app.on('will-quit', () => {
 
 /** #99 push a cheap refresh hint when .git changes under an open tab. */
 function ensureRepoWatch(root) {
-  if (!root || !win) return;
+  if (!root || !win || isWatchingRepo(root)) return;
   watchRepo(root, (changedRoot) => {
     try { win?.webContents.send('repo.changed', { root: changedRoot }); } catch { /* gone */ }
   });
