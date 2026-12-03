@@ -15,6 +15,9 @@ if (!logPath || command == null || command === '') {
   process.exit(2);
 }
 
+// Set only so Electron runs this file as Node; the lane's own command (e.g. electron .) must not inherit it.
+delete process.env.ELECTRON_RUN_AS_NODE;
+
 const out = fs.createWriteStream(logPath, { flags: 'a' });
 
 function stamp() {

@@ -397,11 +397,12 @@ export async function up(root, laneIndex, { force = false } = {}) {
   fs.mkdirSync(RUN_DIR, { recursive: true });
   const logFile = logPathFor(top, laneIndex);
   fs.writeFileSync(logFile, '');
+  // In the app, execPath is Plenum itself: without RUN_AS_NODE it boots a second Plenum instead of log-tee.
   const child = spawn(process.execPath, [LOG_TEE, logFile, command], {
     shell: false,
     detached: true,
     cwd,
-    env,
+    env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
     stdio: 'ignore',
     windowsHide: true,
   });
