@@ -2682,3 +2682,6 @@ body.is-row-resizing * {
 }
 .window.app .panel .lane-agents .ai-pill-icon.dark { background: #24292f; }
 .window.app .panel .lane-agents .ai-pill-icon img { width: 100%; height: 100%; object-fit: cover; }
+
+.diff-hunk-head{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+.diff-hunk-acts{display:inline-flex;gap:6px}

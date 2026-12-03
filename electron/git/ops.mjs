@@ -330,6 +330,11 @@ export async function pullLane(root, laneIndex, opts = {}) {
   const lane = laneOrPrimary(board, laneIndex);
   const ref = lane.isPrimary ? board.teamBranch : lane.branch;
   if (!ref) throw new Error('Can’t pull a detached HEAD.');
+  const mode = String(opts?.mode || 'ff-only').toLowerCase();
+  if (lane.isPrimary && mode !== 'ff-only') {
+    throw new Error('Protected only fast-forwards. Create a lane, or reset to origin… from the diverge sheet.');
+  }
+  if (!['ff-only', 'rebase', 'merge'].includes(mode)) throw new Error('Invalid pull mode.');
   const onProgress = typeof opts?.onProgress === 'function' ? opts.onProgress : null;
   // Dirty trees auto-stash then pop so pull never dead-ends (#153), same idea as checkout (#136).
   let stashed = false;
@@ -340,18 +345,30 @@ export async function pullLane(root, laneIndex, opts = {}) {
   }
   try {
     onProgress?.('pull');
-    // Pass origin + ref explicitly. Bare `git pull --ff-only` depends on
-    // upstream tracking and can no-op while origin/<team> is still ahead.
-    await git(['pull', '--ff-only', 'origin', ref], lane.path);
+    // Feature rebase/merge pulls the team tip into the current branch; ff-only
+    // still tracks the lane's own upstream ref when present.
+    const upstream = (mode === 'rebase' || mode === 'merge') && !lane.isPrimary
+      ? board.teamBranch
+      : ref;
+    const pullArgs = mode === 'ff-only'
+      ? ['pull', '--ff-only', 'origin', upstream]
+      : mode === 'rebase'
+        ? ['pull', '--rebase', 'origin', upstream]
+        : ['pull', '--no-rebase', 'origin', upstream];
+    await git(pullArgs, lane.path);
   } catch (e) {
     const msg = e?.message || String(e);
     if (/would be overwritten|local changes/i.test(msg)) {
       throw new Error('Can’t pull: uncommitted changes would be overwritten. Commit or stash first.');
     }
-    if (lane.isPrimary) {
-      throw new Error(`${msg}\nPrimary only fast-forwards. Fix the divergence outside Plenum.`);
+    const conflicts = await listConflictsAt(lane.path);
+    if (conflicts.length || isConflictError(e)) {
+      throw conflictPayload(lane.path, conflicts, mode === 'rebase' ? 'rebase' : 'merge');
     }
-    throw new Error(`${msg}\nTry Rebase onto main instead.`);
+    if (lane.isPrimary) {
+      throw new Error(`${msg}\nProtected only fast-forwards. Create a lane from here, or reset to origin…`);
+    }
+    throw new Error(`${msg}\nTry Pull with rebase, or Rebase onto…`);
   } finally {
     if (stashed) {
       onProgress?.('pop');

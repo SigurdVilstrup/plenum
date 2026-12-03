@@ -202,6 +202,8 @@ const el = {
   loadingPath: document.getElementById('loading-path'),
   empty: document.getElementById('empty'),
   openRepo: document.getElementById('open-repo'),
+  cloneRepo: document.getElementById('clone-repo'),
+  initRepo: document.getElementById('init-repo'),
   panel: document.getElementById('panel'),
   main: document.getElementById('main'),
   changes: document.getElementById('changes'),
@@ -2427,8 +2429,8 @@ function gitActionsHTML(l) {
     ? `<button class="btn" type="button" data-act="stash" title="Stash uncommitted changes">${iconHTML('stack', 'sm')}Stash</button>`
     : `<button class="btn" type="button" data-act="stash" disabled title="Nothing to stash">${iconHTML('stack', 'sm')}Stash</button>`);
   a.push(stashes
-    ? `<button class="btn" type="button" data-act="stashPop" title="Pop latest stash">${iconHTML('stack', 'sm')}Pop${stashes > 1 ? ` · ${stashes}` : ''}</button>`
-    : `<button class="btn" type="button" data-act="stashPop" disabled title="No stash">${iconHTML('stack', 'sm')}Pop</button>`);
+    ? `<button class="btn" type="button" data-act="stashPop" title="Stash… Pop, Apply, Drop">${iconHTML('stack', 'sm')}Stash…${stashes > 1 ? ` · ${stashes}` : ''}</button>`
+    : `<button class="btn" type="button" data-act="stashPop" disabled title="No stash">${iconHTML('stack', 'sm')}Stash…</button>`);
   const tip = laneBranchTip(l);
   const pullBehind = tip?.upstreamBehind || 0;
   const diverged = !l.isPrimary && laneDivergedFromUpstream(l);
@@ -2682,8 +2684,14 @@ async function handleAction(act, lane, url) {
       return pushLaneTip(lane, { force: forcePushModePref() });
     }
     if (act === 'pull') {
+      if (lane.isPrimary && Number(lane.ahead) > 0 && Number(lane.behind) > 0) {
+        return openProtectedDivergeSheet(lane);
+      }
+      if (!lane.isPrimary && Number(lane.behind) > 0 && Number(lane.ahead) > 0) {
+        return openPullChoiceSheet(lane);
+      }
       if (lane.dirty > 0) setPullPhase('stash');
-      return runGit('lane.pull', lane.index, `Pulled ${lane.name} from origin`, 'pull');
+      return pullWithMode(lane, 'ff-only');
     }
     if (act === 'rebase') {
       return openRebaseOntoSheet(lane);
@@ -3546,7 +3554,7 @@ async function openStashPopSheet(lane) {
     ? state.board.stashes
     : Array.from({ length: state.board?.stashCount || 0 }, (_, i) => ({ ref: `stash@{${i}}`, age: '', subject: '' }));
   if (!list.length) {
-    toast('No stash to pop', 'bad');
+    toast('No stash', 'bad');
     return;
   }
   let selected = list[0].ref;
@@ -3554,34 +3562,44 @@ async function openStashPopSheet(lane) {
     ? `<ul class="stash-files">${files.map((f) => `<li><span class="mono">${esc(f.code)}</span> ${esc(f.path)}</li>`).join('')}</ul>`
     : '<p class="lede">No file list for this stash.</p>';
   openSheet(`
-    <form class="modal" role="dialog" aria-labelledby="stash-pop-title">
-      <div class="eyebrow">${iconHTML('stack', 'sm')}Pop stash</div>
-      <h1 id="stash-pop-title">Pop a stash onto ${esc(lane.name)}</h1>
-      <p>Latest is selected. Pick another if you need an older one.</p>
+    <form class="modal" role="dialog" aria-labelledby="stash-sheet-title">
+      <div class="eyebrow">${iconHTML('stack', 'sm')}Stash</div>
+      <h1 id="stash-sheet-title">Pop or apply onto ${esc(lane.name)}</h1>
+      <p>Pop removes the entry. Apply keeps it. Drop confirms on the selected row.</p>
       <div class="list" data-stash-list>
         ${list.map((s, i) => `
-          <label class="list-row compact choice">
+          <label class="list-row compact choice" data-stash-row="${esc(s.ref)}">
             <input type="radio" name="stash" value="${esc(s.ref)}"${i === 0 ? ' checked' : ''} />
             <div class="name"><span class="mono">${esc(s.ref)}</span>${s.age ? ` · ${esc(s.age)}` : ''}<small>${esc(s.subject || '')}</small></div>
+            <button class="btn" type="button" data-stash-drop="${esc(s.ref)}">Drop</button>
           </label>`).join('')}
       </div>
       <div class="group-head">Files in stash</div>
       <div data-stash-files class="stash-files-pane is-loading" aria-busy="true">
         <p class="lede"><i class="btn-spin" aria-hidden="true"></i> Loading files…</p>
       </div>
+      <label class="check" data-clear-unlock>
+        <input type="checkbox" name="clearAck" /> I get it. Clear every stash in this repo.
+      </label>
       <div class="row-end">
+        <button class="btn danger" type="button" data-stash-clear disabled>Clear…</button>
         <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn" type="button" data-stash-apply>Apply</button>
         <button class="btn primary" type="submit" data-stash-pop-submit>${iconHTML('stack', 'sm')}Pop selected</button>
       </div>
     </form>`);
   const modal = el.sheetLayer.querySelector('.modal');
   const filesEl = modal.querySelector('[data-stash-files]');
   const submitBtn = modal.querySelector('[data-stash-pop-submit]');
-  const setPopBusy = (on) => {
-    submitBtn.classList.toggle('busy', on);
-    submitBtn.disabled = on;
-    modal.querySelectorAll('input[name=stash], [data-close]').forEach((n) => { n.disabled = on; });
-    submitBtn.querySelectorAll(':scope > .btn-spin').forEach((n) => n.remove());
+  const applyBtn = modal.querySelector('[data-stash-apply]');
+  const clearBtn = modal.querySelector('[data-stash-clear]');
+  const setBusy = (on) => {
+    [submitBtn, applyBtn, clearBtn].forEach((b) => {
+      if (!b) return;
+      b.classList.toggle('busy', on && b === submitBtn);
+      b.disabled = on || (b === clearBtn && !modal.querySelector('[name=clearAck]')?.checked);
+    });
+    modal.querySelectorAll('input[name=stash], [data-close], [data-stash-drop]').forEach((n) => { n.disabled = on; });
   };
   const loadPreview = async (ref) => {
     filesEl.classList.add('is-loading');
@@ -3598,22 +3616,13 @@ async function openStashPopSheet(lane) {
       filesEl.innerHTML = `<p class="lede">${esc(e.message || 'Couldn’t load stash')}</p>`;
     }
   };
-  loadPreview(selected);
-  modal.querySelectorAll('input[name=stash]').forEach((input) => {
-    input.addEventListener('change', () => {
-      selected = input.value;
-      loadPreview(selected);
-    });
-  });
-  modal.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (submitBtn.disabled) return;
-    const tabId = beginOp('stashPop');
+  const runStashOp = async (channel, act, okMsg) => {
+    const tabId = beginOp(act);
     if (!tabId) return;
     const root = state.board?.root;
-    setPopBusy(true);
+    setBusy(true);
     try {
-      const board = await invoke('lane.stashPop', ...pin(lane.index, selected));
+      const board = await invoke(channel, ...pin(lane.index, selected));
       if (board?.conflict) {
         closeSheet();
         state.conflictRoot = board.conflictRoot || null;
@@ -3621,12 +3630,58 @@ async function openStashPopSheet(lane) {
         return;
       }
       closeSheet();
-      if (settleBoard(tabId, root, board)) toast(`Popped ${selected} onto ${lane.name}`, 'ok');
+      if (settleBoard(tabId, root, board)) toast(okMsg, 'ok');
     } catch { /* toasted */ }
     finally {
-      endOp(tabId, 'stashPop');
-      if (modal.isConnected) setPopBusy(false);
+      endOp(tabId, act);
+      if (modal.isConnected) setBusy(false);
     }
+  };
+  loadPreview(selected);
+  modal.querySelectorAll('input[name=stash]').forEach((input) => {
+    input.addEventListener('change', () => {
+      selected = input.value;
+      loadPreview(selected);
+    });
+  });
+  modal.querySelector('[name=clearAck]')?.addEventListener('change', (e) => {
+    clearBtn.disabled = !e.target.checked;
+  });
+  modal.querySelectorAll('[data-stash-drop]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const ref = btn.dataset.stashDrop;
+      if (!window.confirm(`Drop ${ref}? This cannot be undone.`)) return;
+      selected = ref;
+      await runStashOp('lane.stashDrop', 'stashDrop', `Dropped ${ref}`);
+    });
+  });
+  applyBtn?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    await runStashOp('lane.stashApply', 'stashApply', `Applied ${selected} (kept)`);
+  });
+  clearBtn?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    if (!modal.querySelector('[name=clearAck]')?.checked) return;
+    const tabId = beginOp('stashClear');
+    if (!tabId) return;
+    const root = state.board?.root;
+    setBusy(true);
+    try {
+      const board = await invoke('lane.stashClear', ...pin(lane.index));
+      closeSheet();
+      if (settleBoard(tabId, root, board)) toast('Cleared all stashes', 'ok');
+    } catch { /* toasted */ }
+    finally {
+      endOp(tabId, 'stashClear');
+      if (modal.isConnected) setBusy(false);
+    }
+  });
+  modal.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (submitBtn.disabled) return;
+    await runStashOp('lane.stashPop', 'stashPop', `Popped ${selected} onto ${lane.name}`);
   });
 }
 
@@ -4770,6 +4825,30 @@ function bindFilePaneJumps() {
   });
 }
 
+function bindHunkActions(pane, hunks) {
+  const lane = laneByIndex(state.selectedLane);
+  if (!lane) return;
+  el.fileStage.querySelectorAll('[data-hunk-stage], [data-hunk-unstage]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const idx = Number(btn.dataset.hunkStage ?? btn.dataset.hunkUnstage);
+      const hunk = hunks[idx];
+      if (!hunk) return;
+      const reverse = btn.hasAttribute('data-hunk-unstage');
+      try {
+        const board = await invoke('lane.applyHunk', ...pin(lane.index, {
+          path: pane.path,
+          hunk: { header: hunk.header, lines: hunk.lines },
+          reverse,
+        }));
+        settleBoard(state.store.activeId, state.board?.root, board);
+        toast(reverse ? 'Unstaged hunk' : 'Staged hunk', 'ok');
+        paintFilePane({ ...pane });
+        paintChanges();
+      } catch { /* toasted */ }
+    });
+  });
+}
+
 function filePaneStill(pane) {
   return state.filePane?.sha === pane.sha
     && state.filePane?.path === pane.path
@@ -4816,7 +4895,8 @@ async function paintFilePane(pane) {
       } else if (data.empty && !data.hunks?.length) {
         body.innerHTML = '<div class="fx-empty">No textual changes vs HEAD</div>';
       } else {
-        body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks, { path: pane.path })}</div>`;
+        body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks, { path: pane.path, hunkActions: true })}</div>`;
+        bindHunkActions(pane, data.hunks || []);
       }
     } else if (wip && mode === 'read') {
       const shown = await invoke('file.workingShow', ...pin(pane.path, pane.cwd));
@@ -8147,7 +8227,14 @@ function paletteCommands() {
       return tip?.upstream ? (tip.upstreamAhead || 0) > 0 : Boolean(lane.unpushed);
     })() },
     { id: 'forcePush', label: `Force push ${lane?.name || ''}`.trim(), run: () => handleAction('forcePush', lane), when: lane && !lane.isPrimary && laneDivergedFromUpstream(lane), match: ['force', 'lease'] },
-    { id: 'pull', label: `Pull ${lane?.name || ''} (ff-only)`.trim(), run: () => handleAction('pull', lane), when: !!lane },
+    { id: 'pull', label: `Pull ${lane?.name || ''}`.trim(), run: () => handleAction('pull', lane), when: !!lane },
+    { id: 'editHistory', label: 'Edit history…', run: () => openEditHistorySheet(), when: lane && !lane.isPrimary },
+    { id: 'clean', label: 'Clean untracked…', run: () => openCleanSheet(lane), when: !!lane },
+    { id: 'pushTags', label: 'Push tags…', run: () => runGit('lane.pushTags', lane.index, 'Pushed tags', 'pushTags'), when: !!lane },
+    { id: 'remotes', label: 'Remotes…', run: () => openRemotesSheet(), when: !!state.board },
+    { id: 'reflog', label: 'Reflog…', run: () => openReflogSheet(lane), when: !!lane },
+    { id: 'bisect', label: 'Bisect…', run: () => openBisectSheet(lane), when: lane && !lane.isPrimary },
+    { id: 'submodules', label: 'Submodules…', run: () => openSubmodulesSheet(lane), when: !!lane },
     { id: 'rebase', label: 'Rebase on main', run: () => handleAction('rebase', lane), when: lane && !lane.isPrimary && lane.behind },
     { id: 'finish', label: 'Finish lane…', run: () => handleAction('finish', lane), when: lane && !lane.isPrimary && lane.ahead && !lane.dirty },
     { id: 'conflicts', label: 'Resolve conflicts…', run: () => handleAction('conflicts', lane), when: !!lane },
@@ -8279,6 +8366,210 @@ document.addEventListener('keydown', (e) => {
 async function openRepo() {
   const path = await invoke('os.pickFolder');
   if (path) return openRepoPath(path);
+}
+
+function openCloneSheet() {
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="clone-title">
+      <div class="eyebrow">${iconHTML('cloud-arrow-down', 'sm')}Clone</div>
+      <h1 id="clone-title">Clone a repository</h1>
+      <label>URL<input name="url" required placeholder="https://github.com/org/repo.git" /></label>
+      <label>Folder<input name="dir" required placeholder="/Users/you/Dev/repo" /></label>
+      <label>Branch (optional)<input name="branch" placeholder="main" /></label>
+      <label>Depth (optional)<input name="depth" type="number" min="0" placeholder="0 = full" /></label>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn" type="button" data-pick-dir>Choose folder…</button>
+        <button class="btn primary" type="submit">Clone</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form');
+  form.querySelector('[data-pick-dir]')?.addEventListener('click', async () => {
+    const dir = await invoke('os.pickFolder');
+    if (dir) form.querySelector('[name=dir]').value = dir;
+  });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const url = String(form.querySelector('[name=url]')?.value || '').trim();
+    const dir = String(form.querySelector('[name=dir]')?.value || '').trim();
+    const branch = String(form.querySelector('[name=branch]')?.value || '').trim();
+    const depth = Number(form.querySelector('[name=depth]')?.value || 0);
+    const submit = form.querySelector('[type=submit]');
+    submit.classList.add('busy');
+    submit.disabled = true;
+    try {
+      const res = await invoke('repo.clone', { url, dir, branch, depth });
+      closeSheet();
+      await openRepoPath(res.path);
+    } catch {
+      submit.classList.remove('busy');
+      submit.disabled = false;
+    }
+  });
+}
+
+async function openInitSheet() {
+  const dir = await invoke('os.pickFolder');
+  if (!dir) return;
+  try {
+    const res = await invoke('repo.init', { dir });
+    toast(`Initialized ${res.path}`, 'ok');
+    await openRepoPath(res.path);
+  } catch { /* toasted */ }
+}
+
+async function openReflogSheet(lane) {
+  if (!lane) return;
+  let entries = [];
+  try {
+    entries = await invoke('reflog.list', ...pin(lane.index, { limit: 40 }));
+  } catch (e) {
+    toast(e.message || 'Couldn’t read reflog', 'bad');
+    return;
+  }
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="reflog-title">
+      <div class="eyebrow">${iconHTML('clock', 'sm')}Reflog</div>
+      <h1 id="reflog-title">${esc(lane.name)}</h1>
+      <div class="list">
+        ${entries.map((e) => `
+          <div class="list-row compact">
+            <div class="name"><span class="mono">${esc(e.sha.slice(0, 7))}</span> ${esc(e.selector || '')}<small>${esc(e.subject || '')}</small></div>
+            <button class="btn" type="button" data-recover="${esc(e.sha)}">Recover…</button>
+          </div>`).join('') || '<div class="list-row compact"><div class="name">Empty reflog</div></div>'}
+      </div>
+      <div class="row-end"><button class="btn" type="button" data-close>Close</button></div>
+    </form>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  modal.querySelectorAll('[data-recover]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const name = window.prompt('Recover as branch', `recover/${btn.dataset.recover.slice(0, 7)}`);
+      if (!name?.trim()) return;
+      try {
+        const board = await invoke('reflog.recover', ...pin(lane.index, { sha: btn.dataset.recover, branch: name.trim() }));
+        closeSheet();
+        settleBoard(state.store.activeId, state.board?.root, board);
+        toast(`Recovered ${name.trim()}`, 'ok');
+      } catch { /* toasted */ }
+    });
+  });
+}
+
+async function openBisectSheet(lane) {
+  if (!lane || lane.isPrimary) return;
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="bisect-title">
+      <div class="eyebrow">${iconHTML('magnifying-glass', 'sm')}Bisect</div>
+      <h1 id="bisect-title">Find a bad commit</h1>
+      <p>Marks the current tip. Use Good / Bad / Skip while bisecting. End bisect restores the branch tip.</p>
+      <div class="row-end" style="flex-wrap:wrap">
+        <button class="btn" type="button" data-close>Close</button>
+        <button class="btn" type="button" data-bisect="start">Start</button>
+        <button class="btn" type="button" data-bisect="good">Good</button>
+        <button class="btn" type="button" data-bisect="bad">Bad</button>
+        <button class="btn" type="button" data-bisect="skip">Skip</button>
+        <button class="btn danger" type="button" data-bisect="end">End bisect</button>
+      </div>
+    </form>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  modal.querySelectorAll('[data-bisect]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const which = btn.dataset.bisect;
+      try {
+        let board;
+        if (which === 'start') board = await invoke('bisect.start', ...pin(lane.index, {}));
+        else if (which === 'end') board = await invoke('bisect.end', ...pin(lane.index));
+        else board = await invoke('bisect.mark', ...pin(lane.index, which));
+        settleBoard(state.store.activeId, state.board?.root, board);
+        if (board?.bisectOut) toast(board.bisectOut.split('\n')[0], 'ok');
+        else toast(`Bisect ${which}`, 'ok');
+      } catch { /* toasted */ }
+    });
+  });
+}
+
+async function openSubmodulesSheet(lane) {
+  if (!lane) return;
+  let rows = [];
+  try {
+    rows = await invoke('submodule.status', ...pin(lane.index));
+  } catch (e) {
+    toast(e.message || 'No submodules', 'bad');
+    return;
+  }
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="sub-title">
+      <div class="eyebrow">${iconHTML('tree-structure', 'sm')}Submodules</div>
+      <h1 id="sub-title">${esc(lane.name)}</h1>
+      <div class="list">
+        ${rows.length ? rows.map((r) => `
+          <div class="list-row compact">
+            <div class="name">${esc(r.path || r.raw || '')}<small>${r.uninitialized ? 'uninitialized' : r.dirty ? 'dirty' : esc(r.sha?.slice(0, 7) || '')}</small></div>
+          </div>`).join('') : '<div class="list-row compact"><div class="name">No submodules</div></div>'}
+      </div>
+      <div class="row-end" style="flex-wrap:wrap">
+        <button class="btn" type="button" data-close>Close</button>
+        <button class="btn" type="button" data-sub="init">Init</button>
+        <button class="btn primary" type="button" data-sub="update">Update</button>
+        <button class="btn" type="button" data-sub="sync">Sync</button>
+        <button class="btn danger" type="button" data-sub="deinit">Deinit…</button>
+      </div>
+    </form>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  modal.querySelectorAll('[data-sub]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const which = btn.dataset.sub;
+      if (which === 'deinit' && !window.confirm('Deinit all submodules?')) return;
+      try {
+        const board = which === 'deinit'
+          ? await invoke('submodule.deinit', ...pin(lane.index, { force: true }))
+          : await invoke(`submodule.${which}`, ...pin(lane.index));
+        settleBoard(state.store.activeId, state.board?.root, board);
+        toast(`Submodule ${which}`, 'ok');
+        closeSheet();
+      } catch { /* toasted */ }
+    });
+  });
+}
+
+async function openRemotesSheet() {
+  let remotesList = [];
+  try {
+    remotesList = await invoke('remote.list', ...pin());
+  } catch (e) {
+    toast(e.message || 'Couldn’t list remotes', 'bad');
+    return;
+  }
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="remotes-title">
+      <div class="eyebrow">${iconHTML('cloud', 'sm')}Remotes</div>
+      <h1 id="remotes-title">Remotes</h1>
+      <div class="list">
+        ${remotesList.length ? remotesList.map((r) => `
+          <div class="list-row compact">
+            <div class="name"><span class="mono">${esc(r.name)}</span><small>${esc(r.fetchUrl || r.pushUrl || '')}</small></div>
+          </div>`).join('') : '<div class="list-row compact"><div class="name">No remotes</div></div>'}
+      </div>
+      <label>Add name<input name="name" placeholder="upstream" /></label>
+      <label>URL<input name="url" placeholder="https://github.com/org/repo.git" /></label>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Close</button>
+        <button class="btn primary" type="submit">Add remote</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form');
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const name = String(form.querySelector('[name=name]')?.value || '').trim();
+    const url = String(form.querySelector('[name=url]')?.value || '').trim();
+    if (!name || !url) return;
+    try {
+      const board = await invoke('remote.add', ...pin({ name, url }));
+      settleBoard(state.store.activeId, state.board?.root, board);
+      closeSheet();
+      toast(`Added remote ${name}`, 'ok');
+    } catch { /* toasted */ }
+  });
 }
 
 async function openRepoPath(path) {
@@ -8821,6 +9112,147 @@ el.graph.addEventListener('contextmenu', (e) => {
   openCommitCtxMenu(e.clientX, e.clientY, sha);
 });
 
+async function pullWithMode(lane, mode) {
+  const tabId = beginOp('pull');
+  if (!tabId) return;
+  const root = state.board?.root;
+  try {
+    if (lane.dirty > 0) setPullPhase('stash');
+    const res = await invoke('lane.pull', ...pin(lane.index, { mode }));
+    if (res?.conflict) {
+      state.conflictRoot = res.conflictRoot || null;
+      openConflictSheet(lane, res);
+      return;
+    }
+    if (settleBoard(tabId, root, res)) {
+      state.flashMarks.add(lane.index);
+      toast(`Pulled ${lane.name} (${mode})`, 'ok');
+    }
+  } finally {
+    endOp(tabId, 'pull');
+  }
+}
+
+function openPullChoiceSheet(lane) {
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="pull-choice-title">
+      <div class="eyebrow">${iconHTML('cloud-arrow-down', 'sm')}Pull</div>
+      <h1 id="pull-choice-title">${esc(lane.name)} has diverged</h1>
+      <p>Ahead ${esc(String(lane.ahead || 0))} · behind ${esc(String(lane.behind || 0))}. Fast-forward only works when you’re strictly behind.</p>
+      <div class="row-end" style="flex-wrap:wrap">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn" type="button" data-pull-mode="ff-only" ${Number(lane.ahead) > 0 ? 'disabled title="Not a fast-forward"' : ''}>Fast-forward</button>
+        <button class="btn" type="button" data-pull-mode="merge">Merge</button>
+        <button class="btn primary" type="button" data-pull-mode="rebase">Rebase</button>
+      </div>
+    </form>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  modal.querySelectorAll('[data-pull-mode]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const mode = btn.dataset.pullMode;
+      closeSheet();
+      await pullWithMode(lane, mode);
+    });
+  });
+}
+
+function openProtectedDivergeSheet(lane) {
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="prot-div-title">
+      <div class="eyebrow warn">${iconHTML('shield-check', 'sm')}Protected</div>
+      <h1 id="prot-div-title">Can’t rebase or merge-pull here</h1>
+      <p>Protected only fast-forwards. Create a lane to rewrite, or reset this tip to origin (danger).</p>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn" type="button" data-create-lane>Create lane…</button>
+        <button class="btn danger" type="button" data-reset-origin>Reset to origin…</button>
+      </div>
+    </form>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  modal.querySelector('[data-create-lane]')?.addEventListener('click', () => {
+    closeSheet();
+    openCreateLane();
+  });
+  modal.querySelector('[data-reset-origin]')?.addEventListener('click', () => {
+    closeSheet();
+    const team = state.board?.teamBranch || 'main';
+    const remote = (state.board?.branches || []).find((b) => b.name === `origin/${team}` || (b.remote && b.short === team));
+    if (!remote?.head) {
+      toast('Fetch origin first, then reset from the graph', 'bad');
+      return;
+    }
+    openResetSheet(remote.head, `origin/${team}`);
+  });
+}
+
+async function openEditHistorySheet(sha) {
+  const lane = requireSelectedLane();
+  if (!lane || lane.isPrimary) return;
+  const team = state.board?.teamRef || 'main';
+  let entries = [];
+  try {
+    entries = await invoke('lane.rebaseRange', ...pin(lane.index, { onto: team, limit: 40 }));
+  } catch (e) {
+    toast(e.message || 'Couldn’t load history range', 'bad');
+    return;
+  }
+  if (!entries.length) {
+    toast('Nothing to edit — already on the base', 'ok');
+    return;
+  }
+  // If opened from a mid commit, keep from that commit through tip (still oldest-first list).
+  if (sha) {
+    const idx = entries.findIndex((e) => e.sha === sha || e.sha.startsWith(sha) || sha.startsWith(e.sha));
+    if (idx >= 0) entries = entries.slice(idx);
+  }
+  const ops = ['pick', 'reword', 'edit', 'squash', 'fixup', 'drop'];
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="edit-hist-title" style="max-width:560px">
+      <div class="eyebrow">${iconHTML('list', 'sm')}Edit history</div>
+      <h1 id="edit-hist-title">Oldest at top (todo order)</h1>
+      <p>Preview only until Run. Dirty trees must Commit or Stash first. Onto <span class="mono">${esc(team)}</span>.</p>
+      <div class="list" data-todo>
+        ${entries.map((e, i) => `
+          <div class="list-row compact" data-todo-idx="${i}" draggable="false">
+            <button class="btn" type="button" data-todo-up title="Move up">↑</button>
+            <button class="btn" type="button" data-todo-down title="Move down">↓</button>
+            <select name="op-${i}">${ops.map((o) => `<option value="${o}"${o === 'pick' ? ' selected' : ''}>${o}</option>`).join('')}</select>
+            <div class="name"><span class="mono">${esc(e.sha.slice(0, 7))}</span><small>${esc(e.subject)}</small></div>
+          </div>`).join('')}
+      </div>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Abort</button>
+        <button class="btn primary" type="submit">Run</button>
+      </div>
+    </form>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  const listEl = modal.querySelector('[data-todo]');
+  const moveRow = (from, to) => {
+    if (to < 0 || to >= entries.length) return;
+    const [row] = entries.splice(from, 1);
+    entries.splice(to, 0, row);
+    const rows = [...listEl.children];
+    listEl.insertBefore(rows[from], rows[to < from ? rows[to] : rows[to].nextSibling]);
+    [...listEl.children].forEach((elRow, i) => { elRow.dataset.todoIdx = String(i); });
+  };
+  listEl.querySelectorAll('[data-todo-up]').forEach((btn) => {
+    btn.addEventListener('click', () => moveRow(Number(btn.closest('[data-todo-idx]').dataset.todoIdx), Number(btn.closest('[data-todo-idx]').dataset.todoIdx) - 1));
+  });
+  listEl.querySelectorAll('[data-todo-down]').forEach((btn) => {
+    btn.addEventListener('click', () => moveRow(Number(btn.closest('[data-todo-idx]').dataset.todoIdx), Number(btn.closest('[data-todo-idx]').dataset.todoIdx) + 1));
+  });
+  modal.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const todo = [...listEl.querySelectorAll('[data-todo-idx]')].map((row, i) => {
+      const op = row.querySelector('select')?.value || 'pick';
+      const e = entries[Number(row.dataset.todoIdx)] || entries[i];
+      return { op, sha: e.sha, subject: e.subject };
+    });
+    closeSheet();
+    await runConflictable('lane.rebaseInteractive', lane, { onto: team, entries: todo }, 'rebaseInteractive', `Edited history on ${lane.name}`);
+  });
+}
+
 function openCommitCtxMenu(x, y, sha) {
   const lane = laneByIndex(state.selectedLane) || state.board?.lanes?.[0];
   const subject = state.board?.commits?.find((c) => c.id === sha)?.subject;
@@ -8846,9 +9278,49 @@ function openCommitCtxMenu(x, y, sha) {
     add('Amend…', () => amendTip(), { icon: 'pencil-simple' });
   }
   add('Reset to this commit…', () => openResetSheet(sha, subject), { icon: 'arrow-counter-clockwise' });
+  if (!primary) {
+    add('Edit history from here…', () => openEditHistorySheet(sha), { icon: 'list' });
+  }
   addSep();
   add('Create tag…', () => openCreateTagSheet(sha), { icon: 'star' });
+  add('Restore this file…', () => {
+    const filePath = state.filePane?.path || state.changes?.path;
+    if (!filePath) {
+      toast('Open a file diff first', 'bad');
+      return;
+    }
+    restoreFileAtCommit(sha, filePath);
+  }, { icon: 'files' });
   attachCtxMenu(menu);
+}
+
+async function restoreFileAtCommit(sha, filePath) {
+  const lane = requireSelectedLane();
+  if (!lane) return;
+  await runGit('lane.restoreFile', lane.index, `Restored ${filePath}`, 'restoreFile', null, { sha, path: filePath });
+}
+
+function openCleanSheet(lane) {
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="clean-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Clean untracked</div>
+      <h1 id="clean-title">Remove untracked files</h1>
+      <p>Deletes untracked files and directories in ${esc(lane.name)}. Tracked WIP is untouched — use Discard for that.</p>
+      <label class="check"><input type="checkbox" name="ack" /> I get it. Delete untracked files.</label>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn danger" type="submit" disabled data-clean-submit>Clean</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form');
+  const submit = form.querySelector('[data-clean-submit]');
+  form.querySelector('[name=ack]')?.addEventListener('change', (e) => { submit.disabled = !e.target.checked; });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!form.querySelector('[name=ack]')?.checked) return;
+    closeSheet();
+    await runGit('lane.clean', lane.index, 'Cleaned untracked files', 'clean', null, { force: true });
+  });
 }
 
 function requireSelectedLane() {
@@ -9037,6 +9509,8 @@ el.graph.addEventListener('keydown', (e) => {
 });
 
 el.openRepo.addEventListener('click', openRepo);
+el.cloneRepo?.addEventListener('click', openCloneSheet);
+el.initRepo?.addEventListener('click', () => openInitSheet());
 el.branchOverview?.querySelector('[data-overview-back]')?.addEventListener('click', () => closeBranchOverview());
 el.cleanup?.querySelector('[data-cleanup-back]')?.addEventListener('click', () => closeCleanup());
 boot();
