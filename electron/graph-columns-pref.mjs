@@ -31,8 +31,9 @@ export const GRAPH_COLUMN_META = Object.freeze({
 const PAD_L = 12;
 const COL_GAP = 8;
 
-/** Columns hidden on a fresh install / legacy all-on migrate (#133). */
-const DEFAULT_OFF = new Set(['author', 'sha']);
+/** Columns hidden on a fresh install / legacy migrate. */
+const DEFAULT_OFF = new Set(['sha']);
+const PRIOR_DEFAULT_OFF = new Set(['author', 'sha']);
 
 export function defaultGraphColumns() {
   return GRAPH_COLUMN_IDS.map((id) => ({ id, on: !DEFAULT_OFF.has(id) }));
@@ -44,6 +45,15 @@ export function isLegacyAllOnGraphColumns(raw) {
   return GRAPH_COLUMN_IDS.every((id, i) => {
     const row = raw[i];
     return row && row.id === id && row.on !== false;
+  });
+}
+
+/** True when prefs still match the v2 (#133) Author+SHA-off default. */
+export function isLegacyNoAuthorGraphColumns(raw) {
+  if (!Array.isArray(raw) || raw.length !== GRAPH_COLUMN_IDS.length) return false;
+  return GRAPH_COLUMN_IDS.every((id, i) => {
+    const row = raw[i];
+    return row && row.id === id && (row.on !== false) === !PRIOR_DEFAULT_OFF.has(id);
   });
 }
 

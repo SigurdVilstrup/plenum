@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   defaultGraphColumns,
   isLegacyAllOnGraphColumns,
+  isLegacyNoAuthorGraphColumns,
   normalizeGraphColumns,
   graphTracks,
   graphSvgLeftCalc,
@@ -14,18 +15,23 @@ import {
   visibleColumns,
 } from './graph-columns-pref.js';
 
-test('defaultGraphColumns hides author and sha (#133)', () => {
+test('defaultGraphColumns hides sha only and keeps author on', () => {
   const d = defaultGraphColumns();
   assert.deepEqual(d.map((c) => [c.id, c.on]), [
     ['labels', true],
     ['graph', true],
-    ['author', false],
+    ['author', true],
     ['commit', true],
     ['sha', false],
     ['when', true],
   ]);
   assert.equal(isLegacyAllOnGraphColumns(d), false);
   assert.equal(isLegacyAllOnGraphColumns(d.map((c) => ({ ...c, on: true }))), true);
+  assert.equal(isLegacyNoAuthorGraphColumns(d), false);
+  assert.equal(
+    isLegacyNoAuthorGraphColumns(d.map((c) => ({ ...c, on: c.id !== 'author' && c.id !== 'sha' }))),
+    true,
+  );
 });
 
 test('normalize fills missing ids and drops junk', () => {
@@ -67,16 +73,16 @@ test('svg left calc for default order and when labels hidden', () => {
   assert.equal(graphSvgLeftCalc(noLabels), '12px');
 });
 
-test('headerCellsHTML skips off columns by default', () => {
+test('headerCellsHTML includes author and skips sha by default', () => {
   const html = headerCellsHTML(defaultGraphColumns());
   assert.match(html, /data-col="labels"/);
   assert.match(html, /data-col="graph"/);
-  assert.equal(/data-col="author"/.test(html), false);
+  assert.match(html, /data-col="author"/);
   assert.match(html, /data-col="commit"/);
   assert.equal(/data-col="sha"/.test(html), false);
   assert.match(html, /data-col="when"/);
-  const withAuthor = headerCellsHTML(setColumnOn(defaultGraphColumns(), 'author', true));
-  assert.match(withAuthor, /data-col="author"/);
+  const withoutAuthor = headerCellsHTML(setColumnOn(defaultGraphColumns(), 'author', false));
+  assert.equal(/data-col="author"/.test(withoutAuthor), false);
 });
 
 test('svg left falls back when commit precedes graph', () => {

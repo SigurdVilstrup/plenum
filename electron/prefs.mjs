@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   defaultGraphColumns,
   isLegacyAllOnGraphColumns,
+  isLegacyNoAuthorGraphColumns,
   normalizeGraphColumns,
 } from './graph-columns-pref.mjs';
 import {
@@ -13,7 +14,7 @@ import { DEFAULT_FAME_CATEGORIES, normalizeFameCategories } from './fame-categor
 
 const TTL_MIN = 30_000;
 const TTL_MAX = 600_000;
-const PREFS_VERSION = 2;
+const PREFS_VERSION = 3;
 
 export function defaultPrefs() {
   return {
@@ -99,13 +100,14 @@ export function getPrefs(userDataDir) {
   if (!ENUMS.chroma.includes(merged.chroma)) merged.chroma = 'muted';
   if (!ENUMS.forcePushMode.includes(merged.forcePushMode)) merged.forcePushMode = 'lease';
   merged.statsFameCategories = normalizeFameCategories(merged.statsFameCategories);
-  // #133: collapse Author + SHA when prefs still look like the old all-on default.
-  const legacyGraph = isLegacyAllOnGraphColumns(raw.graphColumns);
+  const ver = Number(raw.version) || 1;
+  // Collapse SHA on pre-#133 all-on prefs, and restore Author for v2 default prefs.
+  const legacyGraph = isLegacyAllOnGraphColumns(raw.graphColumns)
+    || (ver < 3 && isLegacyNoAuthorGraphColumns(raw.graphColumns));
   merged.graphColumns = normalizeGraphColumns(
     legacyGraph ? defaultGraphColumns() : merged.graphColumns,
   );
   merged.graphRefPriority = normalizeGraphRefPriority(merged.graphRefPriority);
-  const ver = Number(raw.version) || 1;
   if (legacyGraph || ver < PREFS_VERSION || !Array.isArray(raw.statsFameCategories)) {
     merged.version = PREFS_VERSION;
     write(merged, userDataDir);

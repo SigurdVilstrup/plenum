@@ -130,13 +130,13 @@ test('feedback prompts default on; nudge state keeps only known fields', () => {
   assert.deepEqual(p.nudge, { firstSeenAt: 5, seenVersion: '1.0.0', starAskedAt: 9 });
 });
 
-test('graphColumns default hides author+sha; sanitize order, junk, and last-on', () => {
+test('graphColumns default hides sha only; sanitize order, junk, and last-on', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   const d = getPrefs(dir).graphColumns;
   assert.deepEqual(d.map((c) => c.id), ['labels', 'graph', 'author', 'commit', 'sha', 'when']);
-  assert.equal(d.find((c) => c.id === 'author').on, false);
+  assert.equal(d.find((c) => c.id === 'author').on, true);
   assert.equal(d.find((c) => c.id === 'sha').on, false);
-  assert.ok(['labels', 'graph', 'commit', 'when'].every((id) => d.find((c) => c.id === id).on));
+  assert.ok(['labels', 'graph', 'author', 'commit', 'when'].every((id) => d.find((c) => c.id === id).on));
 
   const p = setPrefs({
     graphColumns: [
@@ -175,15 +175,35 @@ test('graphRefPriority defaults tags-first and sanitizes junk', () => {
   assert.ok(!p.graphRefPriority.includes('nope'));
 });
 
-test('getPrefs migrates legacy all-on graph columns once', () => {
+test('getPrefs migrates legacy all-on and v2 no-author default graph columns once', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({
     version: 1,
     graphColumns: ['labels', 'graph', 'author', 'commit', 'sha', 'when'].map((id) => ({ id, on: true })),
   }));
   const p = getPrefs(dir);
-  assert.equal(p.graphColumns.find((c) => c.id === 'author').on, false);
+  assert.equal(p.graphColumns.find((c) => c.id === 'author').on, true);
   assert.equal(p.graphColumns.find((c) => c.id === 'sha').on, false);
-  assert.equal(p.version, 2);
+  assert.equal(p.version, 3);
   assert.deepEqual(p.statsFameCategories, ['ai', 'lines', 'biggest', 'fav', 'streak']);
+
+  // v2 default (author+sha off) upgrades to author on; v3 explicit author-off stays off.
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  fs.writeFileSync(path.join(dir2, 'prefs.json'), JSON.stringify({
+    version: 2,
+    graphColumns: ['labels', 'graph', 'author', 'commit', 'sha', 'when'].map((id) => ({
+      id,
+      on: id !== 'author' && id !== 'sha',
+    })),
+  }));
+  const p2 = getPrefs(dir2);
+  assert.equal(p2.graphColumns.find((c) => c.id === 'author').on, true);
+  assert.equal(p2.graphColumns.find((c) => c.id === 'sha').on, false);
+  assert.equal(p2.version, 3);
+
+  setPrefs({
+    graphColumns: p2.graphColumns.map((c) => (c.id === 'author' ? { ...c, on: false } : c)),
+  }, dir2);
+  const p3 = getPrefs(dir2);
+  assert.equal(p3.graphColumns.find((c) => c.id === 'author').on, false);
 });
