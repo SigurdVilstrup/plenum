@@ -50,6 +50,15 @@ The landing page is `site/index.html`. [`.github/workflows/site.yml`](../.github
 - **plenum.sh/** — marketing + Download → `Plenum.dmg` (macOS). Windows/Linux point at README from-source sections.
 - **plenum.sh/updates/** — feed the app polls (`latest-mac.yml` + payloads)
 
+## What’s new (release notes)
+
+In-app notes come from `releaseNotes` inside `latest-mac.yml` (not from GitHub’s
+`generate_release_notes` body). On each tag, CI runs `git log` subjects through
+[`electron/release-notes.mjs`](../electron/release-notes.mjs): keep only
+`feat` / `fix` / `perf` (prefixes kept in the feed), drop version-only and
+other commits. The desktop app’s `notesText` filters and strips the type/scope
+so Settings / Close & update show plain descriptions.
+
 ## App config
 
 Default in `electron/updates.mjs`:

@@ -21,7 +21,16 @@ import {
   reduceOnNoUpdate,
   reduceOnUpdateAvailable,
   resolveUpdateFeed,
+  notesText,
 } from './updates.mjs';
+
+test('notesText keeps feat/fix/perf descriptions and drops the rest', () => {
+  assert.equal(
+    notesText('- feat: one\n- chore: no\n- fix(ui): two\n- plain'),
+    '- one\n- two',
+  );
+  assert.equal(notesText([{ note: 'perf: zippy' }, { note: 'docs: skip' }]), '- zippy');
+});
 
 test('resolveUpdateFeed defaults to public plenum.sh generic URL', () => {
   assert.deepEqual(resolveUpdateFeed(() => undefined), {
@@ -132,6 +141,7 @@ test('createUpdater enables mock updates in unpackaged (dev) builds', async () =
   await u.check();
   assert.equal(u.getState().status, 'available');
   assert.equal(u.getState().availableVersion, bumpPatchVersion('0.2.5'));
+  assert.equal(u.getState().releaseNotes, '- Mock release note one\n- Mock release note two');
 });
 
 test('check holds checking status for at least CHECK_MIN_MS', async () => {

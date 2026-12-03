@@ -24,13 +24,14 @@ jobs:
       - run: npm ci
       - run: npm test
 
-      - name: Release notes = commit headers since the previous tag
+      - name: Release notes = user-facing commit headers since the previous tag
         run: |
           set -euo pipefail
           prev=$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
           # electron-builder picks build/release-notes.md up and writes it into latest-mac.yml.
+          # Keep feat/fix/perf only (prefixes stay in feed; app strips for display, see electron/release-notes.mjs).
           git log -30 --no-merges --format='- %s' ${prev:+"$prev..${GITHUB_REF_NAME}"} \
-            | grep -Ev '^- v?[0-9]+\.[0-9]+\.[0-9]+$' > build/release-notes.md || true
+            | node electron/release-notes.mjs > build/release-notes.md
           cat build/release-notes.md
 
       - name: Write App Store Connect API key

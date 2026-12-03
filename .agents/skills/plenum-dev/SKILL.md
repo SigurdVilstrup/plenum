@@ -30,11 +30,13 @@ If unsure whether something is a feature or a small fix, ask once. Default: anyt
 
 ## Commits = updates (open source)
 
-Every commit message can ship as a user-facing update note. Write for outsiders reading the repo and release history:
+In-app **What’s new** only includes conventional `feat` / `fix` / `perf` subjects (type/scope stripped for display). Other types and unprefixed lines stay in git history but do not ship on the update feed.
 
-- Prefer clear, complete sentences: what changed and why it matters to a user or contributor.
+- Prefer `feat:`, `fix:`, or `perf:` plus a clear description: what changed and why it matters to a user or contributor.
+- `chore:` / `docs:` / `ci:` / unprefixed are fine for history; they will not appear in What’s new.
+- If a change is disruptive, say so in the description — `!` is stripped and not shown.
 - No private jokes, WIP noise, secrets, machine paths, or “temp / fixup / asap”.
-- Feature squash message should read as **a feature that has been added** (see Merge).
+- Feature squash message should be `feat: …` and read as **a feature that has been added** (see Merge).
 - Keep tone fit for a public Mac git client: direct, honest, no marketing fluff.
 - Gate drafts with `scripts/commit-msg-check.mjs`.
 

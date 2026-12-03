@@ -71,15 +71,24 @@ function check(raw) {
       break;
     }
   }
-  if (/^(fix|fixed|update|updated|changes|misc)\b/i.test(subject) && subject.split(/\s+/).length < 4) {
+  const conventional = subject.match(/^([a-z]+)(\([^)]*\))?(!)?:\s+(.+)$/i);
+  const description = conventional ? conventional[4].trim() : subject;
+  const vagueProbe = conventional ? description : subject;
+  if (/^(fix|fixed|update|updated|changes|misc)\b/i.test(vagueProbe) && vagueProbe.split(/\s+/).length < 4) {
     findings.push({ severity: 'error', message: 'Subject is too vague for a public update note' });
+  }
+  if (subject && !conventional) {
+    findings.push({
+      severity: 'warn',
+      message: 'Unprefixed subject will not appear in What’s new (use feat:/fix:/perf: for user-facing notes)',
+    });
   }
   for (const re of BODY_SECRETISH) {
     if (re.test(text)) {
       findings.push({ severity: 'error', message: `Possible secret or machine path in message (${re})` });
     }
   }
-  const isSquashFeature = /\b(feat|feature|add|added)\b/i.test(subject);
+  const isSquashFeature = /^(feat)\b/i.test(conventional?.[1] || '') || /\b(feature|add|added)\b/i.test(subject);
   if (isSquashFeature && lines.length === 1) {
     findings.push({
       severity: 'warn',

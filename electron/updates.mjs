@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { env, RUN_HOME } from './paths.mjs';
+import { filterReleaseNotes } from './release-notes.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -171,8 +172,7 @@ export function reduceOnCheckFailure(state, message, checkedAt) {
 
 /** electron-updater gives a string (generic feed) or [{version, note}] (GitHub). */
 export function notesText(raw) {
-  if (Array.isArray(raw)) return raw.map((r) => r?.note || '').filter(Boolean).join('\n');
-  return typeof raw === 'string' ? raw.trim() : '';
+  return filterReleaseNotes(raw);
 }
 
 export function reduceOnUpdateAvailable(state, version, checkedAt, releaseNotes = '') {
@@ -459,7 +459,12 @@ export function createUpdater(opts) {
       if (mock) {
         const cur = opts.getVersion();
         checkHold = isNewerVersion(mock, cur)
-          ? reduceOnUpdateAvailable(state, mock, nowIso(), '- Mock release note one\n- Mock release note two')
+          ? reduceOnUpdateAvailable(
+            state,
+            mock,
+            nowIso(),
+            notesText('- feat: Mock release note one\n- fix: Mock release note two\n- chore: ignored mock chore'),
+          )
           : reduceOnNoUpdate(state, nowIso());
       } else {
         const feed = resolveUpdateFeed(envGet);

@@ -35,11 +35,13 @@ Applies to every agent working in this repo (not Cursor-only). Full feature chec
 
 ### Commits are public updates
 
-This project is open source. Commit messages double as update notes:
+This project is open source. In-app **What’s new** comes from conventional commit subjects on the update feed (`latest-mac.yml`), not from GitHub’s auto release body.
 
-- Write for outsiders: what changed and why it matters.
+- Only `feat:`, `fix:`, and `perf:` (optional scope / `!`) ship in What’s new. The type/scope is stripped — users see the description only (`fix(ui): quieter remove` → `quieter remove`).
+- `chore:`, `docs:`, `ci:`, and unprefixed subjects stay in git history but never appear in the feed.
+- Write the description for outsiders: what changed and why it matters. If a change is disruptive, say so in the description — `!` is stripped and not shown.
 - No WIP noise, secrets, local paths, or private shorthand.
-- When squash-merging a lane, the message must mark a **feature that has been added**, not a dump of intermediate commits.
+- When squash-merging a lane, use `feat: …` and mark a **feature that has been added**, not a dump of intermediate commits.
 
 ### Feature work
 
