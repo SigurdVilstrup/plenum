@@ -242,7 +242,8 @@ Phase commits: one public-facing family per commit where possible. Final squash:
 - [x] Remotes in Settings+sheets; submodules fact+sheet; Start policy (ops + UI)
 - [x] Bisect ≠ detached nag; End bisect; graph good/bad/skip pills (board marks)
 - [x] Reflog reset-to uses Reset gates (UI opens Reset sheet)
-- [ ] `npm test` / `feature-check` + #49 at-scale sea trial (ops walk pending this commit; UI chrome still needs a human pass on a large dirty multi-remote repo)
+- [x] Ops sea trial at scale (`electron/git/sea-trial.test.mjs`) + focused unit suites green
+- [ ] Human UI pass: empty/inflight sheets on a dirty multi-remote dogfood repo (#49)
 
 
 ## Plan reviews (resolved into this doc)
