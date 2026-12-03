@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 import { randomUUID } from 'node:crypto';
@@ -38,7 +39,34 @@ function hydrateTab(tab) {
 }
 
 function hydrate(data) {
-  return { ...data, tabs: data.tabs.map(hydrateTab) };
+  const { recents: _r, ...rest } = data;
+  return { ...rest, tabs: data.tabs.map(hydrateTab) };
+}
+
+const MAX_RECENTS = 10;
+
+/** Move a repo to the front of the recents list (old tabs.json files have none). */
+function touchRecent(data, tab) {
+  const list = (data.recents || []).filter((r) => r.path !== tab.path);
+  list.unshift({ path: tab.path, title: tab.title, at: Date.now() });
+  data.recents = list.slice(0, MAX_RECENTS);
+}
+
+/** Recent repos that still exist on disk and are not open in a tab. */
+export function listRecents({ existsSync = fs.existsSync } = {}) {
+  const data = read();
+  const open = new Set(data.tabs.map((t) => t.path));
+  const home = os.homedir();
+  return (data.recents || [])
+    .filter((r) => !open.has(r.path) && existsSync(path.join(r.path, '.git')))
+    .map((r) => ({ ...r, display: home && r.path.startsWith(home + path.sep) ? `~${r.path.slice(home.length)}` : r.path }));
+}
+
+export function removeRecent(repoPath) {
+  const data = read();
+  data.recents = (data.recents || []).filter((r) => r.path !== repoPath);
+  write(data);
+  return listRecents();
 }
 
 function applyFavicon(tab, enabled) {
@@ -63,6 +91,7 @@ export function openTab(repoPath, title, { favicons = true } = {}) {
   if (existing) {
     data.activeId = existing.id;
     applyFavicon(existing, favicons);
+    touchRecent(data, existing);
     write(data);
     return hydrate(data);
   }
@@ -78,6 +107,7 @@ export function openTab(repoPath, title, { favicons = true } = {}) {
   applyFavicon(tab, favicons);
   data.tabs.push(tab);
   data.activeId = tab.id;
+  touchRecent(data, tab);
   write(data);
   return hydrate(data);
 }
@@ -94,6 +124,7 @@ export function closeTab(id) {
   const data = read();
   const i = data.tabs.findIndex((t) => t.id === id);
   if (i < 0) return hydrate(data);
+  touchRecent(data, data.tabs[i]);
   data.tabs.splice(i, 1);
   if (data.activeId === id) {
     data.activeId = data.tabs[Math.min(i, data.tabs.length - 1)]?.id ?? null;

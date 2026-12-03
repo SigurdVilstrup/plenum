@@ -17,6 +17,7 @@ import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-p
 import { groupBranchesByPrefix } from './lib/branch-folders.js';
 import { startTour } from './lib/tour.js';
 import { createMarkField } from './lib/mark-field.js';
+import { cloneTarget, parentDir, repoNameFromUrl } from './lib/clone-dir.js';
 import { noteLaunch, pickNudge, markShown } from './lib/nudge.js';
 import { bindLayoutResizers } from './lib/layout-widths.js';
 import {
@@ -116,6 +117,9 @@ async function prettyPath(p) {
 
 const state = {
   store: { tabs: [], activeId: null },
+  // Transient New Tab: lives only in the strip (never in tabs.json) next to repo tabs.
+  newTab: false,
+  newTabActive: false,
   board: null,
   selectedLane: 0,
   loading: false,
@@ -233,6 +237,7 @@ const el = {
   openRepo: document.getElementById('open-repo'),
   cloneRepo: document.getElementById('clone-repo'),
   initRepo: document.getElementById('init-repo'),
+  emptyRecents: document.getElementById('empty-recents'),
   panel: document.getElementById('panel'),
   main: document.getElementById('main'),
   changes: document.getElementById('changes'),
@@ -897,6 +902,8 @@ function pushUndo(label, tabId, run, opts) {
 
 async function undoLast() {
   if (el.sheetLayer.classList.contains('open') || !el.paletteLayer.hidden) return;
+  // The repo under the New Tab is out of sight; don't change it blind.
+  if (state.newTabActive) return;
   if (state.busy) { toast('Wait for the current operation to finish'); return; }
   const active = state.store.activeId;
   const i = state.undoStack.findLastIndex((u) => u.tabId == null || u.tabId === active);
@@ -941,6 +948,7 @@ async function copyText(text, what) {
 
 /** ⌘C with no text selected: selected changed files, else the open commit's SHA, else the lane's branch. */
 function copyFocused() {
+  if (state.newTabActive) return;
   const rows = [...el.changes.querySelectorAll('[data-select-file][aria-selected="true"], [data-select-dir][aria-selected="true"]')];
   if (!el.changes.hidden && rows.length) {
     const paths = rows.map((r) => r.dataset.selectFile || r.dataset.selectDir);
@@ -1243,17 +1251,22 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
     return;
   }
   const tab = activeTab();
-  // Empty state is only for "no tabs". A selected tab without a board yet is loading -
-  // never the "Open a repository" marketing empty (that was the dogfood bug).
-  if (!tab) {
+  // Empty state is for "no tabs" or the New Tab. A selected tab without a board yet is
+  // loading - never the empty screen (that was the dogfood bug).
+  // New Tab covers the repo without closing its changes pane / run log, so they come back.
+  el.body.classList.toggle('new-tab-open', Boolean(tab && state.newTabActive));
+  if (!tab || state.newTabActive) {
     el.body.classList.remove('is-tab-loading-soft');
+    if (el.empty.hidden) paintRecents();
     el.empty.hidden = false;
     el.loading.hidden = true;
     el.laneHead.hidden = true;
     el.panel.hidden = true;
     el.main.hidden = true;
-    closeChanges();
-    closeRunLog();
+    if (!tab) {
+      closeChanges();
+      closeRunLog();
+    }
     return;
   }
   if (!state.board) {
@@ -1561,10 +1574,14 @@ let lastTabsLoadingId = null;
 
 function tabsRenderSignature(tabs = state.store.tabs) {
   const fav = state.prefs?.tabFavicons !== false ? '1' : '0';
-  return `${fav}\n${tabs.map((t) => `${t.id}\0${t.title}\0${t.icon || ''}\0${t.iconManual ? 1 : 0}\0${t.favicon || ''}`).join('\n')}`;
+  // New Tab pill state is part of the shape: toggling it always rebuilds the strip.
+  const newTab = state.newTab ? (state.newTabActive ? 'N1' : 'N0') : '';
+  return `${fav}${newTab}\n${tabs.map((t) => `${t.id}\0${t.title}\0${t.icon || ''}\0${t.iconManual ? 1 : 0}\0${t.favicon || ''}`).join('\n')}`;
 }
 
 function paintTabs({ force = false } = {}) {
+  // With no repo tabs the window already is the new tab; a pill would just repeat it.
+  if (!state.store.tabs.length) state.newTab = state.newTabActive = false;
   const activeId = state.store.activeId;
   const loadingId = state.loading && activeId ? activeId : null;
   const sig = tabsRenderSignature(state.store.tabs);
@@ -1594,8 +1611,8 @@ function paintTabs({ force = false } = {}) {
 
   const frag = document.createDocumentFragment();
   for (const t of state.store.tabs) {
+    const isActive = t.id === state.store.activeId && !state.newTabActive;
     const btn = document.createElement('button');
-    const isActive = t.id === activeId;
     btn.className = `tab${isActive ? ' active' : ''}${t.id === loadingId ? ' is-loading' : ''}`;
     btn.type = 'button';
     btn.dataset.id = t.id;
@@ -1657,12 +1674,72 @@ function paintTabs({ force = false } = {}) {
   lastTabsRenderSig = sig;
   lastTabsActiveId = activeId;
   lastTabsLoadingId = loadingId;
+  if (state.newTab) frag.appendChild(newTabPill());
   el.tabstripScroll.replaceChildren(frag);
 
   requestAnimationFrame(() => {
     syncSearchCollapse();
     scrollActiveTabIntoView();
   });
+}
+
+function newTabPill() {
+  const btn = document.createElement('button');
+  btn.className = `tab new-tab${state.newTabActive ? ' active' : ''}`;
+  btn.type = 'button';
+  if (state.newTabActive) btn.setAttribute('aria-current', 'page');
+  btn.appendChild(icon('plenum', 'sm'));
+  const title = document.createElement('span');
+  title.className = 'tab-title';
+  title.textContent = 'New Tab';
+  btn.appendChild(title);
+  const close = document.createElement('span');
+  close.className = 'close';
+  close.setAttribute('role', 'button');
+  close.setAttribute('aria-label', 'Close new tab');
+  close.title = `Close (${MOD}W)`;
+  close.appendChild(icon('x', 'sm'));
+  close.addEventListener('click', (e) => { e.stopPropagation(); closeNewTab(); });
+  btn.appendChild(close);
+  btn.addEventListener('click', openNewTab);
+  btn.addEventListener('auxclick', (e) => { if (e.button === 1) closeNewTab(); });
+  return btn;
+}
+
+function openNewTab() {
+  closePushChoice();
+  if (state.cleanup.open) closeCleanup({ repaint: false });
+  if (state.branchOverview.open) closeBranchOverview({ repaint: false });
+  state.settings.open = false;
+  state.newTab = state.newTabActive = state.store.tabs.length > 0;
+  paint();
+  emptyMark?.setActive(true, { replay: true });
+}
+
+function closeNewTab() {
+  if (!state.newTab) return;
+  state.newTab = state.newTabActive = false;
+  paint();
+}
+
+async function paintRecents() {
+  const box = el.emptyRecents;
+  if (!box || !api) return;
+  let list = [];
+  try { list = await api.invoke('tabs.recents'); } catch { /* quiet: recents are a convenience */ }
+  box.hidden = !list.length;
+  box.innerHTML = list.length ? `
+    <h2 class="empty-recents-head">Recent</h2>
+    <ul class="empty-recents-list">${list.map((r) => `
+      <li class="recent-row">
+        <button class="recent-open" type="button" data-recent="${esc(r.path)}" title="${esc(r.path)}">
+          ${iconHTML('folder-simple', 'sm')}
+          <span class="recent-name">${esc(r.title)}</span>
+          <span class="recent-path">${esc(r.display || r.path)}</span>
+        </button>
+        <button class="recent-remove" type="button" data-recent-remove="${esc(r.path)}" aria-label="Remove ${esc(r.title)} from recent" title="Remove from recent">${iconHTML('x', 'sm')}</button>
+      </li>`).join('')}
+    </ul>` : '';
 }
 
 async function closeTab(tab) {
@@ -8711,6 +8788,7 @@ function syncSettingsAfterTabSwitch({ afterSelect = true } = {}) {
 function paletteCommands() {
   const lane = laneByIndex(state.selectedLane);
   const cmds = [
+    { id: 'new-tab', label: 'New Tab', run: openNewTab, match: ['recent', 'clone'] },
     { id: 'open', label: 'Open Repository…', run: openRepo },
     { id: 'quickstart', label: 'Quick start: what are lanes?', run: openQuickStart },
     { id: 'share', label: 'Share Plenum: copy a link for a friend', run: shareLink, match: ['invite', 'friend', 'colleague', 'recommend'] },
@@ -8808,8 +8886,12 @@ function paletteCommands() {
       cmds.push({ id: `lane-${l.index}`, label: `Go to ${l.name}`, run: () => { state.selectedLane = l.index; paint(); closePalette(); } });
     }
   }
+  // On the New Tab only app-level commands; the rest would act on the hidden repo.
+  if (state.newTabActive) return cmds.filter((c) => NEW_TAB_CMDS.has(c.id));
   return cmds.filter((c) => c.when !== false);
 }
+
+const NEW_TAB_CMDS = new Set(['new-tab', 'open', 'quickstart', 'share', 'feedback', 'settings']);
 
 let paletteActive = 0;
 
@@ -8865,6 +8947,30 @@ el.paletteLayer.addEventListener('click', (e) => {
 });
 document.querySelectorAll('[data-palette-open]').forEach((b) => b.addEventListener('click', openPalette));
 
+// Truncated ref pill → overlay a full-width copy at once (native title waits ~1s).
+// pointer-events:none, so clicks and right-clicks still land on the real pill.
+let refPeek = null;
+const dropRefPeek = () => { refPeek?.remove(); refPeek = null; };
+document.addEventListener('mouseover', (e) => {
+  const pill = e.target.closest?.('.ref:not(.overflow)');
+  if (refPeek?._src === pill) return;
+  dropRefPeek();
+  const name = pill?.querySelector('.ref-name');
+  if (!name || name.scrollWidth <= name.clientWidth) return;
+  const r = pill.getBoundingClientRect();
+  refPeek = pill.cloneNode(true);
+  refPeek._src = pill;
+  refPeek.removeAttribute('title');
+  refPeek.classList.add('ref-peek');
+  refPeek.style.top = `${r.top}px`;
+  refPeek.style.height = `${r.height}px`;
+  document.body.append(refPeek);
+  refPeek.style.left = `${Math.max(4, Math.min(r.left, innerWidth - refPeek.offsetWidth - 4))}px`;
+});
+addEventListener('scroll', dropRefPeek, true);
+addEventListener('blur', dropRefPeek);
+document.documentElement.addEventListener('mouseleave', dropRefPeek);
+
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && (e.key === 'p' || e.key === 'k')) {
     e.preventDefault();
@@ -8874,6 +8980,14 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === ',') {
     e.preventDefault();
     openSettings();
+  }
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 't') {
+    e.preventDefault();
+    openNewTab();
+  }
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'w' && state.newTabActive) {
+    e.preventDefault();
+    closeNewTab();
   }
   if (e.key === 'Escape') {
     if (document.getElementById('feedback-pick-layer')) {
@@ -8923,43 +9037,177 @@ async function openRepo() {
   if (path) return openRepoPath(path);
 }
 
+const GH_HINTS = {
+  missing: 'Install the GitHub CLI (gh) to pick from your GitHub repositories here.',
+  auth: 'Run gh auth login to pick from your GitHub repositories here.',
+  failed: 'Couldn’t reach GitHub. Paste a URL instead.',
+};
+
 function openCloneSheet() {
   if (!api) { toast('Clone a repository in the Plenum desktop app.'); return; }
+  let proto = state.prefs.cloneProtocol === 'ssh' ? 'ssh' : 'https';
+  const skeleton = '<div class="gh-row sk-row" aria-hidden="true"><span></span></div>'.repeat(5);
   openSheet(`
-    <form class="modal" role="dialog" aria-labelledby="clone-title">
-      <div class="eyebrow">${iconHTML('cloud-arrow-down', 'sm')}Clone</div>
+    <form class="modal clone-modal" role="dialog" aria-labelledby="clone-title">
       <h1 id="clone-title">Clone a repository</h1>
-      <label>URL<input name="url" required placeholder="https://github.com/org/repo.git" /></label>
-      <label>Folder<input name="dir" required placeholder="/Users/you/Dev/repo" /></label>
-      <label>Branch (optional)<input name="branch" placeholder="main" /></label>
-      <label>Depth (optional)<input name="depth" type="number" min="0" placeholder="0 = full" /></label>
-      <label>Remote name (optional)<input name="origin" placeholder="origin" /></label>
+      <div class="gh-pick" data-gh>
+        <div class="gh-pick-head">
+          ${iconHTML('github-logo', 'sm')}
+          <input type="search" name="q" placeholder="Filter your GitHub repositories" aria-label="Filter your GitHub repositories" autocomplete="off" spellcheck="false" autofocus />
+          <div class="file-pane-modes gh-proto" role="group" aria-label="Clone over">
+            ${['https', 'ssh'].map((p) => `<button type="button" class="file-mode-btn${proto === p ? ' on' : ''}" data-proto="${p}" aria-pressed="${proto === p}">${p.toUpperCase()}</button>`).join('')}
+          </div>
+        </div>
+        <div class="list gh-list" data-gh-list aria-busy="true">${skeleton}</div>
+      </div>
+      <p class="gh-hint" data-gh-hint hidden></p>
+      <label class="field">URL<input name="url" required placeholder="https://github.com/org/repo.git" spellcheck="false" /></label>
+      <div class="field">
+        <label for="clone-dir">Clone to</label>
+        <div class="clone-dir-row">
+          <input id="clone-dir" name="dir" required placeholder="~/Dev/repo" spellcheck="false" />
+          <button class="btn" type="button" data-pick-dir>Choose…</button>
+        </div>
+      </div>
+      <details class="clone-options">
+        <summary>Options</summary>
+        <label class="field">Branch<input name="branch" placeholder="Remote default" /></label>
+        <label class="field">Depth<input name="depth" type="number" min="0" placeholder="0 = full history" /></label>
+        <label class="field">Remote name<input name="origin" placeholder="origin" /></label>
+      </details>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
-        <button class="btn" type="button" data-pick-dir>Choose folder…</button>
         <button class="btn primary" type="submit">Clone</button>
       </div>
     </form>`);
   const form = el.sheetLayer.querySelector('form');
-  form.querySelector('[data-pick-dir]')?.addEventListener('click', async () => {
-    const dir = await invoke('os.pickFolder');
-    if (dir) form.querySelector('[name=dir]').value = dir;
+  const $ = (sel) => form.querySelector(sel);
+  const urlIn = $('[name=url]');
+  const dirIn = $('[name=dir]');
+  const qIn = $('[name=q]');
+  const listEl = $('[data-gh-list]');
+  // Settings path, then where the last clone went, then next to the repos already open.
+  let parent = state.prefs.cloneDefaultPath || state.prefs.lastCloneDir || parentDir(state.store.tabs[0]?.path) || '';
+  let dirTouched = false;
+  let repos = null;
+  let picked = null;
+  qIn.focus();
+
+  const fillDir = () => {
+    if (dirTouched) return;
+    dirIn.value = cloneTarget(parent, urlIn.value);
+  };
+  const paintRepos = () => {
+    if (!repos) return;
+    const q = qIn.value.trim().toLowerCase();
+    const shown = repos.filter((r) => !q || r.name.toLowerCase().includes(q));
+    listEl.removeAttribute('aria-busy');
+    listEl.innerHTML = shown.map((r) => `
+      <button type="button" class="gh-row${picked === r ? ' on' : ''}" data-repo="${esc(r.name)}" aria-pressed="${picked === r}">
+        <span class="gh-row-name">${esc(r.name)}${r.private ? '<span class="gh-row-tag">Private</span>' : ''}</span>
+        ${r.description ? `<span class="gh-row-desc">${esc(r.description)}</span>` : ''}
+      </button>`).join('') || `<div class="gh-empty">${repos.length ? 'No repositories match.' : 'No repositories on this account yet.'}</div>`;
+  };
+  const submitBtn = $('[type=submit]');
+  const syncSubmit = () => {
+    const name = repoNameFromUrl(urlIn.value);
+    submitBtn.textContent = name ? `Clone ${name}` : 'Clone';
+  };
+  // Ask where the repo goes: the native picker, titled for this repo.
+  const chooseParent = async () => {
+    const name = repoNameFromUrl(urlIn.value);
+    const dir = await invoke('os.pickFolder', {
+      title: name ? `Where should ${name} be cloned?` : 'Where should the repository be cloned?',
+      buttonLabel: 'Clone here',
+    });
+    if (!form.isConnected) return false;
+    if (!dir) return false;
+    // The chosen folder is the parent; the repo folder is created under it.
+    parent = dir;
+    dirTouched = false;
+    fillDir();
+    if (!dirIn.value) dirIn.value = dir;
+    return true;
+  };
+  const pick = async (r) => {
+    picked = r;
+    urlIn.value = r[proto] || r.https;
+    fillDir();
+    syncSubmit();
+    paintRepos();
+    // Known parent: show the destination and let them confirm or edit it. Unknown: ask.
+    if (!dirIn.value) await chooseParent();
+    dirIn.focus();
+    dirIn.select();
+  };
+
+  listEl.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-repo]');
+    const r = row && repos?.find((x) => x.name === row.dataset.repo);
+    if (r) pick(r);
   });
+  qIn.addEventListener('input', paintRepos);
+  qIn.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    // Enter in the filter picks the top match instead of submitting the form.
+    e.preventDefault();
+    const first = listEl.querySelector('[data-repo]');
+    const r = first && repos?.find((x) => x.name === first.dataset.repo);
+    if (r) pick(r);
+  });
+  form.querySelectorAll('[data-proto]').forEach((btn) => btn.addEventListener('click', () => {
+    proto = btn.dataset.proto;
+    form.querySelectorAll('[data-proto]').forEach((b) => {
+      b.classList.toggle('on', b === btn);
+      b.setAttribute('aria-pressed', String(b === btn));
+    });
+    if (picked) urlIn.value = picked[proto] || picked.https;
+    api.invoke('prefs.set', { cloneProtocol: proto }).then((p) => { state.prefs = p; }).catch(() => {});
+  }));
+  urlIn.addEventListener('input', () => {
+    picked = null;
+    fillDir();
+    syncSubmit();
+    paintRepos();
+  });
+  dirIn.addEventListener('input', () => { dirTouched = true; });
+  $('[data-pick-dir]').addEventListener('click', chooseParent);
+
+  api.invoke('gh.repos').then((res) => {
+    if (!form.isConnected) return;
+    if (res?.ok) {
+      repos = res.repos;
+      qIn.placeholder = `Filter ${repos.length} GitHub repositories`;
+      paintRepos();
+      return;
+    }
+    $('[data-gh]').hidden = true;
+    const hint = $('[data-gh-hint]');
+    hint.textContent = GH_HINTS[res?.reason] || GH_HINTS.failed;
+    hint.hidden = false;
+    if (document.activeElement === qIn || !form.contains(document.activeElement)) urlIn.focus();
+  }).catch(() => {});
+
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const url = String(form.querySelector('[name=url]')?.value || '').trim();
-    const dir = String(form.querySelector('[name=dir]')?.value || '').trim();
-    const branch = String(form.querySelector('[name=branch]')?.value || '').trim();
-    const depth = Number(form.querySelector('[name=depth]')?.value || 0);
-    const origin = String(form.querySelector('[name=origin]')?.value || '').trim() || 'origin';
-    const submit = form.querySelector('[type=submit]');
+    const url = urlIn.value.trim();
+    const dir = dirIn.value.trim();
+    const branch = String($('[name=branch]')?.value || '').trim();
+    const depth = Number($('[name=depth]')?.value || 0);
+    const origin = String($('[name=origin]')?.value || '').trim() || 'origin';
+    const submit = $('[type=submit]');
     submit.classList.add('busy');
     submit.disabled = true;
+    form.dataset.sending = '1';
     try {
       const res = await invoke('repo.clone', { url, dir, branch, depth, origin });
+      const lastCloneDir = parentDir(dir);
+      if (lastCloneDir) api.invoke('prefs.set', { lastCloneDir }).then((p) => { state.prefs = p; }).catch(() => {});
+      delete form.dataset.sending;
       closeSheet();
       await openRepoPath(res.path);
     } catch {
+      delete form.dataset.sending;
       submit.classList.remove('busy');
       submit.disabled = false;
     }
@@ -9293,6 +9541,9 @@ async function openRemotesSheet() {
 }
 
 async function openRepoPath(path) {
+  // Opening from New Tab replaces it; a failed open puts it back.
+  const fromNewTab = state.newTabActive;
+  state.newTab = state.newTabActive = false;
   setLoading(true, 'Opening repository…', path);
   try {
     state.settings.open = false;
@@ -9315,7 +9566,8 @@ async function openRepoPath(path) {
       triggerBackgroundFetch(id, res.board.root, nonWipSeqByTab.get(id) || 0, { checkOrigin: true, force: true });
     }
   } catch (e) {
-    if (!state.board && activeTab()) {
+    if (fromNewTab) state.newTab = state.newTabActive = true;
+    else if (!state.board && activeTab()) {
       state.loadError = {
         message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
         path: path || activeTab()?.path || '',
@@ -9327,6 +9579,14 @@ async function openRepoPath(path) {
 }
 
 async function selectTab(id) {
+  if (state.newTabActive) {
+    // The New Tab stays in the strip; the repo underneath it never stopped being active.
+    state.newTabActive = false;
+    if (id === state.store.activeId) {
+      paint();
+      return;
+    }
+  }
   if (id === state.store.activeId) {
     if (state.cleanup.open) closeCleanup();
     else if (state.branchOverview.open) closeBranchOverview();
@@ -9813,7 +10073,8 @@ async function boot() {
   }, { passive: false });
   el.tabScrollPrev?.addEventListener('click', () => scrollTabsBy(-1));
   el.tabScrollNext?.addEventListener('click', () => scrollTabsBy(1));
-  el.tabAdd?.addEventListener('click', openRepo);
+  if (el.tabAdd) el.tabAdd.title = `New tab (${MOD}T)`;
+  el.tabAdd?.addEventListener('click', openNewTab);
   if (api) {
     try {
       state.editors = await invoke('os.editors');
@@ -10441,6 +10702,34 @@ el.graph.addEventListener('keydown', (e) => {
 });
 
 el.openRepo.addEventListener('click', openRepo);
+el.emptyRecents?.addEventListener('click', async (e) => {
+  const remove = e.target.closest('[data-recent-remove]');
+  if (remove) {
+    await api.invoke('tabs.removeRecent', remove.dataset.recentRemove).catch(() => {});
+    paintRecents();
+    return;
+  }
+  const open = e.target.closest('[data-recent]');
+  if (open) openRepoPath(open.dataset.recent);
+});
+// Drop a repo folder on the empty / New Tab screen to open it.
+el.empty.addEventListener('dragover', (e) => {
+  if (!api?.pathForFile || !e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+  el.empty.classList.add('drop-over');
+});
+el.empty.addEventListener('dragleave', (e) => {
+  if (!el.empty.contains(e.relatedTarget)) el.empty.classList.remove('drop-over');
+});
+el.empty.addEventListener('drop', (e) => {
+  el.empty.classList.remove('drop-over');
+  const file = e.dataTransfer?.files?.[0];
+  if (!file || !api?.pathForFile) return;
+  e.preventDefault();
+  const path = api.pathForFile(file);
+  if (path) openRepoPath(path);
+});
 el.cloneRepo?.addEventListener('click', openCloneSheet);
 el.initRepo?.addEventListener('click', () => openInitSheet());
 el.loadingRetry?.addEventListener('click', () => {

@@ -24,7 +24,7 @@
             <div class="tabstrip-edge left" id="tabstrip-edge-left" hidden aria-hidden="true"></div>
             <div class="tabstrip-edge right" id="tabstrip-edge-right" hidden aria-hidden="true"></div>
           </div>
-          <button class="tab-scroll add" type="button" id="tab-add" aria-label="Add repository">
+          <button class="tab-scroll add" type="button" id="tab-add" aria-label="New tab">
             <svg class="icon sm" aria-hidden="true"><use href="#i-plus"></use></svg>
           </button>
           <button class="tab-scroll next" type="button" id="tab-scroll-next" hidden aria-label="Scroll tabs right">
@@ -71,8 +71,7 @@
           <canvas class="mark-canvas" id="empty-mark-canvas" aria-hidden="true"></canvas>
           <div class="empty-content">
             <div class="glyph-slot" id="empty-glyph-slot" aria-hidden="true"></div>
-            <h1 class="empty-title">Open a repository to see its lanes</h1>
-            <p class="empty-sub">Parallel git worktrees with per-lane runners, diffs, and merges.</p>
+            <h1 class="sr-only">New tab</h1>
             <div class="empty-actions">
               <button class="btn primary empty-cta" type="button" id="open-repo">
                 <svg class="icon" aria-hidden="true"><use href="#i-folder-simple"></use></svg>
@@ -94,6 +93,7 @@
                 <kbd class="mod-p">⌘P</kbd>
               </button>
             </div>
+            <section class="empty-recents" id="empty-recents" aria-label="Recent repositories" hidden></section>
           </div>
         </div>
         <header class="board-toolbar lane-head" id="lane-head" aria-label="Selected lane" hidden></header>

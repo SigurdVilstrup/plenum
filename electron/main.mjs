@@ -25,6 +25,7 @@ import * as reflog from './git/reflog.mjs';
 import * as bisect from './git/bisect.mjs';
 import * as submodules from './git/submodules.mjs';
 import * as tabs from './tabs.mjs';
+import { listGhRepos } from './git/gh-repos.mjs';
 import * as supervisor from './lane/supervisor.mjs';
 import { doctor, acceptManifest, writeManifest } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
@@ -299,6 +300,9 @@ ipcMain.handle('tabs.listImages', (_e, id) => tabs.listTabImages(id));
 ipcMain.handle('tabs.setImage', (_e, id, relPath) => tabs.setTabImage(id, relPath));
 ipcMain.handle('tabs.reorder', (_e, orderedIds) => tabs.reorderTabs(orderedIds));
 ipcMain.handle('tabs.restore', (_e, snap, index) => tabs.restoreTab(snap, index));
+ipcMain.handle('tabs.recents', () => tabs.listRecents());
+ipcMain.handle('tabs.removeRecent', (_e, repoPath) => tabs.removeRecent(String(repoPath || '')));
+ipcMain.handle('gh.repos', () => listGhRepos());
 
 ipcMain.handle('undo.snapshot', (_e, ...args) => withRoot(undo.snapshotLane, ...args));
 ipcMain.handle('undo.restorePaths', (_e, ...args) => withMutatedRoot(undo.restorePaths, ...args));
@@ -589,11 +593,13 @@ ipcMain.handle('repo.allowlistPort', async (_e, entry, rootArg) => {
   return doctor(root);
 });
 
-ipcMain.handle('os.pickFolder', async () => {
+ipcMain.handle('os.pickFolder', async (_e, opts) => {
+  const prefs = getPrefs(prefsDir());
   const res = await dialog.showOpenDialog(win, {
-    properties: ['openDirectory'],
-    title: 'Open Repository',
-    defaultPath: [expandHome(getPrefs(prefsDir()).cloneDefaultPath)].find((p) => p && fs.existsSync(p)),
+    properties: ['openDirectory', 'createDirectory'],
+    title: String(opts?.title || 'Open Repository'),
+    ...(opts?.buttonLabel ? { buttonLabel: String(opts.buttonLabel) } : {}),
+    defaultPath: [expandHome(prefs.cloneDefaultPath), expandHome(prefs.lastCloneDir)].find((p) => p && fs.existsSync(p)),
   });
   if (res.canceled || !res.filePaths[0]) return null;
   return res.filePaths[0];
@@ -856,7 +862,7 @@ ipcMain.handle('remote.add', (_e, ...args) => withMutatedRoot((root, opts) => re
 ipcMain.handle('remote.rename', (_e, ...args) => withMutatedRoot((root, opts) => remotes.renameRemote(root, opts || {}), ...args));
 ipcMain.handle('remote.setUrl', (_e, ...args) => withMutatedRoot((root, opts) => remotes.setRemoteUrl(root, opts || {}), ...args));
 ipcMain.handle('remote.remove', (_e, ...args) => withMutatedRoot((root, opts) => remotes.removeRemote(root, opts || {}), ...args));
-ipcMain.handle('repo.clone', (_e, opts) => clone.cloneRepo(opts || {}));
+ipcMain.handle('repo.clone', (_e, opts) => clone.cloneRepo({ ...opts, dir: expandHome(String(opts?.dir || '').trim()) }));
 ipcMain.handle('repo.init', (_e, opts) => clone.initRepo(opts || {}));
 ipcMain.handle('lane.pushTags', (_e, ...args) => withMutatedRoot(tags.pushTags, ...args));
 ipcMain.handle('lane.pushAll', (_e, ...args) => withMutatedRoot(ops.pushAllBranches, ...args));

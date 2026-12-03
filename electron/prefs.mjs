@@ -33,6 +33,8 @@ export function defaultPrefs() {
     mergeTool: 'internal',
     mergeToolPath: '',
     cloneDefaultPath: '',
+    lastCloneDir: '',
+    cloneProtocol: 'https',
     defaultLanesFolder: '.worktrees',
     reopenTabs: true,
     tabFavicons: true,
@@ -86,8 +88,9 @@ const ENUMS = {
   mergeTool: ['internal', 'opendiff', 'vscode', 'cursor', 'windsurf'],
   statsFame: ['mine', 'all'],
   forcePushMode: ['lease', 'force'],
+  cloneProtocol: ['https', 'ssh'],
 };
-const ABS_PATHS = ['editorPath', 'terminalPath', 'cloneDefaultPath', 'diffToolPath', 'mergeToolPath'];
+const ABS_PATHS = ['editorPath', 'terminalPath', 'cloneDefaultPath', 'lastCloneDir', 'diffToolPath', 'mergeToolPath'];
 const BOOLS = ['openLaneInEditor', 'reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts'];
 
 export function getPrefs(userDataDir) {

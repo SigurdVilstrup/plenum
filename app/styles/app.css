@@ -493,6 +493,263 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   opacity: 0.85;
 }
 
+/* New Tab: recent repositories under the actions */
+.empty-recents {
+  width: 100%;
+  max-width: 420px;
+  margin-top: 32px;
+  text-align: left;
+}
+
+.empty-recents-head {
+  margin: 0 0 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-subtle);
+}
+
+.empty-recents-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.recent-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-md);
+}
+
+.recent-row:hover {
+  background: var(--surface-1);
+}
+
+.recent-open {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 16px auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-md);
+}
+
+.recent-open .icon {
+  color: var(--ink-tertiary);
+}
+
+.recent-name {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.recent-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-tertiary);
+  font-size: 12px;
+}
+
+.recent-remove {
+  appearance: none;
+  display: inline-flex;
+  margin-right: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink-tertiary);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.recent-row:hover .recent-remove,
+.recent-remove:focus-visible {
+  opacity: 1;
+}
+
+.recent-remove:hover {
+  color: var(--ink);
+  background: var(--surface-3);
+}
+
+.empty-screen.drop-over {
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+
+.tab.new-tab .icon {
+  color: var(--ink-subtle);
+}
+
+/* Clone sheet: gh repo picker above the plain URL form */
+.window.app .modal.clone-modal {
+  width: 520px;
+}
+
+.gh-pick {
+  margin: 12px 0 14px;
+}
+
+.gh-pick[hidden],
+.gh-hint[hidden] {
+  display: none;
+}
+
+.gh-pick-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--ink-subtle);
+}
+
+.gh-pick-head input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--hairline);
+  background: var(--canvas);
+  border-radius: var(--radius-md);
+  padding: 7px 10px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.gh-pick-head input:focus {
+  border-color: var(--primary);
+}
+
+.gh-pick-head .gh-proto {
+  margin: 0;
+}
+
+.window.app .modal .list.gh-list {
+  /* 4.5 rows: the half row says "scrolls" even with overlay scrollbars hidden. */
+  height: 252px;
+  overflow-y: auto;
+  margin: 0;
+}
+
+.gh-row {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline);
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.gh-row:last-child {
+  border-bottom: 0;
+}
+
+.gh-row:hover {
+  background: var(--surface-2);
+}
+
+.gh-row.on {
+  background: var(--primary-bg);
+}
+
+.gh-row-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.gh-row-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-tertiary);
+}
+
+.gh-row-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ink-subtle);
+}
+
+.gh-row.sk-row {
+  cursor: default;
+}
+
+.gh-row.sk-row span {
+  display: block;
+  width: 45%;
+  height: 10px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2));
+  background-size: 200% 100%;
+  animation: sk-shimmer 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gh-row.sk-row span { animation: none; background: var(--surface-2); }
+}
+
+.gh-empty {
+  padding: 16px 12px;
+  font-size: 13px;
+  color: var(--ink-subtle);
+}
+
+.gh-hint {
+  margin: 8px 0 14px;
+  font-size: 12px;
+  color: var(--ink-subtle);
+}
+
+.clone-dir-row {
+  display: flex;
+  gap: 8px;
+}
+
+.clone-dir-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.clone-options {
+  margin: 4px 0 16px;
+  font-size: 12px;
+  color: var(--ink-subtle);
+}
+
+.clone-options summary {
+  width: max-content;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.clone-options[open] summary {
+  margin-bottom: 10px;
+}
+
 .loading-path {
   margin: 8px 0 0;
   font-size: 12px;
@@ -2829,3 +3086,8 @@ body.is-row-resizing * {
 
 .diff-hunk-head{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
 .diff-hunk-acts{display:inline-flex;gap:6px}
+
+/* Repo tabs close from the context menu; the transient New Tab gets a real close. */
+.tab.new-tab .close { display: inline-flex !important; }
+.body.new-tab-open #changes,
+.body.new-tab-open #run-log { display: none !important; }

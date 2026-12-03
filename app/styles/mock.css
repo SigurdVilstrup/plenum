@@ -2559,8 +2559,7 @@ a.navitem.back {
 .graph:not(.graph-no-svg) .row.dim .labels:has(.labels-pills > .ref):has(+ [data-col="graph"])::after {
   opacity: 0.4;
 }
-.row .labels-pills > .ref,
-.row .labels-pills > .wip-lane {
+.row .labels-pills > .ref {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
@@ -2572,29 +2571,6 @@ a.navitem.back {
   flex: none;
 }
 
-/* WIP lane mark — lane icon (shield = protected, tree = lane) + name. */
-.wip-lane {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
-  pointer-events: none;
-  color: var(--ink-tertiary);
-}
-.wip-lane .icon {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  color: var(--row-lane, var(--warning));
-  opacity: 0.9;
-}
-.wip-lane-name {
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .ref-more {
   position: relative;
   flex: none;
@@ -2795,8 +2771,28 @@ button.ref:hover {
   color: var(--ink);
 }
 
-button.ref.primary:hover {
+button.ref.primary:hover,
+button.ref.current:hover,
+.ref.ref-peek.primary,
+.ref.ref-peek.current {
   border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 28%, var(--surface-2));
+  color: var(--ink);
+}
+
+/* Full-name overlay for a truncated pill (see refPeek in main.js). */
+.ref.ref-peek {
+  position: fixed;
+  z-index: 100;
+  max-width: none;
+  box-sizing: border-box;
+  pointer-events: none;
+  border-color: var(--ink-subtle);
+  color: var(--ink);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.35);
+}
+.ref.ref-peek .ref-name {
+  overflow: visible;
 }
 
 .ref .icon {

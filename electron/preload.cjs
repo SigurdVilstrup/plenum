@@ -1,8 +1,8 @@
-const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 
 const ALLOWED = new Set([
   'tabs.list', 'tabs.open', 'tabs.select', 'tabs.close', 'tabs.rename', 'tabs.setIcon',
-  'tabs.listImages', 'tabs.setImage', 'tabs.reorder', 'tabs.restore',
+  'tabs.listImages', 'tabs.setImage', 'tabs.reorder', 'tabs.restore', 'tabs.recents', 'tabs.removeRecent', 'gh.repos',
   'undo.snapshot', 'undo.restorePaths', 'undo.restoreLane', 'undo.uncommit', 'undo.restoreBranch', 'undo.restoreReset',
   'edit.native', 'clipboard.write',
   'board.get', 'stats.get', 'repo.refresh', 'repo.fetch', 'repo.doctor', 'repo.acceptManifest', 'repo.getManifest', 'repo.writeManifest', 'repo.allowlistPort', 'repo.setTeamBranch', 'repo.setBaselines',
@@ -59,5 +59,7 @@ contextBridge.exposeInMainWorld('plenum', {
     ipcRenderer.on('op.progress', handler);
     return () => ipcRenderer.removeListener('op.progress', handler);
   },
+  // Electron 32+ dropped File.path; a dropped folder needs this to become a path.
+  pathForFile: (file) => webUtils.getPathForFile(file),
   setZoom: (f) => webFrame.setZoomFactor(Math.min(1.25, Math.max(0.8, Number(f) || 1))),
 });
