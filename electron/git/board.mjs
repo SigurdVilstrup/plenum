@@ -751,12 +751,14 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       readiness = merged ? 'safe' : 'unmerged';
     }
     const alert = index === 0 && (dirty > 0 || !onTeam || ahead > 0);
+    const detached = !branch;
     return {
       index,
       name: branch ?? '(detached)',
       path: tree.path,
       folder: index === 0 ? null : folderLabel(tree.path, trees[0].path, branch),
       branch,
+      detached,
       isPrimary: index === 0,
       behind,
       ahead,
@@ -775,6 +777,14 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       ...laneStatus(manifest, index, getProc(top, index), getLastTest(top, index)),
     };
   });
+
+  let bisecting = false;
+  try {
+    const gitDir = (await git(['rev-parse', '--git-dir'], top)).trim();
+    const abs = path.isAbsolute(gitDir) ? gitDir : path.join(top, gitDir);
+    bisecting = fs.existsSync(path.join(abs, 'BISECT_LOG'))
+      || fs.existsSync(path.join(abs, 'BISECT_START'));
+  } catch { /* empty */ }
 
   let branches = [];
   if (tierName !== 'light') {
@@ -837,6 +847,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     tier: tierName,
     stashCount,
     stashes,
+    bisecting,
     historyLimit: historyLimitUsed,
     historyHasMore,
     origin,

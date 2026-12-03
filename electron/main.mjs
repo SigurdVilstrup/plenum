@@ -810,6 +810,7 @@ ipcMain.handle('remote.remove', (_e, ...args) => withRoot((root, opts) => remote
 ipcMain.handle('repo.clone', (_e, opts) => clone.cloneRepo(opts || {}));
 ipcMain.handle('repo.init', (_e, opts) => clone.initRepo(opts || {}));
 ipcMain.handle('lane.pushTags', (_e, ...args) => withRoot(tags.pushTags, ...args));
+ipcMain.handle('lane.pushAll', (_e, ...args) => withRoot(ops.pushAllBranches, ...args));
 ipcMain.handle('reflog.list', (_e, ...args) => withRoot((root, idx, opts) => reflog.listReflog(root, idx, opts || {}), ...args));
 ipcMain.handle('reflog.recover', (_e, ...args) => withRoot((root, idx, opts) => reflog.recoverFromReflog(root, idx, opts || {}), ...args));
 ipcMain.handle('bisect.status', (_e, ...args) => withRoot(async (root) => bisect.bisectStatus(root), ...args));

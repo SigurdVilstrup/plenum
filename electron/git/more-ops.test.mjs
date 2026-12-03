@@ -102,8 +102,16 @@ test('pull rebase on feature; protected refuses rebase', async () => {
 test('remotes add and clone init', async () => {
   const { root } = await fixture();
   await remotes.addRemote(root, { name: 'upstream', url: 'https://example.com/r.git' });
-  const list = await remotes.listRemotes(root);
+  let list = await remotes.listRemotes(root);
   assert.ok(list.some((r) => r.name === 'upstream'));
+  await remotes.renameRemote(root, { from: 'upstream', to: 'up' });
+  await remotes.setRemoteUrl(root, { name: 'up', url: 'https://example.com/up.git' });
+  list = await remotes.listRemotes(root);
+  const up = list.find((r) => r.name === 'up');
+  assert.equal(up?.fetchUrl, 'https://example.com/up.git');
+  await remotes.removeRemote(root, { name: 'up', force: true });
+  list = await remotes.listRemotes(root);
+  assert.equal(list.some((r) => r.name === 'up'), false);
   const dest = tmpDir('clone-dest-');
   fs.rmSync(dest, { recursive: true, force: true });
   // clone from local bare via file url of origin
@@ -115,4 +123,31 @@ test('remotes add and clone init', async () => {
   const inited = await clone.initRepo({ dir: initDir });
   assert.ok(fs.existsSync(path.join(inited.path, '.git')));
   await assert.rejects(() => clone.initRepo({ dir: initDir }), /Already a git/i);
+});
+
+test('detached flag and merge squash', async () => {
+  const { root } = await fixture();
+  let board = await ops.createLane(root, { name: 'sq', branch: 'feat/sq' });
+  const lane = board.lanes.find((l) => l.name === 'feat/sq');
+  fs.writeFileSync(path.join(lane.path, 's.txt'), 's');
+  board = await ops.commitLane(root, lane.index, 's');
+  board = await ops.mergeLaneIntoMain(root, lane.index, { mode: 'squash', into: 'main' });
+  const primary = board.lanes[0];
+  assert.ok(primary.dirty > 0);
+  board = await ops.checkoutCommitLane(root, lane.index, lane.head);
+  const detached = board.lanes.find((l) => l.index === lane.index);
+  assert.equal(detached.detached, true);
+  assert.equal(detached.branch, null);
+  assert.equal(board.bisecting, false);
+});
+
+test('push all branches', async () => {
+  const { root } = await fixture();
+  let board = await ops.createLane(root, { name: 'pa', branch: 'feat/pa' });
+  const lane = board.lanes.find((l) => l.name === 'feat/pa');
+  fs.writeFileSync(path.join(lane.path, 'p.txt'), 'p');
+  board = await ops.commitLane(root, lane.index, 'p');
+  board = await ops.pushAllBranches(root, lane.index);
+  const remoteHeads = await git(['ls-remote', '--heads', 'origin'], root);
+  assert.match(remoteHeads, /feat\/pa/);
 });

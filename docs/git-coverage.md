@@ -39,11 +39,11 @@ Controlled one-shot `GIT_SEQUENCE_EDITOR` writes only the path git passes. Opcod
 | Stage / unstage / commit / status / diff / blame / log | Have |
 | Branch checkout/create/rename/delete · push/pull-ff · rebase · Finish · stash push/pop | Have |
 | Soft-uncommit toast · force-with-lease (non-Protected) · identity · credentials · lanes | Have |
-| Discard rename (WIP) · amend · reset soft/mixed/hard/merge/keep · revert commit · cherry-pick | Build |
-| Edit history (`rebase -i`) · hunks · clean · restore file | Build |
-| Stash apply/drop/clear · tags · pull rebase/merge · remotes CRUD | Build |
-| Clone/init · detached · branch copy · reflog · bisect · submodules | Build |
-| Push tags / all · merge squash/no-commit | Build |
+| Discard rename (WIP) · amend · reset soft/mixed/hard/merge/keep · revert commit · cherry-pick | Have |
+| Edit history (`rebase -i`) · hunks · clean · restore file | Have |
+| Stash apply/drop/clear · tags · pull rebase/merge · remotes CRUD | Have |
+| Clone/init · detached gates · branch copy · reflog · bisect · submodules (+ Start policy) | Have |
+| Push tags / all · merge squash/no-commit | Have |
 
 ## #49 checklist shape
 

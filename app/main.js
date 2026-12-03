@@ -2414,12 +2414,28 @@ function laneDivergedFromUpstream(l) {
   return Boolean(br && (br.upstreamAhead || 0) > 0 && (br.upstreamBehind || 0) > 0);
 }
 
+function laneDetached(l) {
+  return Boolean(l && (l.detached || !l.branch));
+}
+
+function boardBisecting() {
+  return Boolean(state.board?.bisecting);
+}
+
 function gitActionsHTML(l) {
   // Fixed slots: Commit · Stash · Pop · Pull · Push (or Force push when diverged).
   const stashes = state.board?.stashCount || 0;
   const a = [];
   if (state.conflictRoot) {
     a.push(`<button class="btn" type="button" data-act="conflicts" title="Pick up the conflict walk">${iconHTML('warning-circle', 'sm')}Resolve conflicts</button>`);
+  }
+  if (boardBisecting()) {
+    a.push(`<button class="btn" type="button" data-act="bisect" title="Bisect in progress">${iconHTML('magnifying-glass', 'sm')}Bisect…</button>`);
+    return a.join('');
+  }
+  if (laneDetached(l)) {
+    a.push(`<button class="btn primary" type="button" data-act="createBranchDetached" title="Create a branch at this tip">${iconHTML('git-branch', 'sm')}Create branch…</button>`);
+    return a.join('');
   }
   // Keep data-act even when muted so busy overlays can reattach after paint.
   a.push(l.dirty
@@ -2515,9 +2531,12 @@ function laneRunHTML(l) {
   if (l.prepared === false && !l.isPrimary) {
     return `<div class="lane-run"><span class="hint">${iconHTML('warning-circle', 'sm')}setup incomplete</span><button class="btn" type="button" data-act="repair">${iconHTML('gear-six', 'sm')}Repair</button></div>`;
   }
+  const startBlocked = boardBisecting() || laneDetached(l);
   const runToggle = l.running
     ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop" aria-label="Stop">${iconHTML('stop')}</button>`
-    : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
+    : startBlocked
+      ? `<button class="iconbtn" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}">${iconHTML('play')}</button>`
+      : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
   const testTitle = l.lastTest
     ? `Test · last ${l.lastTest.ok ? 'passed' : 'failed'}`
     : 'Run tests';
@@ -2560,7 +2579,9 @@ function paintHeader() {
         <h1 title="${esc(l.name)}">${esc(l.name)}</h1>
       </div>
       <div class="facts">
-        ${l.onTeamBranch ? '' : `<span class="fact bad">${iconHTML('shield-check', 'sm')}<strong>not on</strong> ${esc(b.teamBranch)}</span>`}
+        ${boardBisecting() ? `<span class="fact warn">${iconHTML('magnifying-glass', 'sm')}<strong>bisecting</strong></span>` : ''}
+        ${!boardBisecting() && laneDetached(l) ? `<span class="fact warn">${iconHTML('git-branch', 'sm')}<strong>detached</strong> HEAD</span>` : ''}
+        ${l.onTeamBranch || laneDetached(l) || boardBisecting() ? '' : `<span class="fact bad">${iconHTML('shield-check', 'sm')}<strong>not on</strong> ${esc(b.teamBranch)}</span>`}
         ${dirty ? `<span class="fact bad">${iconHTML('circle-dashed', 'sm')}<strong>${l.dirty}</strong> uncommitted</span>` : ''}
         ${upBehind
           ? `<span class="fact warn" title="vs ${esc(br.upstream || 'upstream')}">${iconHTML('cloud-arrow-down', 'sm')}<strong>${upBehind}↓</strong> ${esc(br.upstream || 'upstream')}</span>`
@@ -2579,6 +2600,12 @@ function paintHeader() {
     </div>`;
   } else {
     // #94 skip behind/up-to-date direction chrome on lanes — keep dirty + authorship only
+    const bisectFact = boardBisecting()
+      ? `<span class="fact warn">${iconHTML('magnifying-glass', 'sm')}<strong>bisecting</strong></span>`
+      : '';
+    const detachedFact = !boardBisecting() && laneDetached(l)
+      ? `<span class="fact warn">${iconHTML('git-branch', 'sm')}<strong>detached</strong> HEAD</span>`
+      : '';
     const merged = l.readiness === 'safe'
       ? `<span class="fact ok">${iconHTML('check-circle', 'sm')}<strong>merged</strong> into ${esc(b.teamBranch)}</span>`
       : '';
@@ -2603,7 +2630,7 @@ function paintHeader() {
         ${iconHTML('tree-structure')}
         <div><h1 title="${esc(l.name)}">${esc(l.name)}</h1><div class="path" title="${esc(l.folder || l.displayPath || l.path)}">${esc(l.folder || l.displayPath || l.path)}</div></div>
       </div>
-      <div class="facts">${merged}${dirty}${pill}</div>
+      <div class="facts">${bisectFact}${detachedFact}${merged}${dirty}${pill}</div>
       <div class="actions">
         ${openAsLane}${remove}${gitActionsHTML(l)}
         <span class="env-sep"></span>
@@ -2674,6 +2701,10 @@ async function handleAction(act, lane, url) {
     if (act === 'openUrl') return invoke('os.openExternal', url);
     if (act === 'commit') return openCommitSheet(lane);
     if (act === 'push') {
+      if (laneDetached(lane) || boardBisecting()) {
+        toast(boardBisecting() ? 'End bisect before Push' : 'Create a branch before Push', 'warn');
+        return;
+      }
       return pushLaneTip(lane);
     }
     if (act === 'forcePush') {
@@ -2681,9 +2712,17 @@ async function handleAction(act, lane, url) {
         toast('Protected primary never force-pushes', 'bad');
         return;
       }
+      if (laneDetached(lane) || boardBisecting()) {
+        toast(boardBisecting() ? 'End bisect before Push' : 'Create a branch before Push', 'warn');
+        return;
+      }
       return pushLaneTip(lane, { force: forcePushModePref() });
     }
     if (act === 'pull') {
+      if (laneDetached(lane) || boardBisecting()) {
+        toast(boardBisecting() ? 'End bisect before Pull' : 'Create a branch before Pull', 'warn');
+        return;
+      }
       if (lane.isPrimary && Number(lane.ahead) > 0 && Number(lane.behind) > 0) {
         return openProtectedDivergeSheet(lane);
       }
@@ -2694,10 +2733,26 @@ async function handleAction(act, lane, url) {
       return pullWithMode(lane, 'ff-only');
     }
     if (act === 'rebase') {
+      if (laneDetached(lane) || boardBisecting()) {
+        toast(boardBisecting() ? 'End bisect first' : 'Create a branch first', 'warn');
+        return;
+      }
       return openRebaseOntoSheet(lane);
     }
-    if (act === 'merge' || act === 'finish') return openFinishSheet(lane);
-    if (act === 'remove') return openRemoveSheet(lane).catch(() => {});
+    if (act === 'merge' || act === 'finish') {
+      if (laneDetached(lane) || boardBisecting()) {
+        toast(boardBisecting() ? 'End bisect first' : 'Create a branch first', 'warn');
+        return;
+      }
+      return openFinishSheet(lane);
+    }
+    if (act === 'remove') {
+      if (laneDetached(lane) && !boardBisecting()) {
+        toast('Create a branch before Remove', 'warn');
+        return;
+      }
+      return openRemoveSheet(lane).catch(() => {});
+    }
     if (act === 'doctor') return openLaneSetup();
     if (act === 'repair') return repairSelectedLane(lane);
     if (act === 'openAsLane') return openAsLaneSheet(lane);
@@ -2711,7 +2766,21 @@ async function handleAction(act, lane, url) {
     if (act === 'stashPop') {
       return openStashPopSheet(lane);
     }
+    if (act === 'bisect') {
+      return openBisectSheet(lane);
+    }
+    if (act === 'createBranchDetached') {
+      return createBranchAtCommit(lane.head);
+    }
     if (act === 'up') {
+      if (boardBisecting()) {
+        toast('End bisect before Start', 'warn');
+        return openBisectSheet(lane);
+      }
+      if (laneDetached(lane)) {
+        toast('Create a branch before Start', 'warn');
+        return createBranchAtCommit(lane.head);
+      }
       return runUp(lane);
     }
     if (act === 'down') {
@@ -2960,6 +3029,21 @@ async function pushLaneTip(lane, { force } = {}) {
 }
 
 async function runUp(lane, { force = false } = {}) {
+  if (!force) {
+    try {
+      const rows = await invoke('submodule.status', ...pin(lane.index));
+      const uninitialized = (rows || []).filter((r) => r.uninitialized);
+      const dirty = (rows || []).filter((r) => r.dirty);
+      if (uninitialized.length) {
+        openSubmoduleStartSheet(lane, { kind: 'block', rows: uninitialized });
+        return;
+      }
+      if (dirty.length) {
+        openSubmoduleStartSheet(lane, { kind: 'warn', rows: dirty });
+        return;
+      }
+    } catch { /* no submodule status */ }
+  }
   const tabId = beginOp('up');
   if (!tabId) return;
   const root = state.board?.root;
@@ -2976,6 +3060,48 @@ async function runUp(lane, { force = false } = {}) {
   } finally {
     endOp(tabId, 'up');
   }
+}
+
+function openSubmoduleStartSheet(lane, { kind, rows }) {
+  const block = kind === 'block';
+  const list = rows.map((r) => `<div class="list-row compact"><div class="name">${esc(r.path || '')}<small>${block ? 'uninitialized' : 'dirty'}</small></div></div>`).join('');
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="sub-start-title">
+      <div class="eyebrow ${block ? 'warn' : ''}">${iconHTML('tree-structure', 'sm')}Submodules</div>
+      <h1 id="sub-start-title">${block ? 'Init submodules before Start' : 'Submodules are dirty'}</h1>
+      <p>${block
+        ? 'Required modules are uninitialized. Init or Update first.'
+        : 'Local submodule checkouts have moved. Update… is the usual next step; you can still Start after dismiss.'}</p>
+      <div class="list">${list}</div>
+      <div class="row-end" style="flex-wrap:wrap">
+        <button class="btn" type="button" data-close>Cancel</button>
+        ${block ? '' : '<button class="btn" type="button" data-start-anyway>Start anyway</button>'}
+        <button class="btn" type="button" data-sub-init>Init</button>
+        <button class="btn primary" type="button" data-sub-update>Update…</button>
+      </div>
+    </form>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  modal.querySelector('[data-start-anyway]')?.addEventListener('click', () => {
+    closeSheet();
+    runUp(lane, { force: true });
+  });
+  modal.querySelector('[data-sub-init]')?.addEventListener('click', async () => {
+    try {
+      const board = await invoke('submodule.init', ...pin(lane.index));
+      settleBoard(state.store.activeId, state.board?.root, board);
+      toast('Submodule init', 'ok');
+      closeSheet();
+      openSubmodulesSheet(lane);
+    } catch { /* toasted */ }
+  });
+  modal.querySelector('[data-sub-update]')?.addEventListener('click', async () => {
+    try {
+      const board = await invoke('submodule.update', ...pin(lane.index));
+      settleBoard(state.store.activeId, state.board?.root, board);
+      toast('Submodule update', 'ok');
+      closeSheet();
+    } catch { /* toasted */ }
+  });
 }
 
 function openDriftSheet(lane, pending) {
@@ -4575,9 +4701,12 @@ function runLogActsHTML(l) {
   if (l.prepared === false && !l.isPrimary) {
     return `<div class="run-log-acts lane-run"><button class="btn" type="button" data-act="repair" title="Repair">${iconHTML('gear-six', 'sm')}Repair</button></div>`;
   }
+  const startBlocked = boardBisecting() || laneDetached(l);
   const runToggle = l.running
     ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop" aria-label="Stop">${iconHTML('stop')}</button>`
-    : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
+    : startBlocked
+      ? `<button class="iconbtn" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}">${iconHTML('play')}</button>`
+      : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
   const testTitle = l.lastTest
     ? `Test · last ${l.lastTest.ok ? 'passed' : 'failed'}`
     : 'Run tests';
@@ -5559,6 +5688,8 @@ function openFinishSheet(lane) {
       <div class="list">
         <label class="list-row compact choice"><input type="radio" name="mode" value="merge" checked /><div class="name">Merge commit<small>Always writes a merge commit.</small></div></label>
         <label class="list-row compact choice"><input type="radio" name="mode" value="ff" /><div class="name">Fast-forward<small>Only when history is linear.</small></div></label>
+        <label class="list-row compact choice"><input type="radio" name="mode" value="squash" /><div class="name">Squash<small>Stages a single commit on the target; you commit next.</small></div></label>
+        <label class="list-row compact choice"><input type="radio" name="mode" value="no-commit" /><div class="name">Merge, no commit<small>Leaves the merge staged for review.</small></div></label>
       </div>
       <label class="check"><input type="checkbox" name="remove" checked /> Remove worktree after merge</label>
       <div class="row-end">
@@ -5573,7 +5704,13 @@ function openFinishSheet(lane) {
     const into = form.querySelector('[name=into]').value;
     const remove = form.querySelector('[name=remove]')?.checked !== false;
     closeSheet();
-    const how = mode === 'ff' ? 'fast-forward' : 'merge commit';
+    const how = mode === 'ff'
+      ? 'fast-forward'
+      : mode === 'squash'
+        ? 'squash'
+        : mode === 'no-commit'
+          ? 'merge (no commit)'
+          : 'merge commit';
     state.pendingFinish = { lanePath: lane.path, branch: lane.branch, into, remove, how };
     const ok = await runConflictable(
       'lane.finish',
@@ -8228,17 +8365,18 @@ function paletteCommands() {
     })() },
     { id: 'forcePush', label: `Force push ${lane?.name || ''}`.trim(), run: () => handleAction('forcePush', lane), when: lane && !lane.isPrimary && laneDivergedFromUpstream(lane), match: ['force', 'lease'] },
     { id: 'pull', label: `Pull ${lane?.name || ''}`.trim(), run: () => handleAction('pull', lane), when: !!lane },
-    { id: 'editHistory', label: 'Edit history…', run: () => openEditHistorySheet(), when: lane && !lane.isPrimary },
+    { id: 'editHistory', label: 'Edit history…', run: () => openEditHistorySheet(), when: lane && !lane.isPrimary && !laneDetached(lane) && !boardBisecting() },
     { id: 'clean', label: 'Clean untracked…', run: () => openCleanSheet(lane), when: !!lane },
-    { id: 'pushTags', label: 'Push tags…', run: () => runGit('lane.pushTags', lane.index, 'Pushed tags', 'pushTags'), when: !!lane },
+    { id: 'pushTags', label: 'Push tags…', run: () => runGit('lane.pushTags', lane.index, 'Pushed tags', 'pushTags'), when: !!lane && !laneDetached(lane) && !boardBisecting() },
+    { id: 'pushAll', label: 'Push all branches…', run: () => openPushAllSheet(lane), when: !!lane && !laneDetached(lane) && !boardBisecting() },
     { id: 'remotes', label: 'Remotes…', run: () => openRemotesSheet(), when: !!state.board },
     { id: 'reflog', label: 'Reflog…', run: () => openReflogSheet(lane), when: !!lane },
     { id: 'bisect', label: 'Bisect…', run: () => openBisectSheet(lane), when: lane && !lane.isPrimary },
     { id: 'submodules', label: 'Submodules…', run: () => openSubmodulesSheet(lane), when: !!lane },
-    { id: 'rebase', label: 'Rebase on main', run: () => handleAction('rebase', lane), when: lane && !lane.isPrimary && lane.behind },
-    { id: 'finish', label: 'Finish lane…', run: () => handleAction('finish', lane), when: lane && !lane.isPrimary && lane.ahead && !lane.dirty },
+    { id: 'rebase', label: 'Rebase on main', run: () => handleAction('rebase', lane), when: lane && !lane.isPrimary && lane.behind && !laneDetached(lane) && !boardBisecting() },
+    { id: 'finish', label: 'Finish lane…', run: () => handleAction('finish', lane), when: lane && !lane.isPrimary && lane.ahead && !lane.dirty && !laneDetached(lane) && !boardBisecting() },
     { id: 'conflicts', label: 'Resolve conflicts…', run: () => handleAction('conflicts', lane), when: !!lane },
-    { id: 'up', label: 'Start lane', run: () => handleAction('up', lane), when: lane && lane.runnable && !lane.running && (lane.prepared !== false || lane.isPrimary) },
+    { id: 'up', label: 'Start lane', run: () => handleAction('up', lane), when: lane && lane.runnable && !lane.running && (lane.prepared !== false || lane.isPrimary) && !laneDetached(lane) && !boardBisecting() },
     { id: 'down', label: 'Stop lane', run: () => handleAction('down', lane), when: lane && lane.running },
     { id: 'logs', label: 'Run log', run: () => handleAction('logs', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
     { id: 'test', label: 'Test lane', run: () => handleAction('test', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
@@ -8548,6 +8686,9 @@ async function openRemotesSheet() {
         ${remotesList.length ? remotesList.map((r) => `
           <div class="list-row compact">
             <div class="name"><span class="mono">${esc(r.name)}</span><small>${esc(r.fetchUrl || r.pushUrl || '')}</small></div>
+            <button class="btn" type="button" data-remote-rename="${esc(r.name)}">Rename…</button>
+            <button class="btn" type="button" data-remote-url="${esc(r.name)}">Set URL…</button>
+            <button class="btn danger" type="button" data-remote-remove="${esc(r.name)}">Remove…</button>
           </div>`).join('') : '<div class="list-row compact"><div class="name">No remotes</div></div>'}
       </div>
       <label>Add name<input name="name" placeholder="upstream" /></label>
@@ -8569,6 +8710,47 @@ async function openRemotesSheet() {
       closeSheet();
       toast(`Added remote ${name}`, 'ok');
     } catch { /* toasted */ }
+  });
+  form.querySelectorAll('[data-remote-rename]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const from = btn.dataset.remoteRename;
+      const to = window.prompt(`Rename remote ${from}`, from);
+      if (!to?.trim() || to.trim() === from) return;
+      try {
+        const board = await invoke('remote.rename', ...pin({ from, to: to.trim() }));
+        settleBoard(state.store.activeId, state.board?.root, board);
+        closeSheet();
+        toast(`Renamed ${from} → ${to.trim()}`, 'ok');
+        openRemotesSheet();
+      } catch { /* toasted */ }
+    });
+  });
+  form.querySelectorAll('[data-remote-url]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const name = btn.dataset.remoteUrl;
+      const url = window.prompt(`Set URL for ${name}`, remotesList.find((r) => r.name === name)?.fetchUrl || '');
+      if (!url?.trim()) return;
+      try {
+        const board = await invoke('remote.setUrl', ...pin({ name, url: url.trim() }));
+        settleBoard(state.store.activeId, state.board?.root, board);
+        closeSheet();
+        toast(`Updated ${name}`, 'ok');
+        openRemotesSheet();
+      } catch { /* toasted */ }
+    });
+  });
+  form.querySelectorAll('[data-remote-remove]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const name = btn.dataset.remoteRemove;
+      if (!window.confirm(`Remove remote ${name}?`)) return;
+      try {
+        const board = await invoke('remote.remove', ...pin({ name, force: name === 'origin' }));
+        settleBoard(state.store.activeId, state.board?.root, board);
+        closeSheet();
+        toast(`Removed ${name}`, 'ok');
+        openRemotesSheet();
+      } catch { /* toasted */ }
+    });
   });
 }
 
@@ -9259,27 +9441,40 @@ function openCommitCtxMenu(x, y, sha) {
   const head = String(lane?.head || '');
   const onTip = Boolean(head && sha && (head === sha || head.startsWith(sha) || sha.startsWith(head)));
   const primary = Boolean(lane?.isPrimary);
+  const bisecting = boardBisecting();
+  const detached = laneDetached(lane);
   const { menu, add, addSep } = ctxMenuAt(x, y);
   add('Copy SHA', () => copyText(sha, 'SHA'), { icon: 'git-commit' });
   if (subject) add('Copy message', () => copyText(subject, 'message'), { icon: 'files' });
   addSep();
-  if (!primary) {
+  if (!primary && !bisecting) {
     add('Check out commit…', () => checkoutCommit(sha), { icon: 'git-branch' });
   }
-  add('Create branch here…', () => createBranchAtCommit(sha), { icon: 'git-branch' });
-  add('Create branch copy…', () => copyBranchAtCommit(sha), { icon: 'git-fork' });
+  if (!bisecting) {
+    add('Create branch here…', () => createBranchAtCommit(sha), { icon: 'git-branch' });
+  }
+  if (!detached && !bisecting) {
+    add('Create branch copy…', () => copyBranchAtCommit(sha), { icon: 'git-fork' });
+  }
   addSep();
-  if (!onTip) {
+  if (!onTip && !detached && !bisecting) {
     add('Cherry-pick onto current…', () => cherryPickCommit(sha), { icon: 'git-commit' });
   }
-  add('Revert commit…', () => openRevertCommitSheet(sha, subject), { icon: 'git-commit' });
+  if (!bisecting) {
+    add('Revert commit…', () => openRevertCommitSheet(sha, subject), { icon: 'git-commit' });
+  }
   addSep();
-  if (onTip) {
+  if (onTip && !detached && !bisecting) {
     add('Amend…', () => amendTip(), { icon: 'pencil-simple' });
   }
-  add('Reset to this commit…', () => openResetSheet(sha, subject), { icon: 'arrow-counter-clockwise' });
-  if (!primary) {
+  if (!bisecting && !detached) {
+    add('Reset to this commit…', () => openResetSheet(sha, subject), { icon: 'arrow-counter-clockwise' });
+  }
+  if (!primary && !bisecting && !detached) {
     add('Edit history from here…', () => openEditHistorySheet(sha), { icon: 'list' });
+  }
+  if (bisecting) {
+    add('Bisect…', () => openBisectSheet(lane), { icon: 'magnifying-glass' });
   }
   addSep();
   add('Create tag…', () => openCreateTagSheet(sha), { icon: 'star' });
@@ -9298,6 +9493,25 @@ async function restoreFileAtCommit(sha, filePath) {
   const lane = requireSelectedLane();
   if (!lane) return;
   await runGit('lane.restoreFile', lane.index, `Restored ${filePath}`, 'restoreFile', null, { sha, path: filePath });
+}
+
+function openPushAllSheet(lane) {
+  if (!lane) return;
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="push-all-title">
+      <div class="eyebrow">${iconHTML('arrow-up', 'sm')}Push all</div>
+      <h1 id="push-all-title">Push every local branch</h1>
+      <p>Runs <span class="mono">git push --all</span> from ${esc(lane.name)}. Tags stay on Push tags…</p>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn primary" type="submit">Push all branches</button>
+      </div>
+    </form>`);
+  el.sheetLayer.querySelector('form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    closeSheet();
+    await runGit('lane.pushAll', lane.index, 'Pushed all branches', 'pushAll');
+  });
 }
 
 function openCleanSheet(lane) {
@@ -9341,9 +9555,14 @@ async function checkoutCommit(sha) {
 async function createBranchAtCommit(sha) {
   const lane = requireSelectedLane();
   if (!lane) return;
-  const name = window.prompt('New branch name', `feat/from-${sha.slice(0, 7)}`);
+  const tip = String(sha || lane.head || '').trim();
+  if (!tip) {
+    toast('No commit to branch from', 'bad');
+    return;
+  }
+  const name = window.prompt('New branch name', `feat/from-${tip.slice(0, 7)}`);
   if (!name?.trim()) return;
-  await runGit('lane.branchAtCommit', lane.index, `Created ${name.trim()}`, 'branchAt', null, { sha, name: name.trim(), checkout: true });
+  await runGit('lane.branchAtCommit', lane.index, `Created ${name.trim()}`, 'branchAt', null, { sha: tip, name: name.trim(), checkout: true });
 }
 
 async function copyBranchAtCommit(sha) {

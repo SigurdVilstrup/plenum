@@ -325,6 +325,14 @@ export async function pushLane(root, laneIndex, opts = {}) {
   return loadBoard(root);
 }
 
+/** Push every local branch (`git push --all`). Explicit sheet/palette only. */
+export async function pushAllBranches(root, laneIndex) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  await git(['push', '--all'], lane.path);
+  return loadBoard(root);
+}
+
 export async function pullLane(root, laneIndex, opts = {}) {
   const board = await loadBoard(root);
   const lane = laneOrPrimary(board, laneIndex);
@@ -594,9 +602,16 @@ export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into 
   if (target.isPrimary && targetName === board.teamBranch && !target.onTeamBranch) {
     throw new Error(`Primary must be on ${board.teamBranch} before merging.`);
   }
-  const args = mode === 'ff'
-    ? ['merge', '--ff-only', lane.branch]
-    : ['merge', '--no-ff', '-m', `Merge branch '${lane.branch}'`, lane.branch];
+  let args;
+  if (mode === 'ff') {
+    args = ['merge', '--ff-only', lane.branch];
+  } else if (mode === 'squash') {
+    args = ['merge', '--squash', lane.branch];
+  } else if (mode === 'no-commit') {
+    args = ['merge', '--no-commit', '--no-ff', lane.branch];
+  } else {
+    args = ['merge', '--no-ff', '-m', `Merge branch '${lane.branch}'`, lane.branch];
+  }
   try {
     await git(args, target.path);
   } catch (e) {
