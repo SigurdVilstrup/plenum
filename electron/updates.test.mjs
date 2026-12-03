@@ -261,3 +261,195 @@ test('PLENUM_DISABLE_AUTO_UPDATE disables the updater', () => {
   assert.equal(s.enabled, false);
   assert.equal(s.status, 'disabled');
 });
+
+test('download refreshes feed before downloading so a newer release replaces a stale version', async () => {
+  const listeners = new Map();
+  let liveVersion = '0.3.0';
+  let downloadFailOnce = true;
+  const downloadedVersions = [];
+  const fake = {
+    removeAllListeners(ev) { listeners.delete(ev); },
+    on(ev, fn) { listeners.set(ev, fn); },
+    setFeedURL() {},
+    async checkForUpdates() {
+      listeners.get('update-available')?.({
+        version: liveVersion,
+        releaseNotes: `- feat: Notes for ${liveVersion}`,
+      });
+    },
+    async downloadUpdate() {
+      if (downloadFailOnce) {
+        downloadFailOnce = false;
+        const err = new Error('404 Not Found');
+        listeners.get('error')?.(err);
+        throw err;
+      }
+      downloadedVersions.push(liveVersion);
+      listeners.get('download-progress')?.({ percent: 100 });
+      listeners.get('update-downloaded')?.({ version: liveVersion });
+    },
+  };
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-upd-refresh-'));
+  const sent = [];
+  const u = createUpdater({
+    getVersion: () => '0.2.5',
+    isPackaged: true,
+    platform: 'darwin',
+    send: (s) => sent.push(s),
+    updater: fake,
+    envGet: () => undefined,
+    runHome: emptyHome,
+    checkMinMs: 0,
+    mockDownloadMs: 0,
+  });
+  u.configure();
+
+  await u.check('manual');
+  assert.equal(u.getState().status, 'available');
+  assert.equal(u.getState().availableVersion, '0.3.0');
+
+  // New version ships while 0.3.0 is stored as available; first attempt fails, retry picks up 0.4.0.
+  liveVersion = '0.3.1';
+  await u.act();
+  assert.equal(u.getState().status, 'available');
+  assert.equal(u.getState().availableVersion, '0.3.1');
+  assert.equal(u.getState().message, '404 Not Found');
+
+  liveVersion = '0.4.0';
+  await u.act();
+  assert.deepEqual(downloadedVersions, ['0.4.0']);
+  assert.equal(u.getState().status, 'downloaded');
+  assert.equal(u.getState().downloadedVersion, '0.4.0');
+  assert.equal(u.getState().releaseNotes, '- Notes for 0.4.0');
+  // Error emitted once per failed download attempt, not duplicated across event + catch.
+  assert.equal(sent.filter((s) => s.message === '404 Not Found').length, 1);
+});
+
+test('download transitions to up-to-date when pre-download refresh sees no update', async () => {
+  const listeners = new Map();
+  let available = true;
+  let downloaded = false;
+  const fake = {
+    removeAllListeners(ev) { listeners.delete(ev); },
+    on(ev, fn) { listeners.set(ev, fn); },
+    setFeedURL() {},
+    async checkForUpdates() {
+      if (available) listeners.get('update-available')?.({ version: '0.3.0' });
+      else listeners.get('update-not-available')?.();
+    },
+    async downloadUpdate() {
+      downloaded = true;
+    },
+  };
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-upd-yanked-'));
+  const u = createUpdater({
+    getVersion: () => '0.2.5',
+    isPackaged: true,
+    platform: 'darwin',
+    send: () => {},
+    updater: fake,
+    envGet: () => undefined,
+    runHome: emptyHome,
+    checkMinMs: 0,
+    mockDownloadMs: 0,
+  });
+  u.configure();
+  await u.check('manual');
+  assert.equal(u.getState().status, 'available');
+
+  available = false;
+  await u.act();
+  assert.equal(downloaded, false);
+  assert.equal(u.getState().status, 'up-to-date');
+  assert.equal(u.getState().availableVersion, null);
+});
+
+test('background poll silently updates available version and survives transient errors', async () => {
+  const listeners = new Map();
+  let mode = 'v1';
+  const sent = [];
+  const fake = {
+    removeAllListeners(ev) { listeners.delete(ev); },
+    on(ev, fn) { listeners.set(ev, fn); },
+    setFeedURL() {},
+    async checkForUpdates() {
+      if (mode === 'error') {
+        const err = new Error('offline');
+        listeners.get('error')?.(err);
+        throw err;
+      }
+      const version = mode === 'v1' ? '0.3.0' : '0.3.2';
+      listeners.get('update-available')?.({ version });
+    },
+  };
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-upd-poll-'));
+  const u = createUpdater({
+    getVersion: () => '0.2.5',
+    isPackaged: true,
+    platform: 'darwin',
+    send: (s) => sent.push(s),
+    updater: fake,
+    envGet: () => undefined,
+    runHome: emptyHome,
+    checkMinMs: 0,
+    mockDownloadMs: 0,
+  });
+  u.configure();
+
+  await u.check('manual');
+  assert.equal(u.getState().availableVersion, '0.3.0');
+  sent.length = 0;
+
+  // Poll fails offline: keep available without flashing checking or error.
+  mode = 'error';
+  await u.check('poll');
+  assert.equal(u.getState().status, 'available');
+  assert.equal(u.getState().availableVersion, '0.3.0');
+  assert.equal(sent.some((s) => s.status === 'checking' || s.status === 'error'), false);
+
+  // Subsequent poll sees 0.3.2 silently without flickering to checking.
+  mode = 'v2';
+  await u.check('poll');
+  assert.equal(u.getState().status, 'available');
+  assert.equal(u.getState().availableVersion, '0.3.2');
+  assert.equal(sent.some((s) => s.status === 'checking'), false);
+});
+
+test('startBackground continues intermittent polling when an update is already available', async () => {
+  const listeners = new Map();
+  let checkCount = 0;
+  const fake = {
+    removeAllListeners(ev) { listeners.delete(ev); },
+    on(ev, fn) { listeners.set(ev, fn); },
+    setFeedURL() {},
+    async checkForUpdates() {
+      checkCount += 1;
+      const version = checkCount === 1 ? '0.3.0' : '0.3.5';
+      listeners.get('update-available')?.({ version });
+    },
+  };
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-upd-bg-'));
+  const u = createUpdater({
+    getVersion: () => '0.2.5',
+    isPackaged: true,
+    platform: 'darwin',
+    send: () => {},
+    updater: fake,
+    envGet: () => undefined,
+    runHome: emptyHome,
+    checkMinMs: 0,
+    mockDownloadMs: 0,
+    startupDelayMs: 5,
+    pollIntervalMs: 25,
+  });
+  u.configure();
+  u.startBackground();
+  try {
+    await new Promise((r) => setTimeout(r, 90));
+    assert.ok(checkCount >= 2, `expected intermittent background checks, got ${checkCount}`);
+    assert.equal(u.getState().status, 'available');
+    assert.equal(u.getState().availableVersion, '0.3.5');
+  } finally {
+    u.stop();
+  }
+});

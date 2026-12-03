@@ -103,7 +103,7 @@ function isNewerVersion(candidate, current) {
 }
 
 export const STARTUP_DELAY_MS = 15_000;
-export const POLL_INTERVAL_MS = 4 * 60_000;
+export const POLL_INTERVAL_MS = 2 * 60_000;
 
 /** @typedef {'disabled'|'idle'|'checking'|'up-to-date'|'available'|'downloading'|'downloaded'|'error'} UpdateStatus */
 
@@ -327,6 +327,8 @@ function errMessage(err) {
  *   envGet?: (name: string, fallback?: string) => string|undefined,
  *   checkMinMs?: number,
  *   mockDownloadMs?: number,
+ *   startupDelayMs?: number,
+ *   pollIntervalMs?: number,
  * }} opts
  */
 export function createUpdater(opts) {
@@ -337,12 +339,22 @@ export function createUpdater(opts) {
   const mockDownloadMs = opts.mockDownloadMs == null
     ? MOCK_DOWNLOAD_MS
     : Math.max(0, Number(opts.mockDownloadMs) || 0);
+  const startupDelayMs = opts.startupDelayMs == null
+    ? STARTUP_DELAY_MS
+    : Math.max(0, Number(opts.startupDelayMs) || 0);
+  const pollIntervalMs = opts.pollIntervalMs == null
+    ? POLL_INTERVAL_MS
+    : Math.max(1, Number(opts.pollIntervalMs) || POLL_INTERVAL_MS);
   let state = initialState({ currentVersion: opts.getVersion() });
   let timers = [];
   let busy = null;
   let started = false;
   /** Deferred result while a check is held for CHECK_MIN_MS. */
   let checkHold = null;
+  let silentCheck = false;
+  let preDownloadCheck = false;
+  let preDownloadResult = null;
+  let downloadErrored = false;
 
   function publish(next) {
     state = next;
@@ -403,6 +415,13 @@ export function createUpdater(opts) {
       updater.setFeedURL(feed);
     } catch { /* keep electron-updater defaults if setFeedURL unavailable in tests */ }
 
+    busy = null;
+    checkHold = null;
+    silentCheck = false;
+    preDownloadCheck = false;
+    preDownloadResult = null;
+    downloadErrored = false;
+
     updater.removeAllListeners?.('update-available');
     updater.removeAllListeners?.('update-not-available');
     updater.removeAllListeners?.('download-progress');
@@ -410,11 +429,27 @@ export function createUpdater(opts) {
     updater.removeAllListeners?.('error');
 
     updater.on('update-available', (info) => {
-      const next = reduceOnUpdateAvailable(state, String(info?.version || ''), nowIso(), notesText(info?.releaseNotes));
+      const version = String(info?.version || '');
+      const notes = notesText(info?.releaseNotes);
+      if (busy === 'download' && preDownloadCheck) {
+        preDownloadResult = 'available';
+        publish({
+          ...state,
+          availableVersion: version || state.availableVersion,
+          releaseNotes: notes,
+          checkedAt: nowIso(),
+        });
+        return;
+      }
+      const next = reduceOnUpdateAvailable(state, version, nowIso(), notes);
       if (busy === 'check') checkHold = next;
       else publish(next);
     });
     updater.on('update-not-available', () => {
+      if (busy === 'download' && preDownloadCheck) {
+        preDownloadResult = 'none';
+        return;
+      }
       const next = reduceOnNoUpdate(state, nowIso());
       if (busy === 'check') checkHold = next;
       else publish(next);
@@ -427,14 +462,17 @@ export function createUpdater(opts) {
       publish(reduceOnDownloadComplete(state, String(info?.version || state.availableVersion || '')));
     });
     updater.on('error', (err) => {
-      if (busy === 'download' || state.status === 'downloading') {
+      if (busy === 'download') {
+        downloadErrored = true;
+        publish(reduceOnDownloadFailure(state, errMessage(err)));
+      } else if (state.status === 'downloading') {
         publish(reduceOnDownloadFailure(state, errMessage(err)));
         busy = null;
       } else if (busy === 'install') {
         publish(reduceOnInstallFailure(state, errMessage(err)));
         busy = null;
       } else if (busy === 'check') {
-        checkHold = reduceOnCheckFailure(state, errMessage(err), nowIso());
+        if (!silentCheck) checkHold = reduceOnCheckFailure(state, errMessage(err), nowIso());
       } else {
         publish(reduceOnCheckFailure(state, errMessage(err), nowIso()));
       }
@@ -450,10 +488,12 @@ export function createUpdater(opts) {
   async function check(reason = 'manual') {
     if (!state.enabled) return snapshot();
     if (busy) return snapshot();
+    const silent = reason !== 'manual';
     busy = 'check';
+    silentCheck = silent;
     checkHold = null;
     const started = Date.now();
-    publish(reduceOnCheckStart(state, nowIso()));
+    if (!silent) publish(reduceOnCheckStart(state, nowIso()));
     try {
       const mock = resolveMockVersion();
       if (mock) {
@@ -469,24 +509,29 @@ export function createUpdater(opts) {
       } else {
         const feed = resolveUpdateFeed(envGet);
         if (feed.provider === 'github' && !readUpdateGithubToken(runHome)) {
-          checkHold = reduceOnCheckFailure(
-            state,
-            'GitHub update feed needs ~/.plenum/update-github-token (private repo). Prefer the public https://plenum.sh/updates/ feed.',
-            nowIso(),
-          );
+          if (!silent) {
+            checkHold = reduceOnCheckFailure(
+              state,
+              'GitHub update feed needs ~/.plenum/update-github-token (private repo). Prefer the public https://plenum.sh/updates/ feed.',
+              nowIso(),
+            );
+          }
         } else {
           await updater.checkForUpdates();
         }
       }
     } catch (err) {
-      checkHold = reduceOnCheckFailure(state, errMessage(err), nowIso());
+      if (!silent) {
+        checkHold = reduceOnCheckFailure(state, errMessage(err), nowIso());
+      }
     } finally {
-      const wait = checkMinMs - (Date.now() - started);
+      const wait = silent ? 0 : checkMinMs - (Date.now() - started);
       if (wait > 0) await sleep(wait);
-      const final = checkHold || (state.status === 'checking'
+      const final = checkHold || (!silent && state.status === 'checking'
         ? reduceOnNoUpdate(state, nowIso())
         : null);
       checkHold = null;
+      silentCheck = false;
       busy = null;
       if (final) publish(final);
     }
@@ -500,6 +545,9 @@ export function createUpdater(opts) {
       return snapshot();
     }
     busy = 'download';
+    preDownloadCheck = false;
+    preDownloadResult = null;
+    downloadErrored = false;
     publish(reduceOnDownloadStart(state));
     try {
       const mock = resolveMockVersion();
@@ -514,13 +562,32 @@ export function createUpdater(opts) {
         publish(reduceOnDownloadComplete(state, mock));
         return snapshot();
       }
+      const feed = resolveUpdateFeed(envGet);
+      if (feed.provider === 'github' && !readUpdateGithubToken(runHome)) {
+        throw new Error('GitHub update feed needs ~/.plenum/update-github-token (private repo). Prefer the public https://plenum.sh/updates/ feed.');
+      }
+      // Refresh the feed before downloading so a newly published release replaces a stale cached manifest.
+      if (typeof updater.checkForUpdates === 'function') {
+        preDownloadCheck = true;
+        await updater.checkForUpdates();
+        preDownloadCheck = false;
+        if (preDownloadResult === 'none') {
+          publish(reduceOnNoUpdate(state, nowIso()));
+          return snapshot();
+        }
+      }
       await updater.downloadUpdate();
-      if (state.status === 'downloading') {
+      if (!downloadErrored && state.status === 'downloading') {
         publish(reduceOnDownloadComplete(state, state.availableVersion || ''));
       }
     } catch (err) {
-      publish(reduceOnDownloadFailure(state, errMessage(err)));
+      if (!downloadErrored) {
+        publish(reduceOnDownloadFailure(state, errMessage(err)));
+      }
     } finally {
+      preDownloadCheck = false;
+      preDownloadResult = null;
+      downloadErrored = false;
       if (busy === 'download') busy = null;
     }
     return snapshot();
@@ -563,8 +630,8 @@ export function createUpdater(opts) {
   function startBackground() {
     if (started || !state.enabled) return;
     started = true;
-    const startup = setTimeout(() => { check('startup').catch(() => {}); }, STARTUP_DELAY_MS);
-    const poll = setInterval(() => { check('poll').catch(() => {}); }, POLL_INTERVAL_MS);
+    const startup = setTimeout(() => { check('startup').catch(() => {}); }, startupDelayMs);
+    const poll = setInterval(() => { check('poll').catch(() => {}); }, pollIntervalMs);
     timers.push(startup, poll);
   }
 
