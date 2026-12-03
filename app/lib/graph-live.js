@@ -215,18 +215,12 @@ export function renderGraph(root, {
       const n = Number(c.dirtyCount) || 0;
       const files = `${n} file${n === 1 ? '' : 's'}`;
       const laneLabel = c.laneName || `lane ${c.lane}`;
-      // Protected: blank. Lane: stack. Plain worktree: tree-structure.
-      let wipLabel = '';
-      if (!c.danger) {
-        const wipIc = c.prepared === false ? 'tree-structure' : 'stack';
-        wipLabel = `<span class="wip-lane" title="Uncommitted on ${esc(laneLabel)}">${icon(wipIc)}<span class="wip-lane-name mono">${esc(laneLabel)}</span></span>`;
-      }
       const msg = `<span class="wip-compose">
               <input class="wip-msg" type="text" data-wip-msg="${c.lane}" placeholder="Work In Progress" aria-label="Commit message for ${esc(laneLabel)}" autocomplete="off" spellcheck="true" />
               <span class="wip-files" title="${esc(files)}">${icon('pencil-simple', 'sm')}<span class="wip-count mono">${esc(String(n))}</span></span>
             </span>`;
       parts.push(`<div class="row wip${c.danger ? ' danger' : ''}${sel}${on}"${laneStyle} role="button" tabindex="0" data-wip-lane="${c.lane}" title="Review uncommitted changes${c.danger ? '' : ` · ${esc(laneLabel)}`}">${rowCells(cols, {
-        labels: wipLabel ? labelsCellHTML(wipLabel) : '',
+        labels: '',
         graph: '',
         author: icon('circle-dashed', 'wip-mark'),
         commit: msg,
