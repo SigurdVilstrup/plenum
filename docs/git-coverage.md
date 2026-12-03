@@ -45,6 +45,8 @@ Controlled one-shot `GIT_SEQUENCE_EDITOR` writes only the path git passes. Opcod
 | Clone/init · detached gates · branch copy · reflog · bisect · submodules (+ Start policy) | Have |
 | Push tags / all · merge squash/no-commit | Have |
 
+Phases 1–8 Build rows are implemented on `feat/git-primary-client` / [#188](https://github.com/SigurdVilstrup/plenum/pull/188). Remaining: Phase 9 sea trial (manual H/F/E/I at scale) + signed-tag offer-if-configured polish.
+
 ## #49 checklist shape
 
 For each inventory row: Happy / Fail / Empty / Inflight on a large dirty multi-remote repo. Phase 9 signs off Have rows; Build rows signed per phase exit.

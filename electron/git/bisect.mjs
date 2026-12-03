@@ -10,10 +10,15 @@ async function gitDir(cwd) {
 
 export async function bisectStatus(root) {
   const board = await loadBoard(root);
-  const cwd = board.lanes[0]?.path || root;
-  const abs = await gitDir(cwd);
-  const active = fs.existsSync(path.join(abs, 'BISECT_LOG')) || fs.existsSync(path.join(abs, 'BISECT_START'));
-  return { active, root: cwd };
+  for (const lane of board.lanes || []) {
+    try {
+      const abs = await gitDir(lane.path);
+      if (fs.existsSync(path.join(abs, 'BISECT_LOG')) || fs.existsSync(path.join(abs, 'BISECT_START'))) {
+        return { active: true, root: lane.path, laneIndex: lane.index };
+      }
+    } catch { /* empty */ }
+  }
+  return { active: false, root: board.lanes[0]?.path || root };
 }
 
 export async function bisectStart(root, laneIndex, { bad, good } = {}) {

@@ -752,6 +752,16 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     }
     const alert = index === 0 && (dirty > 0 || !onTeam || ahead > 0);
     const detached = !branch;
+    let submodules = { total: 0, uninitialized: 0, dirty: 0 };
+    try {
+      const raw = await git(['submodule', 'status'], tree.path);
+      const lines = raw.split(/\n/).filter(Boolean);
+      submodules.total = lines.length;
+      for (const line of lines) {
+        if (line.startsWith('-')) submodules.uninitialized += 1;
+        else if (line.startsWith('+')) submodules.dirty += 1;
+      }
+    } catch { /* no submodules */ }
     return {
       index,
       name: branch ?? '(detached)',
@@ -765,6 +775,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       unpushed,
       dirty,
       dirtyFiles,
+      submodules,
       onTeamBranch: onTeam,
       readiness,
       authorship: tip?.kind ?? 'human',
@@ -778,13 +789,18 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     };
   });
 
+  // Bisect state lives in each worktree's git dir (not only Protected's).
   let bisecting = false;
-  try {
-    const gitDir = (await git(['rev-parse', '--git-dir'], top)).trim();
-    const abs = path.isAbsolute(gitDir) ? gitDir : path.join(top, gitDir);
-    bisecting = fs.existsSync(path.join(abs, 'BISECT_LOG'))
-      || fs.existsSync(path.join(abs, 'BISECT_START'));
-  } catch { /* empty */ }
+  for (const tree of trees) {
+    try {
+      const gitDir = (await git(['rev-parse', '--git-dir'], tree.path)).trim();
+      const abs = path.isAbsolute(gitDir) ? gitDir : path.join(tree.path, gitDir);
+      if (fs.existsSync(path.join(abs, 'BISECT_LOG')) || fs.existsSync(path.join(abs, 'BISECT_START'))) {
+        bisecting = true;
+        break;
+      }
+    } catch { /* empty */ }
+  }
 
   let branches = [];
   if (tierName !== 'light') {

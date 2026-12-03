@@ -8,6 +8,7 @@ import * as rebaseI from './rebase-i.mjs';
 import * as hunks from './hunks.mjs';
 import * as remotes from './remotes.mjs';
 import * as clone from './clone.mjs';
+import * as bisect from './bisect.mjs';
 import { git } from './run.mjs';
 import { gitIdentity, tmpDir } from './test-tmp.mjs';
 
@@ -150,4 +151,25 @@ test('push all branches', async () => {
   board = await ops.pushAllBranches(root, lane.index);
   const remoteHeads = await git(['ls-remote', '--heads', 'origin'], root);
   assert.match(remoteHeads, /feat\/pa/);
+});
+
+test('bisect refuses Protected; feature start sets board.bisecting', async () => {
+  const { root } = await fixture();
+  await assert.rejects(() => bisect.bisectStart(root, 0, {}), /Protected/i);
+  let board = await ops.createLane(root, { name: 'bi', branch: 'feat/bi' });
+  const lane = board.lanes.find((l) => l.name === 'feat/bi');
+  board = await bisect.bisectStart(root, lane.index, {});
+  assert.equal(board.bisecting, true);
+  board = await bisect.bisectEnd(root, lane.index);
+  assert.equal(board.bisecting, false);
+});
+
+test('clone custom origin name', async () => {
+  const { root, bare } = await fixture();
+  const dest = tmpDir('clone-origin-');
+  fs.rmSync(dest, { recursive: true, force: true });
+  const cloned = await clone.cloneRepo({ url: bare, dir: dest, origin: 'upstream' });
+  const name = (await git(['remote'], cloned.path)).trim();
+  assert.equal(name, 'upstream');
+  void root;
 });

@@ -2583,6 +2583,11 @@ function paintHeader() {
         ${!boardBisecting() && laneDetached(l) ? `<span class="fact warn">${iconHTML('git-branch', 'sm')}<strong>detached</strong> HEAD</span>` : ''}
         ${l.onTeamBranch || laneDetached(l) || boardBisecting() ? '' : `<span class="fact bad">${iconHTML('shield-check', 'sm')}<strong>not on</strong> ${esc(b.teamBranch)}</span>`}
         ${dirty ? `<span class="fact bad">${iconHTML('circle-dashed', 'sm')}<strong>${l.dirty}</strong> uncommitted</span>` : ''}
+        ${(l.submodules?.uninitialized)
+          ? `<button class="fact bad" type="button" data-act="submodules" title="Init required submodules"><strong>submodules</strong> need init</button>`
+          : (l.submodules?.dirty
+            ? `<button class="fact warn" type="button" data-act="submodules" title="Submodule checkouts moved"><strong>submodules</strong> dirty</button>`
+            : '')}
         ${upBehind
           ? `<span class="fact warn" title="vs ${esc(br.upstream || 'upstream')}">${iconHTML('cloud-arrow-down', 'sm')}<strong>${upBehind}↓</strong> ${esc(br.upstream || 'upstream')}</span>`
           : ''}
@@ -2612,6 +2617,12 @@ function paintHeader() {
     const dirty = l.dirty
       ? `<span class="fact warn">${iconHTML('circle-dashed', 'sm')}<strong>${l.dirty}</strong> uncommitted</span>`
       : '';
+    const sub = l.submodules || {};
+    const subFact = sub.uninitialized
+      ? `<button class="fact bad" type="button" data-act="submodules" title="Init required submodules"><strong>submodules</strong> need init</button>`
+      : sub.dirty
+        ? `<button class="fact warn" type="button" data-act="submodules" title="Submodule checkouts moved"><strong>submodules</strong> dirty</button>`
+        : '';
     const pill = authorshipPillHTML(l.authorship, l.tool, iconHTML);
     // #159 worktree vs lane wording; #158 only surface safe remove in the header —
     // unsafe stays on right-click so it does not look like an alert that needs attention.
@@ -2630,7 +2641,7 @@ function paintHeader() {
         ${iconHTML('tree-structure')}
         <div><h1 title="${esc(l.name)}">${esc(l.name)}</h1><div class="path" title="${esc(l.folder || l.displayPath || l.path)}">${esc(l.folder || l.displayPath || l.path)}</div></div>
       </div>
-      <div class="facts">${bisectFact}${detachedFact}${merged}${dirty}${pill}</div>
+      <div class="facts">${bisectFact}${detachedFact}${merged}${dirty}${subFact}${pill}</div>
       <div class="actions">
         ${openAsLane}${remove}${gitActionsHTML(l)}
         <span class="env-sep"></span>
@@ -2768,6 +2779,9 @@ async function handleAction(act, lane, url) {
     }
     if (act === 'bisect') {
       return openBisectSheet(lane);
+    }
+    if (act === 'submodules') {
+      return openSubmodulesSheet(lane);
     }
     if (act === 'createBranchDetached') {
       return createBranchAtCommit(lane.head);
@@ -8583,6 +8597,7 @@ function openCloneSheet() {
       <label>Folder<input name="dir" required placeholder="/Users/you/Dev/repo" /></label>
       <label>Branch (optional)<input name="branch" placeholder="main" /></label>
       <label>Depth (optional)<input name="depth" type="number" min="0" placeholder="0 = full" /></label>
+      <label>Remote name (optional)<input name="origin" placeholder="origin" /></label>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn" type="button" data-pick-dir>Choose folder…</button>
@@ -8600,11 +8615,12 @@ function openCloneSheet() {
     const dir = String(form.querySelector('[name=dir]')?.value || '').trim();
     const branch = String(form.querySelector('[name=branch]')?.value || '').trim();
     const depth = Number(form.querySelector('[name=depth]')?.value || 0);
+    const origin = String(form.querySelector('[name=origin]')?.value || '').trim() || 'origin';
     const submit = form.querySelector('[type=submit]');
     submit.classList.add('busy');
     submit.disabled = true;
     try {
-      const res = await invoke('repo.clone', { url, dir, branch, depth });
+      const res = await invoke('repo.clone', { url, dir, branch, depth, origin });
       closeSheet();
       await openRepoPath(res.path);
     } catch {
@@ -8642,6 +8658,7 @@ async function openReflogSheet(lane) {
           <div class="list-row compact">
             <div class="name"><span class="mono">${esc(e.sha.slice(0, 7))}</span> ${esc(e.selector || '')}<small>${esc(e.subject || '')}</small></div>
             <button class="btn" type="button" data-recover="${esc(e.sha)}">Recover…</button>
+            <button class="btn" type="button" data-reset-to="${esc(e.sha)}" data-subject="${esc(e.subject || '')}">Reset to…</button>
           </div>`).join('') || '<div class="list-row compact"><div class="name">Empty reflog</div></div>'}
       </div>
       <div class="row-end"><button class="btn" type="button" data-close>Close</button></div>
@@ -8657,6 +8674,12 @@ async function openReflogSheet(lane) {
         settleBoard(state.store.activeId, state.board?.root, board);
         toast(`Recovered ${name.trim()}`, 'ok');
       } catch { /* toasted */ }
+    });
+  });
+  modal.querySelectorAll('[data-reset-to]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      closeSheet();
+      openResetSheet(btn.dataset.resetTo, btn.dataset.subject || 'reflog');
     });
   });
 }
