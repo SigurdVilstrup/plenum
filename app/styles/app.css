@@ -2452,8 +2452,10 @@ body.is-row-resizing * {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  /* indent under folder name; rows keep their own full-bleed padding */
-  padding-left: 14px;
+}
+/* indent under folder name inside the row, so hover/selection still washes full width */
+.window.app .panel .branch-folder-kids .branch-row {
+  padding-left: 26px;
 }
 .window.app .panel .branch-row.current .icon.current,
 .window.app .panel .branch-row.current .name {
