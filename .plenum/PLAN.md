@@ -29,7 +29,7 @@ Make git actions and board refreshes in Plenum dramatically faster—both in **a
   - Focusing the window picks up dirty working-tree edits immediately via fast local status, while a non-blocking background `fetch` (20s cooldown) refreshes remote `↓` counts silently if remote refs changed.
   - Multi-step / network operations (`rebase`, `merge`, `finish`, `checkout`, `create`) show honest phase labels (`Stashing…`, `Switching…`, `Creating worktree…`, `Running setup…`, `Merging…`, `Removing lane…`, `Restoring…`) in `#op-busy`’s `.detail` slot, while inline toolbar busy buttons (`pull`, `push`) stay spinner-only (no text reflow per `docs/design.md`) with updated `title` tooltips.
 - **Empty / first-run**:
-  - Initial `tabs.open` / `board.get` still loads full board + origin health (`probeOrigin`) so onboarding (`maybePromptProtected`), origin status pills, and branch readiness work identically on first open.
+  - Initial `tabs.open` / `board.get` still loads full board + origin health (`probeOrigin`) so origin status pills, and branch readiness work identically on first open.
 - **Errors / conflicts**:
   - If an optimistic stage/unstage IPC fails, remaining queued WIP actions for that lane abort cleanly, optimistic state rolls back to the last confirmed snapshot (or reconciles via a quiet `light` refresh) on the originating `tabId` / `warmTabs` entry without clobbering `state.commitDraft`, and shows an error toast.
   - Background `repo.fetch` failures (offline/VPN) fail silently with no toast spam and never set `state.busy` (keeping `⌘Z` responsive).

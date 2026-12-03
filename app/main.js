@@ -1149,7 +1149,6 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
     }
   }
   maybeStartTour();
-  maybePromptProtected(board);
   requestAnimationFrame(() => {
     state.enteringLanes.clear();
     state.flashMarks.clear();
@@ -1199,62 +1198,6 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
     }
   }
 }
-
-/** First open: explain Protected and confirm (or change) the team branch. */
-function maybePromptProtected(board) {
-  if (!board?.root || state.settings.open || state.branchOverview.open || state.cleanup.open || el.sheetLayer?.childElementCount) return;
-  const ov = state.prefs.repoOverrides?.[board.root] || {};
-  if (ov.protectedPicked || board.teamBranchSource === 'override') return;
-  if (state._protectedPromptRoot === board.root) return;
-  state._protectedPromptRoot = board.root;
-  openProtectedPicker(board);
-}
-
-async function markProtectedPicked(root) {
-  const next = { ...(state.prefs.repoOverrides || {}) };
-  next[root] = { ...(next[root] || {}), protectedPicked: true };
-  await invoke('prefs.set', { repoOverrides: next });
-  state.prefs.repoOverrides = next;
-}
-
-function openProtectedPicker(board) {
-  const locals = (board.branches || []).filter((b) => !b.remote).map((b) => b.short || b.name);
-  const names = [...new Set([board.teamBranch, ...locals].filter(Boolean))];
-  const opts = names.map((n) => `<option value="${esc(n)}"${n === board.teamBranch ? ' selected' : ''}>${esc(n)}</option>`).join('');
-  openSheet(`
-    <form class="modal" role="dialog" aria-labelledby="prot-title">
-      <div class="eyebrow">${iconHTML('shield-check', 'sm')}Protected workspace</div>
-      <h1 id="prot-title">Which tip does Protected track?</h1>
-      <p>Protected is the root workspace (a lane role), not a locked branch. You still commit and push there. Behind counts default to this integration tip. Lanes Start on their own ports once you write a recipe.</p>
-      <label class="field">Team tip<select name="branch" class="select mono" required>${opts}</select></label>
-      <div class="row-end">
-        <button class="btn" type="button" data-prot-later>Not now</button>
-        <button class="btn primary" type="submit">${iconHTML('check-circle', 'sm')}Continue</button>
-      </div>
-    </form>`);
-  const form = el.sheetLayer.querySelector('form');
-  form.querySelector('[data-prot-later]')?.addEventListener('click', async () => {
-    try {
-      await markProtectedPicked(board.root);
-      closeSheet();
-    } catch { /* toasted */ }
-  });
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const branch = form.querySelector('[name=branch]').value.trim();
-    const root = board.root;
-    try {
-      if (branch && branch !== board.teamBranch) {
-        await invoke('repo.setTeamBranch', branch, root);
-      }
-      await markProtectedPicked(root);
-      closeSheet();
-      await refresh({ loud: false });
-      toast(`Protected → ${branch || board.teamBranch}`, 'ok');
-    } catch { /* toasted */ }
-  });
-}
-
 
 function paint(opts) {
   try {

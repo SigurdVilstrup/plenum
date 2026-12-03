@@ -140,7 +140,6 @@ function sanitize(partial) {
         if (!o || typeof o !== 'object') continue;
         const row = {};
         if (typeof o.lanesFolder === 'string' && o.lanesFolder.trim()) row.lanesFolder = o.lanesFolder.trim();
-        if (o.protectedPicked === true) row.protectedPicked = true;
         if (Object.keys(row).length) out[k][root] = row;
       }
     } else if (k === 'graphColumns') {
