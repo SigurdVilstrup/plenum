@@ -1,10 +1,8 @@
 import { git } from './run.mjs';
-import { loadBoard } from './board.mjs';
+import { loadBoard, resolveLaneContext } from './board.mjs';
 
 export async function submoduleStatus(root, laneIndex) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
-  if (!lane) throw new Error('Lane not found.');
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   let raw = '';
   try {
     raw = await git(['submodule', 'status'], lane.path);
@@ -27,30 +25,26 @@ export async function submoduleStatus(root, laneIndex) {
 }
 
 export async function submoduleInit(root, laneIndex) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   await git(['submodule', 'init'], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function submoduleUpdate(root, laneIndex) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   await git(['submodule', 'update', '--init', '--recursive'], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function submoduleSync(root, laneIndex) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   await git(['submodule', 'sync', '--recursive'], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function submoduleDeinit(root, laneIndex, { force = false } = {}) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   if (!force) throw new Error('Deinit needs confirmation.');
   await git(['submodule', 'deinit', '-f', '--all'], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }

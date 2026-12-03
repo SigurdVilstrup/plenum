@@ -24,6 +24,30 @@ function looksNotFound(err) {
   return /not found|does not exist|could not read from remote|repository.?not.?found|404/i.test(msg);
 }
 
+/** Build an origin status object from a configured remote URL without network I/O. */
+export function originSummaryFromUrl(url, status = 'ok', detail = '') {
+  const raw = String(url || '').trim();
+  if (!raw) {
+    return {
+      name: status === 'none' ? null : 'origin',
+      url: '',
+      display: '',
+      status: status === 'none' ? 'none' : status,
+      detail: detail || 'No origin remote set.',
+    };
+  }
+  const gh = parseGithubRemote(raw);
+  return {
+    name: 'origin',
+    url: raw,
+    display: displayUrl(raw),
+    owner: gh?.owner || null,
+    repo: gh?.repo || null,
+    status,
+    detail,
+  };
+}
+
 async function defaultLsRemote(cwd) {
   return git(['ls-remote', '--heads', 'origin'], cwd);
 }

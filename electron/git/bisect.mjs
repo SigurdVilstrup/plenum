@@ -1,24 +1,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { git } from './run.mjs';
-import { loadBoard } from './board.mjs';
+import { loadBoard, resolveGitDirFs, resolveLaneContext, resolveRepoContext } from './board.mjs';
 
 async function gitDir(cwd) {
+  const fsDir = resolveGitDirFs(cwd);
+  if (fsDir) return fsDir;
   const d = (await git(['rev-parse', '--git-dir'], cwd)).trim();
   return path.isAbsolute(d) ? d : path.join(cwd, d);
 }
 
-export async function bisectStatus(root) {
-  const board = await loadBoard(root);
-  for (const lane of board.lanes || []) {
-    try {
-      const abs = await gitDir(lane.path);
-      if (fs.existsSync(path.join(abs, 'BISECT_LOG')) || fs.existsSync(path.join(abs, 'BISECT_START'))) {
-        return { active: true, root: lane.path, laneIndex: lane.index };
-      }
-    } catch { /* empty */ }
+function bisectStatusFromLanes(lanes, root) {
+  for (const lane of lanes || []) {
+    const abs = resolveGitDirFs(lane.path);
+    if (!abs) continue;
+    if (fs.existsSync(path.join(abs, 'BISECT_LOG')) || fs.existsSync(path.join(abs, 'BISECT_START'))) {
+      return { active: true, root: lane.path, laneIndex: lane.index };
+    }
   }
-  return { active: false, root: board.lanes[0]?.path || root };
+  return { active: false, root: lanes[0]?.path || root };
+}
+
+export async function bisectStatus(root) {
+  const ctx = await resolveRepoContext(root);
+  return bisectStatusFromLanes(ctx.lanes, root);
 }
 
 /**
@@ -59,33 +64,27 @@ export async function listBisectMarks(cwd) {
 }
 
 export async function bisectStart(root, laneIndex, { bad, good } = {}) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex);
-  if (!lane) throw new Error('Lane not found.');
+  const { lanes, lane } = await resolveLaneContext(root, laneIndex);
   if (lane.isPrimary) throw new Error('Protected checkout never starts bisect.');
-  const status = await bisectStatus(root);
+  const status = bisectStatusFromLanes(lanes, root);
   if (status.active) throw new Error('Bisect already in progress in this repo.');
   await git(['bisect', 'start'], lane.path);
   if (bad) await git(['bisect', 'bad', String(bad)], lane.path);
   if (good) await git(['bisect', 'good', String(good)], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function bisectMark(root, laneIndex, which) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
-  if (!lane) throw new Error('Lane not found.');
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   const w = String(which || '').toLowerCase();
   if (!['good', 'bad', 'skip'].includes(w)) throw new Error('Use good, bad, or skip.');
   const out = await git(['bisect', w], lane.path);
-  const board2 = await loadBoard(root);
+  const board2 = await loadBoard(root, { tier: 'local' });
   return { ...board2, bisectOut: out.trim() };
 }
 
 export async function bisectEnd(root, laneIndex) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
-  if (!lane) throw new Error('Lane not found.');
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   await git(['bisect', 'reset'], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }

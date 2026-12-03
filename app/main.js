@@ -60,6 +60,13 @@ import {
   orderCleanupActions,
 } from './lib/cleanup.js';
 import { protectedRowSubtitle } from './lib/protected-row.js';
+import {
+  createBoardSeqGuard,
+  createWipQueueManager,
+  mergeTieredBoard,
+  dirtyIsStaged,
+  dirtyIsUnstaged,
+} from './lib/wip-queue.js';
 
 const api = window.plenum;
 const isMac = api?.isMac ?? (api?.platform === 'darwin');
@@ -191,6 +198,15 @@ const state = {
   /** ⌘Z stack: { label, tabId|null, run, opts } - newest last. */
   undoStack: [],
 };
+
+const boardSeq = createBoardSeqGuard();
+const wipQueue = createWipQueueManager();
+
+async function drainWipBeforeOp(tabId, laneIndex = null) {
+  if (!tabId) return;
+  if (laneIndex != null) await wipQueue.drainLane(tabId, laneIndex);
+  else await wipQueue.drainTab(tabId);
+}
 
 const el = {
   tabstrip: document.getElementById('tabstrip'),
@@ -780,6 +796,7 @@ function resetViewChrome() {
   state.pendingGraphScroll = null;
   el.changes.hidden = true;
   el.changes.innerHTML = '';
+  delete el.changes.dataset.wipLane;
   el.body.classList.remove('with-changes');
   el.fileStage.hidden = true;
   el.fileStage.innerHTML = '';
@@ -806,6 +823,7 @@ function restoreViewChrome(entry) {
   if (!state.changes) {
     el.changes.hidden = true;
     el.changes.innerHTML = '';
+    delete el.changes.dataset.wipLane;
     el.body.classList.remove('with-changes');
   }
   if (!state.filePane) {
@@ -816,15 +834,20 @@ function restoreViewChrome(entry) {
 }
 
 /** Apply a board only if this tab is still visible; otherwise refresh its warm cache. */
+const nonWipSeqByTab = new Map();
+
 function settleBoard(tabId, root, board, opts) {
   if (!board) return false;
+  if (opts?.expectedSeq != null && !boardSeq.accept(tabId, opts.expectedSeq)) return false;
+  if (opts?.expectedSeq == null) boardSeq.bump(tabId);
+  if (!opts?.fromWip && tabId) nonWipSeqByTab.set(tabId, (nonWipSeqByTab.get(tabId) || 0) + 1);
   if (state.store.activeId === tabId) {
     applyBoard(board, opts);
     return true;
   }
   const w = state.warmTabs.get(tabId);
   if (w && (!root || w.path === root || board.root === w.path)) {
-    w.board = board;
+    w.board = mergeTieredBoard(board, w.board) || board;
     if (board.historyLimit) w.historyLimit = board.historyLimit;
   }
   return false;
@@ -847,12 +870,21 @@ async function undoLast() {
   if (i < 0) { toast('Nothing to undo'); return; }
   const [entry] = state.undoStack.splice(i, 1);
   const root = state.board?.root;
+  const opTab = active ? beginOp('undo', entry.label) : null;
+  if (active && !opTab) {
+    state.undoStack.splice(i, 0, entry);
+    toast('Wait for the current operation to finish');
+    return;
+  }
   try {
+    if (opTab) await drainWipBeforeOp(opTab);
     const board = await entry.run();
     if (board) settleBoard(active, root, board, entry.opts);
     toast(`Undid: ${entry.label}`, 'ok');
   } catch (e) {
     toast(String(e?.message || e).replace(/^Error invoking remote method [^:]+:\s*/, ''), 'bad');
+  } finally {
+    if (opTab) endOp(opTab, 'undo');
   }
 }
 
@@ -930,6 +962,7 @@ function pushTabRestoreUndo(before, label) {
 const tabLook = (t) => JSON.stringify([t?.title, t?.icon, t?.iconManual, t?.favicon, t?.faviconRel]);
 
 const OP_LABELS = {
+  create: 'Creating lane',
   checkout: 'Checkout',
   'branch-update': 'Pull',
   'branch-push': 'Push',
@@ -940,8 +973,21 @@ const OP_LABELS = {
   merge: 'Merge',
   finish: 'Finish',
   commit: 'Commit',
+  revert: 'Discarding',
+  applyHunk: 'Updating hunk',
+  clean: 'Cleaning',
+  amend: 'Amending',
+  reset: 'Resetting',
+  revertCommit: 'Reverting',
+  cherryPick: 'Cherry-picking',
   stash: 'Stash',
   stashPop: 'Pop stash',
+  stashApply: 'Apply stash',
+  stashDrop: 'Drop stash',
+  stashClear: 'Clear stashes',
+  repair: 'Preparing lane',
+  cleanup: 'Cleaning up',
+  undo: 'Undoing',
   up: 'Starting',
   down: 'Stopping',
   test: 'Testing',
@@ -952,7 +998,7 @@ const OP_LABELS = {
 function beginOp(act, detail) {
   const id = state.store.activeId;
   if (!id || state.opsByTab.has(id)) return null;
-  state.opsByTab.set(id, { act, detail: detail || '' });
+  state.opsByTab.set(id, { act, detail: detail || '', phase: '' });
   state.busy = true;
   if (act) setActionBusy(act, true);
   paintOpBusy();
@@ -967,7 +1013,7 @@ function endOp(tabId, act) {
 }
 
 /** These acts show busy on the action button itself — no floating graph bar. */
-const INLINE_BUSY_ACTS = new Set(['up', 'down', 'test', 'stash', 'stashPop', 'commit', 'stage', 'unstage', 'pull', 'push', 'forcePush']);
+const INLINE_BUSY_ACTS = new Set(['up', 'down', 'test', 'stash', 'stashPop', 'stashApply', 'stashDrop', 'stashClear', 'commit', 'stage', 'unstage', 'pull', 'push', 'forcePush']);
 
 function paintOpBusy() {
   const host = el.graph || el.main || document.body;
@@ -992,8 +1038,9 @@ function paintOpBusy() {
   el.body?.classList.add('is-busy');
   bar.hidden = false;
   const label = OP_LABELS[op.act] || 'Working';
-  const detail = op.detail
-    ? `<span class="detail" title="${esc(op.detail)}">${esc(op.detail)}</span>`
+  const detailText = op.phase || op.detail;
+  const detail = detailText
+    ? `<span class="detail" title="${esc(detailText)}">${esc(detailText)}</span>`
     : '';
   bar.innerHTML = `<i class="spinner" aria-hidden="true"></i><span class="label">${esc(label)}</span>${detail}`;
 }
@@ -1006,65 +1053,32 @@ function pin(...args) {
 
 async function warmRefresh(id) {
   const e = state.warmTabs.get(id);
-  if (!e || e.frozen) return;
+  if (!e || e.frozen || wipQueue.hasPendingTab(id)) return;
   if (shouldFreeze(e.leftAt, Date.now(), state.warmTtlMs)) {
     markFrozen(e);
     return;
   }
+  const seq = boardSeq.current(id);
   try {
     const board = await invoke('board.get', e.path, {
       historyLimit: e.historyLimit || 120,
       tier: 'light',
     });
-    if (!board) return;
+    if (!board || !boardSeq.accept(id, seq) || wipQueue.hasPendingTab(id)) return;
     const cur = state.warmTabs.get(id);
     if (!cur || cur.frozen) return;
-    cur.board = mergeLightBoard(board, cur.board) || board;
+    cur.board = mergeTieredBoard(board, cur.board) || board;
     if (board.historyLimit) cur.historyLimit = board.historyLimit;
-    if (state.store.activeId === id) applyBoard(board);
+    if (state.store.activeId === id) applyBoard(board, { keepSeq: true });
   } catch { /* silent */ }
 }
 
-
-function mergeLightBoard(board, prev) {
-  if (!board || !prev || prev.root !== board.root) return board;
-  if (board.tier === 'full' || !board.tier) return board;
-  // Light omits history/branches — keep prior graph chrome.
-  if (!board.commits && prev.commits) {
-    board.commits = prev.commits;
-    board.historyHasMore = prev.historyHasMore;
-    board.historyLimit = board.historyLimit || prev.historyLimit;
-  }
-  if ((!board.branches || board.branches === undefined) && prev.branches) {
-    board.branches = prev.branches;
-  }
-  if (board.origin?.status === 'unknown' && prev.origin?.status && prev.origin.status !== 'unknown') {
-    board.origin = prev.origin;
-  }
-  // Retain Full readiness for same head so Remove doesn't flicker; never invent safe.
-  // Same teamRef required — cherry vs team can flip without the lane head moving.
-  const sameTeam = !board.teamRef || !prev.teamRef || board.teamRef === prev.teamRef;
-  for (const l of board.lanes || []) {
-    if (l.readiness !== 'pending') continue;
-    const old = prev.lanes?.find((x) => x.path === l.path);
-    if (
-      sameTeam
-      && old
-      && old.head === l.head
-      && old.dirty === 0
-      && (old.readiness === 'safe' || old.readiness === 'unmerged')
-    ) {
-      l.readiness = old.readiness;
-    } else {
-      l.readiness = 'unmerged';
-    }
-  }
-  return board;
-}
-
-async function applyBoard(board, { selectLane, enterLane } = {}) {
+async function applyBoard(board, { selectLane, enterLane, skipGraph = false, skipFilePane = false, keepSeq = false } = {}) {
   const prev = state.board;
-  board = mergeLightBoard(board, prev);
+  const tabId = state.store.activeId;
+  if (!keepSeq && tabId) boardSeq.bump(tabId);
+  board = mergeTieredBoard(board, prev);
+  if (tabId && board) board = wipQueue.projectBoard(tabId, board);
   state.board = board;
   if (board) {
     state.loading = false;
@@ -1089,7 +1103,7 @@ async function applyBoard(board, { selectLane, enterLane } = {}) {
       }
     }
   }
-  paint();
+  paint({ skipGraph, skipFilePane });
   maybeStartTour();
   maybePromptProtected(board);
   requestAnimationFrame(() => {
@@ -1190,15 +1204,15 @@ function openProtectedPicker(board) {
 }
 
 
-function paint() {
+function paint(opts) {
   try {
-    paintInner();
+    paintInner(opts);
   } finally {
     syncMarkScreens();
   }
 }
 
-function paintInner() {
+function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
   paintTabs();
   const overviewOpen = state.branchOverview.open;
   const cleanupOpen = state.cleanup.open;
@@ -1277,8 +1291,8 @@ function paintInner() {
   el.main.hidden = false;
   paintPanel();
   paintHeader();
-  paintBoardGraph();
-  if (state.changes) paintChanges();
+  if (!skipGraph || !el.graph?.querySelector('.rows .row')) paintBoardGraph();
+  if (state.changes) paintChanges({ skipFilePane });
   // Drawer picks its own lane via the header select — do not snap to board selection.
   if (state.runLog) paintRunLog().catch(() => {});
   const op = state.opsByTab.get(state.store.activeId);
@@ -1657,6 +1671,9 @@ async function closeTab(tab) {
   } else if (res.board) {
     resetViewChrome();
     applyBoard(res.board, { selectLane: res.board.lanes[1]?.index ?? 0 });
+    if (res.board.root) {
+      triggerBackgroundFetch(nextId, res.board.root, nonWipSeqByTab.get(nextId) || 0, { checkOrigin: true, force: true });
+    }
   } else {
     resetViewChrome();
     state.board = null;
@@ -2847,7 +2864,7 @@ async function handleAction(act, lane, url) {
       if (!lane.isPrimary && Number(lane.behind) > 0 && Number(lane.ahead) > 0) {
         return openPullChoiceSheet(lane);
       }
-      if (lane.dirty > 0) setPullPhase('stash');
+      if (lane.dirty > 0) setOpProgress('pull', 'stash');
       return pullWithMode(lane, 'ff-only');
     }
     if (act === 'rebase') {
@@ -2946,26 +2963,31 @@ function setActionBusy(act, on) {
     btn.querySelectorAll(':scope > .btn-spin').forEach((n) => n.remove());
     if (on) {
       if (btn.dataset.busyDisable == null) btn.dataset.busyDisable = btn.disabled ? '1' : '0';
+      if (btn.dataset.idleTitle == null) btn.dataset.idleTitle = btn.title || '';
       btn.disabled = true;
-      if (act === 'pull' && btn.dataset.idleHtml == null) btn.dataset.idleHtml = btn.innerHTML;
     } else if (btn.dataset.busyDisable != null) {
       btn.disabled = btn.dataset.busyDisable === '1';
       delete btn.dataset.busyDisable;
-      if (btn.dataset.idleHtml != null) {
-        btn.innerHTML = btn.dataset.idleHtml;
-        delete btn.dataset.idleHtml;
+      if (btn.dataset.idleTitle != null) {
+        btn.title = btn.dataset.idleTitle;
+        delete btn.dataset.idleTitle;
       }
     }
   });
 }
 
-/** Update inline Pull busy copy while dirty auto-stash runs (#170). */
-function setPullPhase(phase) {
-  const label = PULL_PHASE_LABEL[phase];
+/** Update busy phase text on `#op-busy` `.detail` or inline button `title` (keeping `.btn.busy` spinner-only). */
+function setOpProgress(act, phase) {
+  const label = act === 'pull' ? (PULL_PHASE_LABEL[phase] || phase) : String(phase || '');
   if (!label) return;
-  document.querySelectorAll('[data-act="pull"].busy').forEach((btn) => {
-    if (btn.dataset.idleHtml == null) btn.dataset.idleHtml = btn.innerHTML;
-    btn.innerHTML = `${iconHTML('cloud-arrow-down', 'sm')}${esc(label)}`;
+  const activeId = state.store.activeId;
+  const op = activeId ? state.opsByTab.get(activeId) : null;
+  if (op && op.act === act) {
+    op.phase = label;
+    paintOpBusy();
+  }
+  document.querySelectorAll(`[data-act="${act}"].busy`).forEach((btn) => {
+    if (btn.dataset.idleTitle == null) btn.dataset.idleTitle = btn.title || '';
     btn.title = label;
   });
 }
@@ -2975,6 +2997,7 @@ async function runGit(channel, laneIndex, okMsg, act, undo, extra) {
   if (!tabId) return;
   const root = state.board?.root;
   try {
+    await drainWipBeforeOp(tabId, laneIndex);
     const board = await invoke(channel, ...pin(laneIndex, ...(extra === undefined ? [] : [extra])));
     if (undo) pushUndo(undo.label, tabId, undo.run);
     if (settleBoard(tabId, root, board)) {
@@ -3084,7 +3107,7 @@ function openPushChoice({ kind, lane, branch, reason = 'rejected' }) {
     closePushChoice();
     try {
       if (kind === 'lane' && lane) {
-        if (lane.dirty > 0) setPullPhase('stash');
+        if (lane.dirty > 0) setOpProgress('pull', 'stash');
         await runGit('lane.pull', lane.index, `Pulled ${lane.name} from origin`, 'pull');
       } else if (kind === 'branch' && branch) {
         // Call invoke directly so ff failures rethrow (updateBranchRow swallows).
@@ -3121,6 +3144,7 @@ async function pushLaneTip(lane, { force } = {}) {
   if (!tabId) return;
   const root = state.board?.root;
   try {
+    await drainWipBeforeOp(tabId, lane.index);
     const board = await api.invoke('lane.push', ...pin(lane.index, force ? { force } : undefined));
     if (settleBoard(tabId, root, board)) {
       state.flashMarks.add(lane.index);
@@ -3271,6 +3295,7 @@ async function runConflictable(channel, lane, extra, act, okMsg) {
   if (!tabId) return false;
   const root = state.board?.root;
   try {
+    await drainWipBeforeOp(tabId, lane.index);
     const res = await invoke(channel, ...pin(lane.index, extra));
     if (res?.conflict) {
       if (state.store.activeId === tabId) {
@@ -3878,10 +3903,11 @@ async function openStashPopSheet(lane) {
   };
   const runStashOp = async (channel, act, okMsg) => {
     const tabId = beginOp(act);
-    if (!tabId) return;
+    if (!tabId) { toast('Wait for the current operation to finish'); return; }
     const root = state.board?.root;
     setBusy(true);
     try {
+      await drainWipBeforeOp(tabId, lane.index);
       const board = await invoke(channel, ...pin(lane.index, selected));
       if (board?.conflict) {
         closeSheet();
@@ -3943,10 +3969,11 @@ async function openStashPopSheet(lane) {
     e.preventDefault();
     if (!modal.querySelector('[name=clearAck]')?.checked) return;
     const tabId = beginOp('stashClear');
-    if (!tabId) return;
+    if (!tabId) { toast('Wait for the current operation to finish'); return; }
     const root = state.board?.root;
     setBusy(true);
     try {
+      await drainWipBeforeOp(tabId, lane.index);
       const board = await invoke('lane.stashClear', ...pin(lane.index));
       closeSheet();
       if (settleBoard(tabId, root, board)) toast('Cleared all stashes', 'ok');
@@ -4038,6 +4065,7 @@ async function checkoutBranchRow(name) {
   const wasDirty = Boolean(lane.dirty);
   const stashBefore = state.board?.stashCount || 0;
   try {
+    await drainWipBeforeOp(tabId, lane.index);
     const board = await invoke('branch.checkout', ...pin({ branch: br.name, laneIndex: lane.index }));
     if (prev && prev !== br.name) {
       pushUndo(`switch to ${br.short || br.name}`, tabId, () => invoke('branch.checkout', ...pin({ branch: prev, laneIndex: lane.index })), { selectLane: lane.index });
@@ -4359,10 +4387,12 @@ async function openLaneFromBranch(branch) {
     </form>`);
   el.sheetLayer.querySelector('form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const tabId = beginOp('create', name);
+    if (!tabId) { toast('Wait for the current operation to finish'); return; }
     closeSheet();
-    const tabId = state.store.activeId;
     const root = state.board?.root;
     try {
+      await drainWipBeforeOp(tabId);
       const board = await invoke('lane.create', ...pin({ existing: true, branch: name }));
       const created = board.lanes.find((l) => l.branch === name) || board.lanes[board.lanes.length - 1];
       pushCreateLaneUndo(tabId, created, { newBranch: false });
@@ -4371,6 +4401,7 @@ async function openLaneFromBranch(branch) {
         if (created && state.prefs.openLaneInEditor !== false) invoke('os.openEditor', created.path).catch(() => {});
       }
     } catch { /* toasted */ }
+    finally { endOp(tabId, 'create'); }
   });
 }
 
@@ -4414,19 +4445,24 @@ function openCreateLane(opts = {}) {
     e.preventDefault();
     const name = nameInput.value.trim();
     const branch = branchInput.value.trim();
-    const tabId = state.store.activeId;
+    const tabId = beginOp('create', name || branch);
+    if (!tabId) { toast('Wait for the current operation to finish'); return; }
+    const submitBtn = form.querySelector('[type=submit]');
+    if (submitBtn) submitBtn.disabled = true;
+    closeSheet();
     const root = state.board?.root;
     try {
+      await drainWipBeforeOp(tabId);
       const board = await invoke('lane.create', ...pin({ name, branch, startPoint: fromHead || undefined }));
       const created = board.lanes.find((l) => l.branch === branch || l.name.includes(name))
         || board.lanes[board.lanes.length - 1];
-      closeSheet();
       pushCreateLaneUndo(tabId, created, { newBranch: true });
       if (settleBoard(tabId, root, board, { selectLane: created?.index, enterLane: created?.index })) {
         toast(`Lane ${created?.name || name} created`, 'ok', { undo: Boolean(created) });
         if (created && state.prefs.openLaneInEditor !== false) invoke('os.openEditor', created.path).catch(() => {});
       }
     } catch { /* toasted */ }
+    finally { endOp(tabId, 'create'); }
   });
   nameInput.focus();
 }
@@ -4455,18 +4491,22 @@ function laneRemoveRisks(lane) {
 }
 
 async function openRemoveSheet(lane) {
-  // Revalidate with Full cherry before claiming "Safe to remove" (light boards may retain stale safe).
+  // Revalidate with Local cherry before claiming "Safe to remove" (light boards may retain stale safe).
   let fresh = lane;
+  const tabId = state.store.activeId;
+  const root = state.board?.root;
+  const expectedSeq = boardSeq.current(tabId);
   try {
-    const board = await invoke('board.get', state.board.root, {
+    const board = await invoke('board.get', root, {
       historyLimit: state.historyLimit || 120,
-      tier: 'full',
+      tier: 'local',
     });
-    if (board) {
-      applyBoard(board);
+    if (state.store.activeId !== tabId || state.board?.root !== root) return;
+    if (board && settleBoard(tabId, root, board, { expectedSeq })) {
       fresh = board.lanes.find((l) => l.index === lane.index) || lane;
     }
   } catch { /* toasted; fall through */ }
+  if (state.store.activeId !== tabId || state.board?.root !== root) return;
   const safe = fresh.readiness === 'safe';
   const noun = removeNounFor(fresh);
   const risks = laneRemoveRisks(fresh);
@@ -4526,6 +4566,7 @@ async function openRemoveSheet(lane) {
       paintOpBusy();
     };
     try {
+      await drainWipBeforeOp(opTab, fresh.index);
       if (fresh.running) {
         detail(`Stopping ${fresh.name}`);
         await invoke('lane.down', ...pin(fresh.index)).catch(() => {});
@@ -4707,17 +4748,7 @@ function restoreChangesTreeScroll(scrollTop) {
   if (tree) tree.scrollTop = scrollTop;
 }
 
-/** Porcelain XY: index letter means staged; worktree letter or ?? means unstaged (#155). */
-function dirtyIsStaged(code) {
-  const x = String(code || '  ')[0];
-  return x !== ' ' && x !== '?';
-}
 
-function dirtyIsUnstaged(code) {
-  const c = String(code || '  ');
-  if (c === '??' || c === '!') return true;
-  return (c[1] || ' ') !== ' ';
-}
 
 function clearFileStage() {
   state.filePane = null;
@@ -4742,6 +4773,7 @@ function closeChanges() {
   state.changesCache = null;
   el.changes.hidden = true;
   el.changes.innerHTML = '';
+  delete el.changes.dataset.wipLane;
   el.body.classList.remove('with-changes');
   clearFileStage();
 }
@@ -5121,17 +5153,21 @@ function bindHunkActions(pane, hunks) {
       const hunk = hunks[idx];
       if (!hunk) return;
       const reverse = btn.hasAttribute('data-hunk-unstage');
+      const tabId = beginOp('applyHunk');
+      if (!tabId) return;
+      const root = state.board?.root;
       try {
+        await drainWipBeforeOp(tabId, lane.index);
         const board = await invoke('lane.applyHunk', ...pin(lane.index, {
           path: pane.path,
           hunk: { header: hunk.header, lines: hunk.lines },
           reverse,
         }));
-        settleBoard(state.store.activeId, state.board?.root, board);
+        settleBoard(tabId, root, board, { skipFilePane: true });
         toast(reverse ? 'Unstaged hunk' : 'Staged hunk', 'ok');
         paintFilePane({ ...pane });
-        paintChanges();
       } catch { /* toasted */ }
+      finally { endOp(tabId, 'applyHunk'); }
     });
   });
 }
@@ -5296,10 +5332,11 @@ async function commitLaneMessage(lane, message, paths) {
   }
   const tabId = state.store.activeId;
   const root = state.board?.root;
+  await drainWipBeforeOp(tabId, lane.index);
   const board = await invoke('lane.commit', ...pin(lane.index, msg, paths));
+  state.commitDraft = '';
   if (!settleBoard(tabId, root, board)) return true;
   state.flashMarks.add(lane.index);
-  state.commitDraft = '';
   if (state.changes?.kind === 'wip') closeChanges();
   const tip = board.lanes.find((l) => l.index === lane.index)?.head;
   if (tip) {
@@ -5324,9 +5361,11 @@ async function revertWorkingFiles(lane, paths, { confirmed = false } = {}) {
     }
     if (!window.confirm(`Discard uncommitted changes to ${names}?`)) return;
   }
-  const tabId = state.store.activeId;
+  const tabId = beginOp('revert');
+  if (!tabId) return;
   const root = state.board?.root;
   try {
+    await drainWipBeforeOp(tabId, lane.index);
     // Private snapshot first: it is what ⌘Z restores from.
     const snap = await api.invoke('undo.snapshot', ...pin(lane.index, paths)).catch(() => null);
     const board = await invoke('lane.revert', ...pin(lane.index, paths));
@@ -5337,6 +5376,7 @@ async function revertWorkingFiles(lane, paths, { confirmed = false } = {}) {
     toast(paths.length === 1 ? `Discarded ${paths[0]}` : `Discarded ${paths.length} files`, 'ok', { undo: Boolean(snap) });
     if (state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) paintChanges();
   } catch { /* toasted */ }
+  finally { endOp(tabId, 'revert'); }
 }
 
 function openDiscardAllSheet(lane, paths) {
@@ -5388,7 +5428,7 @@ function bindChangesTree(basePath, { onFile, onRevert, onTreeRevert } = {}) {
     if (laneIndex != null) state.wipSelectionAnchor.set(laneIndex, null);
     if (state.collapsedDirs.has(key)) state.collapsedDirs.delete(key);
     else state.collapsedDirs.add(key);
-    paintChanges();
+    paintChanges({ skipFilePane: true });
   };
   // Whole folder row expands/collapses (#151); caret alone was too small a target.
   el.changes.querySelectorAll('.fx-folder-row').forEach((row) => {
@@ -5429,7 +5469,7 @@ function bindChangesTree(basePath, { onFile, onRevert, onTreeRevert } = {}) {
       state.wipSelectionAnchor.set(laneIndex, key);
     }
     state.selectedWipEntries.set(laneIndex, selected);
-    paintChanges();
+    paintChanges({ skipFilePane: true });
   };
   rows.forEach((row) => {
     row.addEventListener('click', (e) => {
@@ -5484,43 +5524,64 @@ function bindChangesTree(basePath, { onFile, onRevert, onTreeRevert } = {}) {
   });
 }
 
-async function runWipStage(lane, channel, paths, okMsg) {
-  const act = channel === 'lane.stage' ? 'stage' : 'unstage';
-  const tabId = beginOp(act);
-  if (!tabId) return;
-  const root = state.board?.root;
-  const stageBtns = [...el.changes.querySelectorAll('.fx-stage-act')];
-  stageBtns.forEach((btn) => {
-    btn.classList.add('busy');
-    btn.disabled = true;
-    btn.setAttribute('aria-busy', 'true');
-  });
-  try {
-    const board = await invoke(channel, ...pin(lane.index, paths));
-    if (!settleBoard(tabId, root, board)) return;
-    toast(okMsg, 'ok');
-    if (state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) paintChanges();
-  } catch { /* toasted */ }
-  finally {
-    stageBtns.forEach((btn) => {
-      btn.classList.remove('busy');
-      btn.disabled = false;
-      btn.removeAttribute('aria-busy');
-    });
-    endOp(tabId, act);
+function applyOptimisticOrRollbackBoard(tabId, root, board) {
+  if (!board) return;
+  if (state.store.activeId === tabId) {
+    state.board = mergeTieredBoard(board, state.board) || board;
+    paint({ skipGraph: true, skipFilePane: true });
+    return;
   }
+  const w = state.warmTabs.get(tabId);
+  if (w && (!root || w.path === root || board.root === w.path)) {
+    w.board = mergeTieredBoard(board, w.board) || board;
+  }
+}
+
+function runWipStage(lane, channel, paths) {
+  const act = channel === 'lane.stage' ? 'stage' : 'unstage';
+  const tabId = state.store.activeId;
+  const root = state.board?.root;
+  if (!tabId || !root || !state.board) return Promise.resolve();
+  // Do not hold `state.opsByTab` so rapid clicks queue instead of dropping, and `⌘↩`/Stash can claim `beginOp`.
+  if (state.opsByTab.has(tabId)) {
+    toast('Wait for the current operation to finish');
+    return Promise.resolve();
+  }
+  const baseBoard = state.board;
+  return wipQueue.enqueue({
+    tabId,
+    laneIndex: lane.index,
+    op: { action: act, paths },
+    baseBoard,
+    runIpc: (cur) => api.invoke(channel, ...pin(lane.index, cur.paths)),
+    onOptimistic: (optBoard) => applyOptimisticOrRollbackBoard(tabId, root, optBoard),
+    onSettle: (finalBoard) => {
+      const prevLane = laneByIndex(lane.index);
+      const nextLane = finalBoard?.lanes?.find((l) => l.index === lane.index);
+      const wipRowChanged = (prevLane?.dirty > 0) !== (nextLane?.dirty > 0) || prevLane?.head !== nextLane?.head;
+      settleBoard(tabId, root, finalBoard, { skipGraph: !wipRowChanged, skipFilePane: true, fromWip: true });
+    },
+    onRollback: (rollbackBoard, err) => {
+      if (rollbackBoard) {
+        boardSeq.bump(tabId);
+        applyOptimisticOrRollbackBoard(tabId, root, rollbackBoard);
+      } else {
+        refresh().catch(() => {});
+      }
+      const msg = cleanIpcError(err, 'Could not update staging');
+      toast(msg, 'bad');
+    },
+  }).catch(() => {});
 }
 
 function bindWipStageActions(lane) {
   const stagePaths = (paths) => {
     const list = paths?.length ? paths : undefined;
-    const n = list?.length;
-    return runWipStage(lane, 'lane.stage', list || [], n ? `Staged ${n === 1 ? paths[0] : `${n} files`}` : 'Staged all');
+    return runWipStage(lane, 'lane.stage', list || []);
   };
   const unstagePaths = (paths) => {
     const list = paths?.length ? paths : undefined;
-    const n = list?.length;
-    return runWipStage(lane, 'lane.unstage', list || [], n ? `Unstaged ${n === 1 ? paths[0] : `${n} files`}` : 'Unstaged all');
+    return runWipStage(lane, 'lane.unstage', list || []);
   };
   el.changes.querySelectorAll('[data-stage-file]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -5621,7 +5682,7 @@ function renderWipSections(files, selected) {
   return `<div class="changes-split" data-wip-split>${parts.join('')}</div>`;
 }
 
-async function paintChanges() {
+async function paintChanges({ skipFilePane = false } = {}) {
   const view = state.changes;
   if (!view) {
     closeChanges();
@@ -5640,8 +5701,8 @@ async function paintChanges() {
     syncOpenFileHighlight();
     layout.remountChanges();
     const pane = activeFilePane();
-    if (pane) await paintFilePane(pane);
-    else clearFileStage();
+    if (!pane) clearFileStage();
+    else if (!skipFilePane) await paintFilePane(pane);
     return;
   }
   const savedScroll = rememberChangesTreeScroll();
@@ -5662,7 +5723,59 @@ async function paintChanges() {
     state.selectedWipEntries.set(lane.index, selected);
     const totals = sumStats(files);
     const fileLabel = `${files.length} file${files.length === 1 ? '' : 's'}`;
-    const stagedCount = files.filter((f) => dirtyIsStaged(f.code)).length;
+    const treeHtml = files.length ? renderWipSections(files, selected) : '<div class="fx-empty">No uncommitted files</div>';
+    const treeBindOpts = {
+      onFile: (filePath) => {
+        state.filePane = { sha: 'WORKTREE', cwd: lane.path, path: filePath, mode: 'diff' };
+        paintChanges();
+      },
+      onRevert: (paths) => revertWorkingFiles(lane, paths),
+      onTreeRevert: () => revertWorkingFiles(lane, files.map((f) => f.path)),
+    };
+    const sameWipMounted = el.changes.dataset.wipLane === String(lane.index)
+      && Boolean(el.changes.querySelector('.changes-tree'))
+      && Boolean(el.changes.querySelector('.changes-foot .commit-msg'));
+    if (sameWipMounted) {
+      // Preserve `.commit-msg` DOM node & focus while updating `.changes-tree` in-place.
+      const treeEl = el.changes.querySelector('.changes-tree');
+      const activeEl = document.activeElement;
+      const focusSelectors = [];
+      if (activeEl && treeEl?.contains(activeEl)) {
+        if (activeEl.dataset?.stageFile) {
+          const escPath = CSS.escape(activeEl.dataset.stageFile);
+          focusSelectors.push(`[data-stage-file="${escPath}"]`, `[data-unstage-file="${escPath}"]`);
+        } else if (activeEl.dataset?.unstageFile) {
+          const escPath = CSS.escape(activeEl.dataset.unstageFile);
+          focusSelectors.push(`[data-unstage-file="${escPath}"]`, `[data-stage-file="${escPath}"]`);
+        } else if (activeEl.hasAttribute('data-stage-all')) {
+          focusSelectors.push('[data-stage-all]', '[data-unstage-all]', '.commit-msg');
+        } else if (activeEl.hasAttribute('data-unstage-all')) {
+          focusSelectors.push('[data-unstage-all]', '[data-stage-all]', '.commit-msg');
+        }
+      }
+      const titleSub = el.changes.querySelector('.changes-head .title small');
+      if (titleSub) titleSub.textContent = `${lane.name} · ${fileLabel}`;
+      const statHtml = formatStat(totals);
+      const statEl = el.changes.querySelector('.changes-head .stat');
+      if (statEl) statEl.outerHTML = statHtml;
+      else if (statHtml) el.changes.querySelector('.changes-head [data-close-changes]')?.insertAdjacentHTML('beforebegin', statHtml);
+      if (treeEl) treeEl.innerHTML = treeHtml;
+      bindChangesTree(lane.path, treeBindOpts);
+      bindWipStageActions(lane);
+      bindWipSectionResize();
+      layout.remountChanges();
+      restoreChangesTreeScroll(savedScroll);
+      for (const sel of focusSelectors) {
+        const target = el.changes.querySelector(sel);
+        if (target) { target.focus(); break; }
+      }
+      const pane = activeFilePane();
+      if (!pane) clearFileStage();
+      else if (!skipFilePane) await paintFilePane(pane);
+      return;
+    }
+
+    el.changes.dataset.wipLane = String(lane.index);
     el.changes.innerHTML = `
       <div class="changes-head">
         <div class="title">Uncommitted<small>${esc(lane.name)} · ${fileLabel}</small></div>
@@ -5670,7 +5783,7 @@ async function paintChanges() {
         <button class="iconbtn" type="button" data-close-changes title="Close" aria-label="Close">${iconHTML('x')}</button>
       </div>
       <div class="changes-tree" role="tree">
-          ${files.length ? renderWipSections(files, selected) : '<div class="fx-empty">No uncommitted files</div>'}
+          ${treeHtml}
       </div>
       <div class="changes-foot">
         ${files.length ? `
@@ -5680,21 +5793,15 @@ async function paintChanges() {
             <button class="btn primary" type="button" data-commit title="Commit staged files">${iconHTML('git-commit', 'sm')}Commit <kbd>${MOD}↩</kbd></button>
           </div>` : ''}
       </div>`;
-    bindChangesTree(lane.path, {
-      onFile: (filePath) => {
-        state.filePane = { sha: 'WORKTREE', cwd: lane.path, path: filePath, mode: 'diff' };
-        paintChanges();
-      },
-      onRevert: (paths) => revertWorkingFiles(lane, paths),
-      onTreeRevert: () => revertWorkingFiles(lane, files.map((f) => f.path)),
-    });
+    bindChangesTree(lane.path, treeBindOpts);
     bindWipStageActions(lane);
     bindWipSectionResize();
     const ta = el.changes.querySelector('.commit-msg');
     const doCommit = async () => {
-      // #182: panel Commit always ships the full index; selection is for stage/revert only.
-      // Graph WIP still omits paths (stage-all then commit).
-      if (!stagedCount) {
+      // #182: panel Commit always ships the full index; read live lane state after in-place patches.
+      const curLane = laneByIndex(lane.index) || lane;
+      const curStaged = (curLane.dirtyFiles || []).filter((f) => dirtyIsStaged(f.code)).length;
+      if (!curStaged) {
         toast('Nothing staged to commit. Stage files with + first.', 'warn');
         return;
       }
@@ -5708,7 +5815,7 @@ async function paintChanges() {
         btn.setAttribute('aria-busy', 'true');
       });
       try {
-        await commitLaneMessage(lane, ta?.value, []);
+        await commitLaneMessage(curLane, ta?.value, []);
       } catch { /* toasted */ }
       finally {
         busyBtns.forEach((btn) => {
@@ -5724,7 +5831,7 @@ async function paintChanges() {
       }
     };
     el.changes.querySelector('[data-commit]')?.addEventListener('click', doCommit);
-    el.changes.querySelector('[data-stash]')?.addEventListener('click', () => handleAction('stash', lane));
+    el.changes.querySelector('[data-stash]')?.addEventListener('click', () => handleAction('stash', laneByIndex(lane.index) || lane));
     if (ta) {
       ta.value = state.commitDraft;
       ta.addEventListener('input', () => {
@@ -5737,12 +5844,13 @@ async function paintChanges() {
     layout.remountChanges();
     restoreChangesTreeScroll(savedScroll);
     const pane = activeFilePane();
-    if (pane) await paintFilePane(pane);
-    else clearFileStage();
+    if (!pane) clearFileStage();
+    else if (!skipFilePane) await paintFilePane(pane);
     return;
   }
 
   if (view.kind === 'commit') {
+    delete el.changes.dataset.wipLane;
     const token = view.sha;
     const renderCommit = (data) => {
       const files = data.files || [];
@@ -5850,10 +5958,20 @@ function openCommitSheet(lane) {
     </form>`);
   const form = el.sheetLayer.querySelector('form');
   const ta = form.querySelector('textarea');
+  const submitBtn = form.querySelector('[type=submit]');
   const submit = async () => {
+    const tabId = beginOp('commit');
+    if (!tabId) { toast('Wait for the current operation to finish'); return; }
+    if (submitBtn) { submitBtn.classList.add('busy'); submitBtn.disabled = true; }
+    ta.disabled = true;
     try {
       if (await commitLaneMessage(lane, ta.value)) closeSheet();
     } catch { /* toasted */ }
+    finally {
+      endOp(tabId, 'commit');
+      if (submitBtn?.isConnected) { submitBtn.classList.remove('busy'); submitBtn.disabled = false; }
+      if (ta.isConnected) ta.disabled = false;
+    }
   };
   form.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
   bindCommitChord(ta, submit);
@@ -5970,14 +6088,17 @@ function openAsLaneSheet(lane) {
 }
 
 async function repairSelectedLane(lane, { opened = false } = {}) {
-  const tabId = state.store.activeId;
+  const tabId = beginOp('repair', lane.name);
+  if (!tabId) { toast('Wait for the current operation to finish'); return; }
   const root = state.board?.root;
   try {
+    await drainWipBeforeOp(tabId, lane.index);
     const board = await invoke('lane.repair', ...pin(lane.index));
     if (settleBoard(tabId, root, board, { selectLane: lane.index })) {
       toast(opened ? `Opened ${lane.name} as a lane` : `Repaired ${lane.name}`, 'ok');
     }
   } catch { /* toasted */ }
+  finally { endOp(tabId, 'repair'); }
 }
 
 async function openConflictSheet(lane, snapshot) {
@@ -8098,15 +8219,19 @@ async function openCleanup() {
   }
   if (state.settings.open) state.settings.open = false;
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
-  // Safe-tier classification needs Full cherry readiness — refresh before planning.
+  // Safe-tier classification needs local cherry readiness — refresh before planning.
+  const openTab = state.store.activeId;
+  const openRoot = state.board.root;
+  const openSeq = boardSeq.current(openTab);
   try {
-    const board = await invoke('board.get', state.board.root, {
+    const board = await invoke('board.get', openRoot, {
       historyLimit: state.historyLimit || 120,
-      tier: 'full',
+      tier: 'local',
     });
-    if (board) applyBoard(board);
+    if (state.store.activeId !== openTab || state.board?.root !== openRoot) return;
+    if (board) settleBoard(openTab, openRoot, board, { expectedSeq: openSeq });
   } catch { /* toasted; fall through with current board */ }
-  if (!state.board) return;
+  if (!state.board || state.store.activeId !== openTab || state.board.root !== openRoot) return;
   const plan = planCleanup(state.board);
   state.cleanup = {
     open: true,
@@ -8302,7 +8427,8 @@ async function startCleanupApply() {
 }
 
 async function applyCleanupSelection(selected) {
-  const tabId = state.store.activeId;
+  const tabId = beginOp('cleanup');
+  if (!tabId) { toast('Wait for the current operation to finish'); return; }
   const root = state.board?.root;
   const deleteBranchAfter = state.cleanup.deleteBranchAfter;
   const steps = orderCleanupActions(selected, { deleteBranchAfter });
@@ -8311,95 +8437,101 @@ async function applyCleanupSelection(selected) {
   state.cleanup.progress = selected.map((c) => ({ id: c.id, label: c.label, status: 'pending' }));
   paint();
 
-  let removed = 0;
-  let deleted = 0;
-  const failures = [];
-  let board = state.board;
+  try {
+    await drainWipBeforeOp(tabId);
+    let removed = 0;
+    let deleted = 0;
+    const failures = [];
+    let board = state.board;
 
-  const setProg = (id, status, error) => {
-    const row = state.cleanup.progress?.find((p) => p.id === id);
-    if (!row) return;
-    row.status = status;
-    if (error) row.error = error;
-    renderCleanup();
-  };
+    const setProg = (id, status, error) => {
+      const row = state.cleanup.progress?.find((p) => p.id === id);
+      if (!row) return;
+      row.status = status;
+      if (error) row.error = error;
+      renderCleanup();
+    };
 
-  for (const step of steps) {
-    const cand = byId.get(step.candidateId);
-    if (!cand) continue;
-    setProg(step.candidateId, 'running');
-    try {
-      if (step.type === 'remove') {
-        const live = resolveCleanupCandidate(board, cand);
-        if (!live) {
-          setProg(step.candidateId, 'done');
-          continue;
-        }
-        if (live.running) {
-          await invoke('lane.down', ...pin(live.laneIndex)).catch(() => {});
-        }
-        const snap = live.dirty ? await api.invoke('undo.snapshot', ...pin(live.laneIndex)).catch(() => null) : null;
-        board = await invoke('lane.remove', ...pin(live.laneIndex, step.force ? { force: true } : {}));
-        settleBoard(tabId, root, board, { selectLane: 0 });
-        const undoable = Boolean(live.branch || live.path) && (!live.dirty || Boolean(snap));
-        if (undoable && live.path) {
-          pushUndo(`remove lane ${live.label || live.branch}`, tabId, () => invoke('undo.restoreLane', ...pin({
-            path: live.path, sha: snap?.sha,
-          })), { selectLane: live.laneIndex });
-        }
-        removed += 1;
-        setProg(step.candidateId, 'done');
-      } else if (step.type === 'deleteBranch') {
-        // Re-resolve by branch name after removes (indexes / hasLane shift).
-        const tip = (board.branches || []).find((b) => !b.remote && b.name === step.branch);
-        if (!tip) {
-          if (step.afterRemove) setProg(step.candidateId, 'done');
-          else {
-            failures.push(`${step.branch}: already gone`);
-            setProg(step.candidateId, 'failed', 'Already gone');
+    for (const step of steps) {
+      const cand = byId.get(step.candidateId);
+      if (!cand) continue;
+      setProg(step.candidateId, 'running');
+      try {
+        if (step.type === 'remove') {
+          const live = resolveCleanupCandidate(board, cand);
+          if (!live) {
+            setProg(step.candidateId, 'done');
+            continue;
           }
-          continue;
+          if (live.running) {
+            await invoke('lane.down', ...pin(live.laneIndex)).catch(() => {});
+          }
+          const snap = live.dirty ? await api.invoke('undo.snapshot', ...pin(live.laneIndex)).catch(() => null) : null;
+          board = await invoke('lane.remove', ...pin(live.laneIndex, step.force ? { force: true } : {}));
+          settleBoard(tabId, root, board, { selectLane: 0 });
+          const undoable = Boolean(live.branch || live.path) && (!live.dirty || Boolean(snap));
+          if (undoable && live.path) {
+            pushUndo(`remove lane ${live.label || live.branch}`, tabId, () => invoke('undo.restoreLane', ...pin({
+              path: live.path, sha: snap?.sha,
+            })), { selectLane: live.laneIndex });
+          }
+          removed += 1;
+          setProg(step.candidateId, 'done');
+        } else if (step.type === 'deleteBranch') {
+          // Re-resolve by branch name after removes (indexes / hasLane shift).
+          const tip = (board.branches || []).find((b) => !b.remote && b.name === step.branch);
+          if (!tip) {
+            if (step.afterRemove) setProg(step.candidateId, 'done');
+            else {
+              failures.push(`${step.branch}: already gone`);
+              setProg(step.candidateId, 'failed', 'Already gone');
+            }
+            continue;
+          }
+          if (tip.hasLane) {
+            failures.push(`${step.branch}: still checked out`);
+            setProg(step.candidateId, 'failed', 'Still checked out');
+            continue;
+          }
+          const head = tip.head;
+          board = await invoke('branch.delete', ...pin(step.branch, { force: Boolean(step.force) }));
+          settleBoard(tabId, root, board);
+          if (head) {
+            pushUndo(`delete ${step.branch}`, tabId, () => invoke('undo.restoreBranch', ...pin(step.branch, head)));
+          }
+          deleted += 1;
+          setProg(step.candidateId, 'done');
         }
-        if (tip.hasLane) {
-          failures.push(`${step.branch}: still checked out`);
-          setProg(step.candidateId, 'failed', 'Still checked out');
-          continue;
-        }
-        const head = tip.head;
-        board = await invoke('branch.delete', ...pin(step.branch, { force: Boolean(step.force) }));
-        settleBoard(tabId, root, board);
-        if (head) {
-          pushUndo(`delete ${step.branch}`, tabId, () => invoke('undo.restoreBranch', ...pin(step.branch, head)));
-        }
-        deleted += 1;
-        setProg(step.candidateId, 'done');
+      } catch (e) {
+        const msg = (e?.message || String(e)).replace(/^Error invoking remote method [^:]+:\s*/, '');
+        failures.push(`${cand.label || step.branch || step.path}: ${msg}`);
+        setProg(step.candidateId, 'failed', msg);
       }
-    } catch (e) {
-      const msg = (e?.message || String(e)).replace(/^Error invoking remote method [^:]+:\s*/, '');
-      failures.push(`${cand.label || step.branch || step.path}: ${msg}`);
-      setProg(step.candidateId, 'failed', msg);
     }
-  }
 
-  state.cleanup.applying = false;
-  // Clear progress so Failed rows do not stay checked with Apply re-armed.
-  state.cleanup.progress = null;
-  const next = planCleanup(state.board);
-  // Re-select remaining safe only when nothing failed; otherwise leave selection empty.
-  state.cleanup.selected = failures.length
-    ? new Set()
-    : new Set(next.safe.map((c) => c.id));
-  paint();
+    state.cleanup.applying = false;
+    // Clear progress so Failed rows do not stay checked with Apply re-armed.
+    state.cleanup.progress = null;
+    const next = planCleanup(state.board);
+    // Re-select remaining safe only when nothing failed; otherwise leave selection empty.
+    state.cleanup.selected = failures.length
+      ? new Set()
+      : new Set(next.safe.map((c) => c.id));
+    paint();
 
-  const bits = [];
-  if (removed) bits.push(`${removed} removed`);
-  if (deleted) bits.push(`${deleted} branch${deleted === 1 ? '' : 'es'} deleted`);
-  if (failures.length) bits.push(`${failures.length} failed`);
-  const summary = bits.length ? bits.join(' · ') : 'Nothing changed';
-  toast(failures.length ? `${summary}. ${failures[0]}` : summary, failures.length ? 'bad' : 'ok');
+    const bits = [];
+    if (removed) bits.push(`${removed} removed`);
+    if (deleted) bits.push(`${deleted} branch${deleted === 1 ? '' : 'es'} deleted`);
+    if (failures.length) bits.push(`${failures.length} failed`);
+    const summary = bits.length ? bits.join(' · ') : 'Nothing changed';
+    toast(failures.length ? `${summary}. ${failures[0]}` : summary, failures.length ? 'bad' : 'ok');
 
-  if (!next.safe.length && !next.confirm.length && !failures.length) {
-    closeCleanup();
+    if (!next.safe.length && !next.confirm.length && !failures.length) {
+      closeCleanup();
+    }
+  } finally {
+    state.cleanup.applying = false;
+    endOp(tabId, 'cleanup');
   }
 }
 
@@ -9129,6 +9261,10 @@ async function openRepoPath(path) {
       resetViewChrome();
       applyBoard(res.board, { selectLane: res.board.lanes[1]?.index ?? 0 });
     }
+    if (res.board?.root) {
+      const id = res.store.activeId;
+      triggerBackgroundFetch(id, res.board.root, nonWipSeqByTab.get(id) || 0, { checkOrigin: true, force: true });
+    }
   } catch (e) {
     if (!state.board && activeTab()) {
       state.loadError = {
@@ -9187,13 +9323,14 @@ async function selectTab(id) {
       let loadErr = null;
       try {
         board = root
-          ? await invoke('board.get', root, { historyLimit: state.historyLimit || 120 })
+          ? await invoke('board.get', root, { historyLimit: state.historyLimit || 120, tier: 'local' })
           : null;
       } catch (e) { loadErr = e; }
       if (seq !== state.switchSeq || state.store.activeId !== id) return;
       if (board) {
         setLoading(false);
         applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0 });
+        triggerBackgroundFetch(id, board.root, nonWipSeqByTab.get(id) || 0, { checkOrigin: true, force: true });
       } else {
         state.board = null;
         state.loadError = {
@@ -9239,13 +9376,46 @@ async function selectTab(id) {
 }
 
 const lastFetchAt = new Map(); // root → ms
+const fetchingByRoot = new Set();
+
+function triggerBackgroundFetch(tabId, root, fetchEpoch, { checkOrigin = false, force = false } = {}) {
+  if (!api || !root || fetchingByRoot.has(root)) return;
+  if (!force && Date.now() - (lastFetchAt.get(root) || 0) <= 20000) return;
+  lastFetchAt.set(root, Date.now());
+  fetchingByRoot.add(root);
+  const historyLimit = state.historyLimit || 120;
+  api.invoke('repo.fetch', root, { historyLimit, checkOrigin })
+    .then((res) => {
+      if (!res) return;
+      if ((nonWipSeqByTab.get(tabId) || 0) !== fetchEpoch || state.opsByTab.has(tabId)) return;
+      if (res.changed && res.board) {
+        settleBoard(tabId, root, res.board);
+      } else if (res.origin && state.board?.root === root && state.store.activeId === tabId) {
+        const prevStatus = state.board.origin?.status;
+        if (res.origin.status !== prevStatus) {
+          state.board.origin = res.origin;
+          if (res.origin.status === 'missing' || res.origin.status === 'renamed' || res.origin.status === 'none'
+            || prevStatus === 'missing' || prevStatus === 'renamed' || prevStatus === 'none') {
+            paintPanel();
+          }
+        }
+      }
+    })
+    .catch(() => { /* background fetch fails silently */ })
+    .finally(() => {
+      fetchingByRoot.delete(root);
+    });
+}
+
 /** #116 background by default (focus, .git watch, tab switch): no spinners, rows stay usable. */
 async function refresh({ loud = false } = {}) {
   const tabId = state.store.activeId;
   const root = state.board?.root;
   if (!root || !tabId) return;
   if (state.refreshingByTab.has(tabId)) return;
+  if (!loud && (state.opsByTab.has(tabId) || wipQueue.hasPendingTab(tabId))) return;
   const limit = state.historyLimit || 120;
+  const expectedSeq = boardSeq.current(tabId);
   state.refreshingByTab.add(tabId);
   if (loud) {
     state.loudRefreshByTab.add(tabId);
@@ -9253,19 +9423,22 @@ async function refresh({ loud = false } = {}) {
   }
   let board = null;
   try {
-    // #81 / #99 fetch origin at most every 15s so ↓ pull counts track the real remote
-    const fetch = Date.now() - (lastFetchAt.get(root) || 0) > 15000;
-    if (fetch) lastFetchAt.set(root, Date.now());
-    // Quiet refresh: light tier (status/dirty). Loud / fetch: full (cherry+history+origin).
-    const tier = loud || fetch ? 'full' : 'light';
-    board = await invoke('board.get', root, { historyLimit: limit, fetch, tier });
+    // Decouple remote fetch from blocking local status; loud refreshes still fetch synchronously.
+    if (loud) lastFetchAt.set(root, Date.now());
+    const tier = loud ? 'full' : 'local';
+    board = await invoke('board.get', root, { historyLimit: limit, fetch: loud, tier });
   } catch { /* toasted */ }
   finally {
     state.refreshingByTab.delete(tabId);
     state.loudRefreshByTab.delete(tabId);
   }
-  if (board) settleBoard(tabId, root, board);
-  else if (loud && state.store.activeId === tabId) paintPanel();
+  const seqOk = boardSeq.accept(tabId, expectedSeq);
+  if (board && seqOk && (!(!loud && (state.opsByTab.has(tabId) || wipQueue.hasPendingTab(tabId))))) {
+    settleBoard(tabId, root, board, { expectedSeq });
+  } else if (loud && state.store.activeId === tabId) paintPanel();
+  if (!loud && seqOk && !state.opsByTab.has(tabId) && !wipQueue.hasPendingTab(tabId)) {
+    triggerBackgroundFetch(tabId, root, nonWipSeqByTab.get(tabId) || 0);
+  }
 }
 
 async function loadOlderHistory() {
@@ -9298,16 +9471,12 @@ async function loadOlderHistory() {
     endOp(tabId, 'history');
   }
   if (state.store.activeId !== tabId) {
-    const w = state.warmTabs.get(tabId);
-    if (w && board) {
-      w.board = board;
-      w.historyLimit = next;
-    }
+    if (board) settleBoard(tabId, root, board);
     return;
   }
   if (board) {
     olderFailStreak = 0;
-    applyBoard(board);
+    settleBoard(tabId, root, board);
   } else {
     olderFailStreak += 1;
     // Revert optimistic bump so the next attempt asks for the same window.
@@ -9561,7 +9730,8 @@ async function boot() {
   }
   if (typeof api?.onOpProgress === 'function') {
     api.onOpProgress((payload) => {
-      if (payload?.act === 'pull' && payload.phase) setPullPhase(payload.phase);
+      if (payload?.root && payload.root !== state.board?.root) return;
+      if (payload?.act && payload.phase) setOpProgress(payload.act, payload.phase);
     });
   }
   if (typeof ResizeObserver !== 'undefined' && el.titlebar) {
@@ -9595,8 +9765,11 @@ async function boot() {
     const tab = store.tabs.find((t) => t.id === store.activeId);
     setLoading(true, 'Opening repository…', tab?.path || '');
     try {
-      const board = await invoke('board.get', tab.path);
+      const board = await invoke('board.get', tab.path, { tier: 'local' });
       applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0 });
+      if (board?.root) {
+        triggerBackgroundFetch(store.activeId, board.root, nonWipSeqByTab.get(store.activeId) || 0, { checkOrigin: true, force: true });
+      }
     } catch (e) {
       state.loadError = {
         message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
@@ -9691,7 +9864,8 @@ async function pullWithMode(lane, mode) {
   if (!tabId) return;
   const root = state.board?.root;
   try {
-    if (lane.dirty > 0) setPullPhase('stash');
+    await drainWipBeforeOp(tabId, lane.index);
+    if (lane.dirty > 0) setOpProgress('pull', 'stash');
     const res = await invoke('lane.pull', ...pin(lane.index, { mode }));
     if (res?.conflict) {
       state.conflictRoot = res.conflictRoot || null;

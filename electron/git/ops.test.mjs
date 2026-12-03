@@ -529,3 +529,24 @@ test('pushBranchToRemote force overwrites a diverged remote tip', async () => {
   const remote = (await git(['rev-parse', 'origin/feat/force'], root)).trim();
   assert.equal(remote, localBefore);
 });
+
+test('stage returns light; revert back to clean computes real safe readiness', async () => {
+  const { root } = await fixture();
+  let board = await ops.createLane(root, { name: 'tier-check', branch: 'feat/tier-check' });
+  const lane = board.lanes.find((l) => l.name === 'feat/tier-check');
+  fs.writeFileSync(path.join(lane.path, 'work.txt'), 'one\n');
+  sh(['add', 'work.txt'], lane.path);
+  sh(['commit', '-m', 'work'], lane.path);
+  board = await ops.mergeLaneIntoMain(root, lane.index);
+  assert.equal(board.lanes.find((l) => l.index === lane.index).readiness, 'safe');
+
+  // Modify tracked file -> stage returns light, revert back to clean returns local with real safe
+  fs.writeFileSync(path.join(lane.path, 'work.txt'), 'two\n');
+  const staged = await ops.stageLaneFiles(root, lane.index, ['work.txt']);
+  assert.equal(staged.tier, 'light');
+  assert.equal(staged.lanes.find((l) => l.index === lane.index).dirty, 1);
+
+  const reverted = await ops.revertLaneChanges(root, lane.index, ['work.txt']);
+  assert.equal(reverted.tier, 'local');
+  assert.equal(reverted.lanes.find((l) => l.index === lane.index).readiness, 'safe');
+});

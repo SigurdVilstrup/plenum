@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { git, gitOk } from './run.mjs';
-import { loadBoard, PREPARED_STAMP } from './board.mjs';
+import { loadBoard, postRemoteBoard, postWorktreeBoard, PREPARED_STAMP, resolveLaneContext, resolveRepoContext } from './board.mjs';
 import { loadManifest, resolvePorts, renderTemplate } from '../lane/manifest.mjs';
 import { down, getProc } from '../lane/supervisor.mjs';
 import { spawnShellAsync } from '../lane/shell.mjs';
@@ -24,11 +24,26 @@ function writePreparedStamp(lanePath) {
   fs.writeFileSync(stamp, `${new Date().toISOString()}\n`);
 }
 
-function assertLane(board, laneIndex) {
-  const lane = board.lanes.find((l) => l.index === laneIndex);
+function assertLaneObj(lane) {
   if (!lane) throw new Error('Lane not found.');
   if (lane.isPrimary) throw new Error('Protected checkout. Open this in a lane first.');
   return lane;
+}
+
+async function hasAnyDirty(cwd) {
+  try {
+    return Boolean((await git(['status', '--porcelain'], cwd)).trim());
+  } catch {
+    return false;
+  }
+}
+
+async function hasAnyStash(cwd) {
+  try {
+    return Boolean((await git(['stash', 'list', '-n', '1'], cwd)).trim());
+  } catch {
+    return false;
+  }
 }
 
 function assertFeatureName(name) {
@@ -41,9 +56,9 @@ function assertFeatureName(name) {
 }
 
 /** `lanesFolder`: relative to the primary checkout, or absolute. */
-export async function createLane(root, { name, branch, lanesFolder, existing = false, startPoint = null } = {}) {
-  const board = await loadBoard(root);
-  const primary = board.lanes[0];
+export async function createLane(root, { name, branch, lanesFolder, existing = false, startPoint = null, onProgress } = {}) {
+  const ctx = await resolveRepoContext(root, { needTeam: true });
+  const primary = ctx.lanes[0];
   let branchName = (branch || '').trim();
   let feature;
   if (existing) {
@@ -58,7 +73,7 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
       branchName = local;
     }
     if (branchName.startsWith('-') || branchName.includes('..')) throw new Error('Invalid branch name.');
-    if (board.lanes.some((l) => l.branch === branchName)) {
+    if (ctx.lanes.some((l) => l.branch === branchName)) {
       throw new Error(`Branch ${branchName} already has a lane.`);
     }
     if (!(await gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${branchName}`], primary.path))) {
@@ -87,7 +102,8 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
   if (!rel.startsWith('..') && !path.isAbsolute(rel) && !excludeText.split(/\r?\n/).includes(stamp)) {
     fs.writeFileSync(exclude, `${excludeText}${excludeText && !excludeText.endsWith('\n') ? '\n' : ''}${stamp}\n`);
   }
-  const base = String(startPoint || '').trim() || board.teamRef;
+  const base = String(startPoint || '').trim() || ctx.teamRef;
+  onProgress?.('Creating worktree…');
   if (existing) {
     await git(['worktree', 'add', folder, branchName], primary.path);
   } else {
@@ -97,29 +113,31 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
   try {
     const manifest = await loadManifest(manifestPath(primary.path));
     if (manifest) {
-      for (const rel of manifest.env.copy) {
-        const src = resolveContained(primary.path, rel, 'primary');
-        const dest = resolveContained(folder, rel, 'lane');
-        if (!fs.existsSync(src)) throw new Error(`env.copy source missing: ${rel}`);
+      if (manifest.env.copy.length) onProgress?.('Copying env…');
+      for (const relPath of manifest.env.copy) {
+        const src = resolveContained(primary.path, relPath, 'primary');
+        const dest = resolveContained(folder, relPath, 'lane');
+        if (!fs.existsSync(src)) throw new Error(`env.copy source missing: ${relPath}`);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.copyFileSync(src, dest);
       }
       if (manifest.setup) {
-        const after = await loadBoard(root);
+        onProgress?.('Running setup…');
+        const after = await resolveRepoContext(root);
         const lane = after.lanes.find((l) => path.resolve(l.path) === path.resolve(folder));
         const laneIndex = lane?.index ?? after.lanes.length - 1;
         const ports = resolvePorts(manifest, laneIndex);
         const offset = (manifest.ports?.offset ?? 0) * laneIndex;
-        const ctx = { offset, lane: laneIndex, port: ports, ports };
+        const ctxVars = { offset, lane: laneIndex, port: ports, ports };
         const env = {
           ...process.env,
           PLENUM_LANE: String(laneIndex),
           PLENUM_OFFSET: String(offset),
         };
         for (const [k, v] of Object.entries(manifest.env.set ?? {})) {
-          env[k] = renderTemplate(String(v), ctx);
+          env[k] = renderTemplate(String(v), ctxVars);
         }
-        await runSetup(renderTemplate(String(manifest.setup), ctx), folder, env);
+        await runSetup(renderTemplate(String(manifest.setup), ctxVars), folder, env);
       }
       writePreparedStamp(folder);
     }
@@ -128,7 +146,7 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
     if (!existing) await git(['branch', '-D', branchName], primary.path).catch(() => {});
     throw err;
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 /** Resolve `rel` under `base`; reject absolute paths and `..` escapes. */
@@ -167,12 +185,14 @@ function runSetup(command, cwd, env) {
 }
 
 export async function removeLane(root, laneIndex, { force = false } = {}) {
-  // Mutate gate must use Full tier — Light/Medium never authorize `safe`.
-  const board = await loadBoard(root, { tier: 'full' });
-  const lane = board.lanes.find((l) => l.index === laneIndex);
+  // Mutate gate must evaluate real `isPatchMerged` readiness (`local` or `full`).
+  const ctx = force
+    ? await resolveLaneContext(root, laneIndex)
+    : await loadBoard(root, { tier: 'local' });
+  const lane = force ? ctx.lane : ctx.lanes.find((l) => l.index === laneIndex);
   if (!lane) throw new Error('Lane not found.');
   if (lane.isPrimary) throw new Error('Can’t remove the protected checkout.');
-  if (lane.readiness !== 'safe' && !force) {
+  if (!force && lane.readiness !== 'safe') {
     const reasons = [];
     if (lane.dirty) reasons.push(`${lane.dirty} uncommitted file(s)`);
     if (lane.readiness === 'unmerged') reasons.push('branch not safely merged into the team branch');
@@ -180,13 +200,13 @@ export async function removeLane(root, laneIndex, { force = false } = {}) {
     throw new Error(`Not safe to remove: ${reasons.join('; ') || 'lane isn’t marked safe'}. Pass force to remove anyway.`);
   }
   // Auto-down if still running so worktree remove doesn't orphan processes/registry.
-  if (getProc(board.root, laneIndex)?.running) {
-    await down(board.root, laneIndex).catch(() => {});
+  if (getProc(ctx.root, laneIndex)?.running) {
+    await down(ctx.root, laneIndex).catch(() => {});
   }
   const args = ['worktree', 'remove', lane.path];
   if (force || lane.readiness !== 'safe') args.push('--force');
-  await git(args, board.root);
-  return loadBoard(root);
+  await git(args, ctx.root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 function laneOrPrimary(board, laneIndex) {
@@ -220,23 +240,21 @@ function dirtyHasStaged(code) {
 
 /** Stage paths into the index. Empty/omitted paths → every file with an unstaged side. */
 export async function stageLaneFiles(root, laneIndex, paths) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex, { needDirty: true });
   const status = await conflictStatusAt(lane.path);
   if (status.operation) throw new Error(`Can’t stage while ${status.operation} is in progress. Resolve conflicts first.`);
   const dirty = lane.dirtyFiles || [];
   const selected = (paths == null || (Array.isArray(paths) && paths.length === 0))
     ? dirty.filter((f) => dirtyHasUnstaged(f.code)).map((f) => f.path)
     : selectedDirtyPaths(lane, paths);
-  if (!selected.length) return board;
+  if (!selected.length) return postWorktreeBoard(root, lane.path);
   await git(['add', '--', ...selected], lane.path);
-  return loadBoard(root);
+  return postWorktreeBoard(root, lane.path);
 }
 
 /** Unstage paths from the index. Empty/omitted paths → every file with a staged side. */
 export async function unstageLaneFiles(root, laneIndex, paths) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex, { needDirty: true });
   const status = await conflictStatusAt(lane.path);
   if (status.operation) throw new Error(`Can’t unstage while ${status.operation} is in progress. Resolve conflicts first.`);
   const dirty = lane.dirtyFiles || [];
@@ -248,9 +266,9 @@ export async function unstageLaneFiles(root, laneIndex, paths) {
     const staged = new Set(dirty.filter((f) => dirtyHasStaged(f.code)).map((f) => f.path));
     selected = selected.filter((p) => staged.has(p));
   }
-  if (!selected.length) return board;
+  if (!selected.length) return postWorktreeBoard(root, lane.path, { hasDirtyHint: dirty.length > 0 ? true : null });
   await git(['restore', '--staged', '--', ...selected], lane.path);
-  return loadBoard(root);
+  return postWorktreeBoard(root, lane.path);
 }
 
 /**
@@ -260,8 +278,8 @@ export async function unstageLaneFiles(root, laneIndex, paths) {
  * - `paths` […] → path-scoped add + commit.
  */
 export async function commitLane(root, laneIndex, message, paths) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const needDirty = Array.isArray(paths) && paths.length > 0;
+  const { lane } = await resolveLaneContext(root, laneIndex, { needDirty });
   const status = await conflictStatusAt(lane.path);
   if (status.operation) throw new Error(`Can’t commit while ${status.operation} is in progress. Resolve conflicts first.`);
   const msg = (message || '').trim();
@@ -284,19 +302,18 @@ export async function commitLane(root, laneIndex, message, paths) {
     await git(['add', '--', ...selected], lane.path);
     await git(['commit', '-m', msg, '--', ...selected], lane.path);
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function revertLaneChanges(root, laneIndex, paths) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex, { needDirty: true });
   const selected = selectedDirtyPaths(lane, paths);
   if (!selected.length) throw new Error('Select at least one uncommitted file.');
   const tracked = selected.filter((file) => (lane.dirtyFiles || []).find((f) => f.path === file)?.code !== '??');
   const untracked = selected.filter((file) => (lane.dirtyFiles || []).find((f) => f.path === file)?.code === '??');
   if (tracked.length) await git(['restore', '--source=HEAD', '--staged', '--worktree', '--', ...tracked], lane.path);
   if (untracked.length) await git(['clean', '-f', '--', ...untracked], lane.path);
-  return loadBoard(root);
+  return postWorktreeBoard(root, lane.path);
 }
 
 /**
@@ -306,11 +323,12 @@ export async function revertLaneChanges(root, laneIndex, paths) {
  * Primary never force-pushes.
  */
 export async function pushLane(root, laneIndex, opts = {}) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex);
   const forceOpt = opts.forceWithLease === true ? 'lease' : opts?.force;
   const mode = normalizeForcePush(forceOpt);
   if (mode && lane.isPrimary) throw new Error('Protected primary never force-pushes.');
+  const onProgress = typeof opts?.onProgress === 'function' ? opts.onProgress : null;
+  onProgress?.('Pushing to origin…');
   // Never default feature lanes to lease — Push must stay a plain git push.
   const flags = forcePushFlags(mode, { defaultLease: false });
   try {
@@ -322,21 +340,20 @@ export async function pushLane(root, laneIndex, opts = {}) {
       throw annotatePushReject(e2, lane.branch || 'HEAD', { force: mode });
     }
   }
-  return loadBoard(root);
+  return postRemoteBoard(root);
 }
 
 /** Push every local branch (`git push --all`). Explicit sheet/palette only. */
 export async function pushAllBranches(root, laneIndex) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex);
   await git(['push', '--all'], lane.path);
-  return loadBoard(root);
+  return postRemoteBoard(root);
 }
 
 export async function pullLane(root, laneIndex, opts = {}) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
-  const ref = lane.isPrimary ? board.teamBranch : lane.branch;
+  const ctx = await resolveLaneContext(root, laneIndex, { needDirty: true, needTeam: true });
+  const { lane } = ctx;
+  const ref = lane.isPrimary ? ctx.teamBranch : lane.branch;
   if (!ref) throw new Error('Can’t pull a detached HEAD.');
   const mode = String(opts?.mode || 'ff-only').toLowerCase();
   if (lane.isPrimary && mode !== 'ff-only') {
@@ -356,7 +373,7 @@ export async function pullLane(root, laneIndex, opts = {}) {
     // Feature rebase/merge pulls the team tip into the current branch; ff-only
     // still tracks the lane's own upstream ref when present.
     const upstream = (mode === 'rebase' || mode === 'merge') && !lane.isPrimary
-      ? board.teamBranch
+      ? ctx.teamBranch
       : ref;
     const pullArgs = mode === 'ff-only'
       ? ['pull', '--ff-only', 'origin', upstream]
@@ -394,14 +411,15 @@ export async function pullLane(root, laneIndex, opts = {}) {
       }
     }
   }
-  return loadBoard(root);
+  return postRemoteBoard(root);
 }
 
-export async function rebaseLane(root, laneIndex, onto) {
-  const board = await loadBoard(root);
-  const lane = assertLane(board, laneIndex);
-  const target = String(onto || '').trim() || board.teamRef;
+export async function rebaseLane(root, laneIndex, onto, opts = {}) {
+  const ctx = await resolveLaneContext(root, laneIndex, { needTeam: true });
+  const lane = assertLaneObj(ctx.lane);
+  const target = String(onto || '').trim() || ctx.teamRef;
   if (target.startsWith('-') || target.includes('..')) throw new Error('Invalid rebase target.');
+  opts?.onProgress?.('Rebasing…');
   try {
     await git(['rebase', target], lane.path);
   } catch (e) {
@@ -416,7 +434,7 @@ export async function rebaseLane(root, laneIndex, onto) {
     }
     throw e;
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 function assertBranchName(name, label = 'Branch') {
@@ -455,27 +473,27 @@ async function ensureLocalBranch(cwd, branch) {
  * Remote-only names (`origin/foo`) just refresh the remote-tracking tip via fetch.
  */
 export async function updateBranchFromRemote(root, { branch } = {}) {
-  const board = await loadBoard(root);
+  const ctx = await resolveRepoContext(root);
   let name = assertBranchName(branch);
   if (name.startsWith('origin/')) {
     const short = name.slice('origin/'.length);
     if (!short) throw new Error('Invalid branch name.');
-    await git(['fetch', 'origin', short], board.root);
-    return loadBoard(root);
+    await git(['fetch', 'origin', short], ctx.root);
+    return postRemoteBoard(root);
   }
-  const holder = board.lanes.find((l) => l.branch === name);
+  const holder = ctx.lanes.find((l) => l.branch === name);
   if (holder) {
     throw new Error(`${name} is checked out in ${holder.isPrimary ? 'primary' : `lane ${holder.name}`}. Pull there instead.`);
   }
-  if (!(await gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${name}`], board.root))) {
+  if (!(await gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${name}`], ctx.root))) {
     throw new Error(`Local branch ${name} not found.`);
   }
-  if (!(await gitOk(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${name}`], board.root))) {
+  if (!(await gitOk(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${name}`], ctx.root))) {
     throw new Error(`No origin/${name}. Fetch or set upstream first.`);
   }
   // `src:dst` without + is fast-forward only - refuses diverge.
   try {
-    await git(['fetch', 'origin', `${name}:${name}`], board.root);
+    await git(['fetch', 'origin', `${name}:${name}`], ctx.root);
   } catch (e) {
     const msg = e?.message || String(e);
     if (/non-fast-forward|rejected|failed to update/i.test(msg)) {
@@ -483,25 +501,25 @@ export async function updateBranchFromRemote(root, { branch } = {}) {
     }
     throw e;
   }
-  return loadBoard(root);
+  return postRemoteBoard(root);
 }
 
 /** Push a local tip to origin (no checkout required). Sets upstream on first push. */
 export async function pushBranchToRemote(root, { branch, force } = {}) {
-  const board = await loadBoard(root);
+  const ctx = await resolveRepoContext(root);
   const name = assertBranchName(branch);
   if (name.startsWith('origin/')) throw new Error('That tip is already on origin. Nothing to push.');
-  if (!(await gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${name}`], board.root))) {
+  if (!(await gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${name}`], ctx.root))) {
     throw new Error(`Local branch ${name} not found.`);
   }
   const mode = normalizeForcePush(force);
   const flags = forcePushFlags(mode, { defaultLease: false });
   try {
-    await git(['push', ...flags, '-u', 'origin', name], board.root);
+    await git(['push', ...flags, '-u', 'origin', name], ctx.root);
   } catch (e) {
     throw annotatePushReject(e, name, { force: mode });
   }
-  return loadBoard(root);
+  return postRemoteBoard(root);
 }
 
 function normalizeForcePush(force) {
@@ -537,23 +555,25 @@ function annotatePushReject(err, name, { force } = {}) {
 
 /** Check out a branch in the chosen worktree (lane or primary). Open as lane is separate.
  * Dirty trees auto-stash then pop so a switch never dead-ends on uncommitted work (#136). */
-export async function checkoutBranch(root, { branch, laneIndex = 0 } = {}) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex);
-  if (!lane) throw new Error('Lane not found.');
-  const local = await ensureLocalBranch(board.root, branch);
-  const holder = board.lanes.find((l) => l.branch === local);
+export async function checkoutBranch(root, { branch, laneIndex = 0, onProgress } = {}) {
+  const ctx = await resolveLaneContext(root, laneIndex, { needDirty: true });
+  const { lane } = ctx;
+  const local = await ensureLocalBranch(ctx.root, branch);
+  const holder = ctx.lanes.find((l) => l.branch === local);
   if (holder && holder.index !== lane.index) {
     throw new Error(`${local} is already checked out in ${holder.isPrimary ? 'primary' : `lane ${holder.name}`}. Select that worktree.`);
   }
-  if (lane.branch === local) return board;
+  if (lane.branch === local) return loadBoard(root, { tier: 'local' });
   let stashed = false;
   if (lane.dirty) {
+    onProgress?.('Stashing…');
     await git(['stash', 'push', '-u', '-m', `plenum: switch ${lane.branch} → ${local}`], lane.path);
     stashed = true;
   }
+  onProgress?.('Switching branch…');
   await git(['checkout', local], lane.path);
   if (stashed) {
+    onProgress?.('Restoring stash…');
     try {
       const snap = await undo.snapshotLane(root, lane.index);
       rememberStashSnap(lane.path, snap);
@@ -566,54 +586,58 @@ export async function checkoutBranch(root, { branch, laneIndex = 0 } = {}) {
       // Checkout already landed. Leave the stash entry for Pop stash / conflict walk.
     }
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function renameBranch(root, from, to) {
-  const board = await loadBoard(root);
+  const ctx = await resolveRepoContext(root, { needTeam: true });
   const src = assertBranchName(from, 'Current branch');
   const dest = assertBranchName(to, 'New branch');
-  if (src === board.teamBranch) throw new Error(`Cannot rename team branch ${board.teamBranch}.`);
-  if (src === dest) return board;
-  if (await gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${dest}`], board.root)) {
+  if (src === ctx.teamBranch) throw new Error(`Cannot rename team branch ${ctx.teamBranch}.`);
+  if (src === dest) return loadBoard(root, { tier: 'local' });
+  if (await gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${dest}`], ctx.root)) {
     throw new Error(`Branch ${dest} already exists.`);
   }
   // Rename works from any worktree; prefer primary path.
-  await git(['branch', '-m', src, dest], board.root);
-  return loadBoard(root);
+  await git(['branch', '-m', src, dest], ctx.root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function deleteBranch(root, name, { force = false, remote = false } = {}) {
-  const board = await loadBoard(root);
+  const ctx = await resolveRepoContext(root, { needTeam: true });
   let ref = assertBranchName(name);
   if (remote || ref.startsWith('origin/')) {
     const short = ref.startsWith('origin/') ? ref.slice(7) : ref;
-    if (short === board.teamBranch) throw new Error(`Cannot delete remote team branch ${short}.`);
-    await git(['push', 'origin', '--delete', short], board.root);
-    return loadBoard(root);
+    if (short === ctx.teamBranch) throw new Error(`Cannot delete remote team branch ${short}.`);
+    await git(['push', 'origin', '--delete', short], ctx.root);
+    return postRemoteBoard(root);
   }
-  if (ref === board.teamBranch) throw new Error(`Cannot delete team branch ${ref}.`);
-  const holder = board.lanes.find((l) => l.branch === ref);
+  if (ref === ctx.teamBranch) throw new Error(`Cannot delete team branch ${ref}.`);
+  const holder = ctx.lanes.find((l) => l.branch === ref);
   if (holder) throw new Error(`Branch ${ref} is checked out in ${holder.isPrimary ? 'primary' : `lane ${holder.name}`}.`);
-  await git(['branch', force ? '-D' : '-d', ref], board.root);
-  return loadBoard(root);
+  await git(['branch', force ? '-D' : '-d', ref], ctx.root);
+  return loadBoard(root, { tier: 'local' });
 }
 
-export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into } = {}) {
-  const board = await loadBoard(root);
-  const lane = assertLane(board, laneIndex);
-  const targetName = String(into || '').trim() || board.teamBranch;
-  let target = board.lanes.find((l) => l.branch === targetName || l.name === targetName);
+export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into, onProgress, skipLoadBoard = false } = {}) {
+  const ctx = await resolveLaneContext(root, laneIndex, { needTeam: true });
+  const lane = assertLaneObj(ctx.lane);
+  const targetName = String(into || '').trim() || ctx.teamBranch;
+  let target = ctx.lanes.find((l) => l.branch === targetName || l.name === targetName);
   // Default Finish/merge into Protected’s checkout when the tip isn’t open elsewhere.
-  if (!target && targetName === board.teamBranch) target = board.lanes[0];
+  if (!target && targetName === ctx.teamBranch) target = ctx.lanes[0];
   if (!target) {
     throw new Error(`No worktree checked out for ${targetName}. Open that branch first.`);
   }
   if (target.index === lane.index) throw new Error('Cannot merge a lane into itself.');
-  if (target.dirty) throw new Error(`${targetName} has uncommitted work. Clean it before merging.`);
-  if (lane.dirty) throw new Error('Lane has uncommitted work.');
-  if (target.isPrimary && targetName === board.teamBranch && !target.onTeamBranch) {
-    throw new Error(`Primary must be on ${board.teamBranch} before merging.`);
+  const [targetDirty, laneDirty] = await Promise.all([
+    hasAnyDirty(target.path),
+    hasAnyDirty(lane.path),
+  ]);
+  if (targetDirty) throw new Error(`${targetName} has uncommitted work. Clean it before merging.`);
+  if (laneDirty) throw new Error('Lane has uncommitted work.');
+  if (target.isPrimary && targetName === ctx.teamBranch && target.branch !== ctx.teamBranch) {
+    throw new Error(`Primary must be on ${ctx.teamBranch} before merging.`);
   }
   let args;
   if (mode === 'ff') {
@@ -625,6 +649,7 @@ export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into 
   } else {
     args = ['merge', '--no-ff', '-m', `Merge branch '${lane.branch}'`, lane.branch];
   }
+  onProgress?.('Merging…');
   try {
     await git(args, target.path);
   } catch (e) {
@@ -639,34 +664,34 @@ export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into 
     }
     throw e;
   }
-  return loadBoard(root);
+  return skipLoadBoard ? null : loadBoard(root, { tier: 'local' });
 }
 
 /** Merge → stop → remove. `remove: false` keeps the worktree after merge. */
-export async function finishLane(root, laneIndex, { mode = 'merge', into, remove = true } = {}) {
-  const before = await loadBoard(root);
-  const lane = before.lanes.find((l) => l.index === laneIndex);
-  if (!lane) throw new Error('Lane not found.');
+export async function finishLane(root, laneIndex, { mode = 'merge', into, remove = true, onProgress } = {}) {
+  const { lane } = await resolveLaneContext(root, laneIndex);
   const branch = lane.branch;
   const lanePath = lane.path;
-  let board = await mergeLaneIntoMain(root, laneIndex, { mode, into });
-  const still = board.lanes.find((l) => path.resolve(l.path) === path.resolve(lanePath) || l.branch === branch);
+  await mergeLaneIntoMain(root, laneIndex, { mode, into, onProgress, skipLoadBoard: true });
+  const after = await resolveRepoContext(root);
+  const still = after.lanes.find((l) => path.resolve(l.path) === path.resolve(lanePath) || l.branch === branch);
   const idx = still?.index ?? laneIndex;
-  if (still && getProc(board.root, idx)?.running) {
-    await down(board.root, idx).catch(() => {});
+  if (still && getProc(after.root, idx)?.running) {
+    onProgress?.('Stopping lane…');
+    await down(after.root, idx).catch(() => {});
   }
   if (remove && still && !still.isPrimary) {
-    board = await removeLane(root, still.index, { force: true });
+    onProgress?.('Removing lane…');
+    return removeLane(root, still.index, { force: true });
   }
-  return board;
+  return loadBoard(root, { tier: 'local' });
 }
 
 /** Re-apply env.copy + setup for an existing worktree (Repair / Open as lane). */
 export async function repairLane(root, laneIndex) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex);
-  if (!lane) throw new Error('Lane not found.');
-  const primary = board.lanes[0];
+  const ctx = await resolveLaneContext(root, laneIndex);
+  const { lane } = ctx;
+  const primary = ctx.lanes[0];
   const manifest = await loadManifest(manifestPath(primary.path));
   if (!manifest) throw new Error('No .plenum/lane.yaml — run Lane setup first.');
   for (const rel of manifest.env.copy) {
@@ -679,19 +704,19 @@ export async function repairLane(root, laneIndex) {
   if (manifest.setup) {
     const ports = resolvePorts(manifest, laneIndex);
     const offset = (manifest.ports?.offset ?? 0) * laneIndex;
-    const ctx = { offset, lane: laneIndex, port: ports, ports };
+    const ctxVars = { offset, lane: laneIndex, port: ports, ports };
     const env = {
       ...process.env,
       PLENUM_LANE: String(laneIndex),
       PLENUM_OFFSET: String(offset),
     };
     for (const [k, v] of Object.entries(manifest.env.set ?? {})) {
-      env[k] = renderTemplate(String(v), ctx);
+      env[k] = renderTemplate(String(v), ctxVars);
     }
-    await runSetup(renderTemplate(String(manifest.setup), ctx), lane.path, env);
+    await runSetup(renderTemplate(String(manifest.setup), ctxVars), lane.path, env);
   }
   writePreparedStamp(lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function listConflicts(cwd) {
@@ -702,10 +727,9 @@ export { conflictStatusAt };
 
 export async function conflictStatus(root, laneIndex, conflictRoot) {
   if (conflictRoot) return conflictStatusAt(path.resolve(conflictRoot));
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex);
-  if (!lane) throw new Error('Lane not found.');
-  for (const candidate of [lane.path, board.lanes[0].path]) {
+  const ctx = await resolveLaneContext(root, laneIndex);
+  const { lane } = ctx;
+  for (const candidate of [lane.path, ctx.lanes[0].path]) {
     const status = await conflictStatusAt(candidate);
     if (status.operation || status.conflicts.length) return status;
   }
@@ -744,13 +768,13 @@ export async function conflictContinue(root, laneIndex, conflictRoot) {
     }
     throw e;
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function conflictAbort(root, laneIndex, conflictRoot) {
   const status = await conflictStatus(root, laneIndex, conflictRoot);
   await conflictAbortAt(status.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function conflictSkip(root, laneIndex, conflictRoot) {
@@ -769,21 +793,19 @@ export async function conflictSkip(root, laneIndex, conflictRoot) {
     }
     throw e;
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function stashLane(root, laneIndex) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex, { needDirty: true });
   if (!lane.dirty) throw new Error('Nothing to stash.');
   await git(['stash', 'push', '-u', '-m', `plenum: ${lane.name}`], lane.path);
-  return loadBoard(root);
+  return postWorktreeBoard(root, lane.path);
 }
 
 async function applyStashRef(root, laneIndex, ref, { pop }) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
-  if (!board.stashCount) throw new Error(pop ? 'No stash to pop.' : 'No stash to apply.');
+  const { lane } = await resolveLaneContext(root, laneIndex);
+  if (!(await hasAnyStash(lane.path))) throw new Error(pop ? 'No stash to pop.' : 'No stash to apply.');
   const target = String(ref || 'stash@{0}').trim();
   if (!/^stash@\{\d+\}$/.test(target)) throw new Error('Invalid stash ref.');
   const snap = await undo.snapshotLane(root, lane.index);
@@ -799,7 +821,7 @@ async function applyStashRef(root, laneIndex, ref, { pop }) {
     throw e;
   }
   rememberStashSnap(lane.path, null);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function stashPopLane(root, laneIndex, ref = 'stash@{0}') {
@@ -811,26 +833,24 @@ export async function stashApplyLane(root, laneIndex, ref = 'stash@{0}') {
 }
 
 export async function stashDropLane(root, laneIndex, ref = 'stash@{0}') {
-  const board = await loadBoard(root);
-  laneOrPrimary(board, laneIndex);
-  if (!board.stashCount) throw new Error('No stash to drop.');
+  const ctx = await resolveLaneContext(root, laneIndex);
+  if (!(await hasAnyStash(ctx.lanes[0].path))) throw new Error('No stash to drop.');
   const target = String(ref || 'stash@{0}').trim();
   if (!/^stash@\{\d+\}$/.test(target)) throw new Error('Invalid stash ref.');
-  await git(['stash', 'drop', target], board.lanes[0].path);
-  return loadBoard(root);
+  await git(['stash', 'drop', target], ctx.lanes[0].path);
+  return loadBoard(root, { tier: 'light' });
 }
 
 export async function stashClearLane(root, laneIndex) {
-  const board = await loadBoard(root);
-  laneOrPrimary(board, laneIndex);
-  if (!board.stashCount) throw new Error('No stash to clear.');
-  await git(['stash', 'clear'], board.lanes[0].path);
-  return loadBoard(root);
+  const ctx = await resolveLaneContext(root, laneIndex);
+  if (!(await hasAnyStash(ctx.lanes[0].path))) throw new Error('No stash to clear.');
+  await git(['stash', 'clear'], ctx.lanes[0].path);
+  return loadBoard(root, { tier: 'light' });
 }
 
 export async function stashShow(root, ref = 'stash@{0}') {
-  const board = await loadBoard(root);
-  const cwd = board.lanes[0]?.path || root;
+  const ctx = await resolveRepoContext(root);
+  const cwd = ctx.lanes[0]?.path || root;
   const target = String(ref || 'stash@{0}').trim();
   if (!/^stash@\{\d+\}$/.test(target)) throw new Error('Invalid stash ref.');
   let nameStatus = '';
@@ -857,8 +877,7 @@ async function tipOnRemote(cwd, tip) {
 }
 
 export async function amendLane(root, laneIndex, { message = '', noEdit = false } = {}) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex);
   const tip = (await git(['rev-parse', 'HEAD'], lane.path)).trim();
   const published = await tipOnRemote(lane.path, tip);
   if (lane.isPrimary && published) {
@@ -871,14 +890,13 @@ export async function amendLane(root, laneIndex, { message = '', noEdit = false 
     if (!msg) throw new Error('Amend message required.');
     await git(['commit', '--amend', '-m', msg], lane.path);
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function resetLane(root, laneIndex, { sha, mode = 'mixed', ackHard = false } = {}) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
-  const target = assertSha(sha);
   const m = String(mode || 'mixed').toLowerCase();
+  const { lane } = await resolveLaneContext(root, laneIndex, { needDirty: m === 'hard' && !ackHard });
+  const target = assertSha(sha);
   if (!RESET_MODES.has(m)) throw new Error('Invalid reset mode.');
   const tip = (await git(['rev-parse', 'HEAD'], lane.path)).trim();
   const published = await tipOnRemote(lane.path, tip);
@@ -891,12 +909,11 @@ export async function resetLane(root, laneIndex, { sha, mode = 'mixed', ackHard 
   }
   await undo.rememberReset(root, lane.index, { mode: m });
   await git(['reset', `--${m}`, target], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function revertCommitLane(root, laneIndex, sha) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex);
   const target = assertSha(sha);
   try {
     await git(['-c', 'core.editor=true', 'revert', '--no-edit', target], lane.path);
@@ -907,12 +924,11 @@ export async function revertCommitLane(root, laneIndex, sha) {
     }
     throw e;
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function cherryPickLane(root, laneIndex, sha) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex);
   if (!lane.branch) throw new Error('Detach or create a branch before cherry-picking.');
   const target = assertSha(sha);
   try {
@@ -924,32 +940,30 @@ export async function cherryPickLane(root, laneIndex, sha) {
     }
     throw e;
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function checkoutCommitLane(root, laneIndex, sha) {
-  const board = await loadBoard(root);
-  const lane = assertLane(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex);
+  assertLaneObj(lane);
   const target = assertSha(sha);
   await git(['checkout', '--detach', target], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function branchAtCommit(root, laneIndex, { sha, name, checkout = true } = {}) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex);
   const target = assertSha(sha);
   const branch = assertBranchName(name);
   await git(['branch', branch, target], lane.path);
   if (checkout) await git(['checkout', branch], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function copyBranchLane(root, laneIndex, { name, sha } = {}) {
-  const board = await loadBoard(root);
-  const lane = laneOrPrimary(board, laneIndex);
+  const { lane } = await resolveLaneContext(root, laneIndex);
   const branch = assertBranchName(name);
   const tip = sha ? assertSha(sha) : (lane.head || (await git(['rev-parse', 'HEAD'], lane.path)).trim());
   await git(['branch', branch, tip], lane.path);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }

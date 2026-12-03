@@ -6,8 +6,53 @@ import path from 'node:path';
  * commits / checkouts / index changes land — even when Plenum is in the background (#99).
  */
 
-const watchers = new Map(); // root → { watchers: FSWatcher[], timer, onChange }
-const DEBOUNCE_MS = 350;
+const watchers = new Map(); // root → { key, watchers: FSWatcher[], timer, onChange }
+const suppressions = new Map(); // resolvedRoot → { count, cooldownUntil }
+export const DEBOUNCE_MS = 350;
+
+function rootKey(root) {
+  return path.resolve(String(root || ''));
+}
+
+export function isWatchSuppressed(root, now = Date.now()) {
+  if (!root) return false;
+  const s = suppressions.get(rootKey(root));
+  if (!s) return false;
+  return s.count > 0 || now < s.cooldownUntil;
+}
+
+/** Suppress `repo.changed` notifications for `root` while Plenum owns a git mutation. */
+export function suppressWatch(root) {
+  if (!root) return;
+  const key = rootKey(root);
+  const cur = suppressions.get(key) || { count: 0, cooldownUntil: 0 };
+  cur.count += 1;
+  suppressions.set(key, cur);
+  for (const entry of watchers.values()) {
+    if (entry.key === key && entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+  }
+}
+
+/** Release one suppression hold on `root` and enforce a cooldown >= DEBOUNCE_MS. */
+export function releaseWatch(root, cooldownMs = DEBOUNCE_MS, now = Date.now()) {
+  if (!root) return;
+  const key = rootKey(root);
+  const cur = suppressions.get(key);
+  if (!cur) return;
+  cur.count = Math.max(0, cur.count - 1);
+  if (cur.count === 0) {
+    const until = now + Math.max(0, Number(cooldownMs) || 0);
+    cur.cooldownUntil = Math.max(cur.cooldownUntil, until);
+  }
+}
+
+/** Tests only. */
+export function resetWatchSuppressions() {
+  suppressions.clear();
+}
 
 function gitDir(root) {
   const gitPath = path.join(root, '.git');
@@ -40,10 +85,17 @@ export function watchRepo(root, onChange) {
   const paths = watchPaths(root);
   if (!paths.length) return () => {};
 
-  const entry = { watchers: [], timer: null, onChange };
+  const entry = { key: rootKey(root), watchers: [], timer: null, onChange };
   const fire = () => {
+    if (isWatchSuppressed(root)) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+      return;
+    }
     clearTimeout(entry.timer);
     entry.timer = setTimeout(() => {
+      entry.timer = null;
+      if (isWatchSuppressed(root)) return;
       try { entry.onChange?.(root); } catch { /* swallow */ }
     }, DEBOUNCE_MS);
   };

@@ -7,9 +7,12 @@ import { loadRepoEnv } from './load-env.mjs';
 import { applyShellPath } from './shell-path.mjs';
 import { isPathUnderRepos } from './repo-favicon.mjs';
 import { loadStats } from './git/stats.mjs';
-import { loadBoard, loadCommitChanges, displayPath, setTeamBranch, setBaselines, assertOpenWorktree } from './git/board.mjs';
+import { loadBoard, postRemoteBoard, loadCommitChanges, displayPath, setTeamBranch, setBaselines, assertOpenWorktree, resolveLaneContext, clearBoardRefCache } from './git/board.mjs';
+import { probeOrigin, originSummaryFromUrl } from './git/remote-health.mjs';
+import { createBoardCoordinator } from './git/board-coord.mjs';
 import { loadBranchOverview } from './git/branch-overview.mjs';
-import { watchRepo, stopWatch, stopAllWatches } from './git/watch.mjs';
+import { watchRepo, stopWatch, stopAllWatches, suppressWatch, releaseWatch } from './git/watch.mjs';
+import { git } from './git/run.mjs';
 import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
 import * as ops from './git/ops.mjs';
 import * as undo from './git/undo.mjs';
@@ -268,7 +271,7 @@ function activePath() {
 
 ipcMain.handle('tabs.list', () => tabs.listTabs());
 ipcMain.handle('tabs.open', async (_e, repoPath) => {
-  const board = await loadBoard(expandHome(repoPath));
+  const board = await boardCoord.load(expandHome(repoPath), { tier: 'local' });
   const favicons = getPrefs(prefsDir()).tabFavicons !== false;
   ensureRepoWatch(board.root);
   return { store: tabs.openTab(board.root, board.repoName, { favicons }), board };
@@ -286,7 +289,7 @@ ipcMain.handle('tabs.close', async (_e, id) => {
   const store = tabs.closeTab(id);
   if (before?.path && !store.tabs.some((t) => t.path === before.path)) stopWatch(before.path);
   const tab = store.tabs.find((t) => t.id === store.activeId);
-  const board = tab ? await loadBoard(tab.path) : null;
+  const board = tab ? await boardCoord.load(tab.path, { tier: 'local' }) : null;
   if (tab?.path) ensureRepoWatch(tab.path);
   return { store, board };
 });
@@ -298,10 +301,10 @@ ipcMain.handle('tabs.reorder', (_e, orderedIds) => tabs.reorderTabs(orderedIds))
 ipcMain.handle('tabs.restore', (_e, snap, index) => tabs.restoreTab(snap, index));
 
 ipcMain.handle('undo.snapshot', (_e, ...args) => withRoot(undo.snapshotLane, ...args));
-ipcMain.handle('undo.restorePaths', (_e, ...args) => withRoot(undo.restorePaths, ...args));
-ipcMain.handle('undo.restoreLane', (_e, ...args) => withRoot(undo.restoreLane, ...args));
-ipcMain.handle('undo.uncommit', (_e, ...args) => withRoot(undo.uncommit, ...args));
-ipcMain.handle('undo.restoreBranch', (_e, ...args) => withRoot(undo.restoreBranch, ...args));
+ipcMain.handle('undo.restorePaths', (_e, ...args) => withMutatedRoot(undo.restorePaths, ...args));
+ipcMain.handle('undo.restoreLane', (_e, ...args) => withMutatedRoot(undo.restoreLane, ...args));
+ipcMain.handle('undo.uncommit', (_e, ...args) => withMutatedRoot(undo.uncommit, ...args));
+ipcMain.handle('undo.restoreBranch', (_e, ...args) => withMutatedRoot(undo.restoreBranch, ...args));
 
 const NATIVE_EDIT = new Set(['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll']);
 ipcMain.handle('edit.native', (e, cmd) => { if (NATIVE_EDIT.has(cmd)) e.sender[cmd](); });
@@ -468,54 +471,71 @@ ipcMain.handle('feedback.sendViaGh', async (_e, dir) => {
 });
 
 ipcMain.handle('stats.get', (_e, root, scope) => loadStats(root || activePath(), scope));
-/** In-flight board loads keyed by root+tier+historyLimit+fetch. Light never satisfies Full. */
-const boardInflight = new Map();
-function boardCacheKey(root, opts = {}) {
-  const tier = opts.tier === 'light' || opts.tier === 'medium' ? opts.tier : 'full';
-  const limit = Math.max(50, Math.min(5000, Number(opts.historyLimit) || 120));
-  return `${path.resolve(root)}|${tier}|${limit}|${opts.fetch ? 1 : 0}`;
-}
+const boardCoord = createBoardCoordinator({
+  loader: loadBoard,
+  onSuppress: suppressWatch,
+  onRelease: releaseWatch,
+  onInvalidate: clearBoardRefCache,
+});
+
 ipcMain.handle('board.get', async (_e, root, opts) => {
   const repo = root || activePath();
   if (!repo) throw new Error('No repository open.');
-  const o = { ...(opts || {}) };
-  if (!o.tier) o.tier = 'full';
-  const key = boardCacheKey(repo, o);
-  // If a Full for this root+limit is already running, Light/Medium waiters can share it.
-  if (o.tier !== 'full') {
-    const fullKey = boardCacheKey(repo, { ...o, tier: 'full' });
-    if (boardInflight.has(fullKey)) {
-      const board = await boardInflight.get(fullKey);
-      if (board?.root) ensureRepoWatch(board.root);
-      return board;
-    }
-  }
-  if (boardInflight.has(key)) return boardInflight.get(key);
-  const pending = loadBoard(repo, o)
-    .then((board) => {
-      if (board?.root) ensureRepoWatch(board.root);
-      return board;
-    })
-    .finally(() => {
-      if (boardInflight.get(key) === pending) boardInflight.delete(key);
-    });
-  boardInflight.set(key, pending);
-  return pending;
+  const board = await boardCoord.load(repo, opts || {});
+  if (board?.root) ensureRepoWatch(board.root);
+  return board;
 });
 ipcMain.handle('repo.setTeamBranch', async (_e, name, rootArg) => {
   const root = tabRoot(rootArg);
   if (!root) throw new Error('No repository open.');
-  return setTeamBranch(root, name);
+  return boardCoord.withMutation(root, () => setTeamBranch(root, name));
 });
 ipcMain.handle('repo.setBaselines', async (_e, names, rootArg) => {
   const root = tabRoot(rootArg);
   if (!root) throw new Error('No repository open.');
-  return setBaselines(root, names);
+  return boardCoord.withMutation(root, () => setBaselines(root, names));
 });
 ipcMain.handle('repo.refresh', async (_e, opts) => {
   const p = activePath();
   if (!p) return null;
-  return loadBoard(p, opts || {});
+  const board = await boardCoord.load(p, opts || {});
+  if (board?.root) ensureRepoWatch(board.root);
+  return board;
+});
+/** Non-blocking background fetch: updates remote refs and only loads board if refs moved. */
+ipcMain.handle('repo.fetch', async (_e, rootArg, opts) => {
+  const root = tabRoot(rootArg);
+  if (!root) return { changed: false };
+  return boardCoord.withMutation(root, async () => {
+    const readRefs = () => git(['for-each-ref', 'refs/remotes/origin', '--format=%(refname)%09%(objectname)'], root).catch(() => '');
+    const before = await readRefs();
+    try {
+      await Promise.race([
+        git(['fetch', '--prune', '--quiet', 'origin'], root),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('fetch timeout')), 15000)),
+      ]);
+    } catch {
+      if (opts?.checkOrigin) {
+        const origin = await probeOrigin(root).catch(() => null);
+        return { changed: false, origin };
+      }
+      return { changed: false };
+    }
+    const after = await readRefs();
+    if (before === after) {
+      if (opts?.checkOrigin) {
+        const url = (await git(['remote', 'get-url', 'origin'], root).catch(() => '')).trim();
+        return {
+          changed: false,
+          origin: originSummaryFromUrl(url, url ? 'ok' : 'none', url ? '' : 'No origin remote set.'),
+        };
+      }
+      return { changed: false };
+    }
+    const board = await postRemoteBoard(root, { historyLimit: opts?.historyLimit });
+    if (board?.root) ensureRepoWatch(board.root);
+    return { changed: true, board };
+  });
 });
 /** Active tab, or another open tab's root (Settings > Repository / Lane setup). Never an arbitrary path. */
 function tabRoot(root) {
@@ -543,8 +563,10 @@ ipcMain.handle('repo.doctor', async (_e, rootArg) => {
 ipcMain.handle('repo.acceptManifest', async (_e, yaml, rootArg) => {
   const root = tabRoot(rootArg);
   if (!root) throw new Error('No repository open.');
-  await acceptManifest(root, yaml);
-  return loadBoard(root);
+  return boardCoord.withMutation(root, async () => {
+    await acceptManifest(root, yaml);
+    return boardCoord.load(root);
+  });
 });
 ipcMain.handle('repo.getManifest', async (_e, rootArg) => {
   const root = tabRoot(rootArg);
@@ -554,8 +576,10 @@ ipcMain.handle('repo.getManifest', async (_e, rootArg) => {
 ipcMain.handle('repo.writeManifest', async (_e, obj, rootArg) => {
   const root = tabRoot(rootArg);
   if (!root) throw new Error('No repository open.');
-  await writeManifest(root, obj || {});
-  return loadBoard(root);
+  return boardCoord.withMutation(root, async () => {
+    await writeManifest(root, obj || {});
+    return boardCoord.load(root);
+  });
 });
 ipcMain.handle('repo.allowlistPort', async (_e, entry, rootArg) => {
   const root = tabRoot(rootArg);
@@ -637,10 +661,22 @@ async function withRoot(fn, ...args) {
   return fn(root, ...rest);
 }
 
-ipcMain.handle('lane.create', (_e, ...args) => withRoot((root, p) => {
+async function withMutatedRoot(fn, ...args) {
+  const { root, args: rest } = takePinnedRoot(args);
+  if (!root) throw new Error('No repository open.');
+  return boardCoord.withMutation(root, () => fn(root, ...rest));
+}
+
+function progressSender(e, act, root) {
+  return (phase) => {
+    try { e.sender.send('op.progress', { act, phase, root }); } catch { /* gone */ }
+  };
+}
+
+ipcMain.handle('lane.create', (e, ...args) => withMutatedRoot((root, p) => {
   const prefs = getPrefs(prefsDir());
   const lanesFolder = expandHome(prefs.repoOverrides?.[root]?.lanesFolder || prefs.defaultLanesFolder);
-  return ops.createLane(root, { ...p, lanesFolder });
+  return ops.createLane(root, { ...p, lanesFolder, onProgress: progressSender(e, 'create', root) });
 }, ...args));
 async function accountsList() {
   return {
@@ -674,43 +710,49 @@ ipcMain.handle('accounts.removeHttps', async (_e, { host, username }) => {
 ipcMain.handle('accounts.list', accountsList);
 ipcMain.handle('git.identity.get', () => getIdentity(activePath()));
 ipcMain.handle('git.identity.set', (_e, payload) => setIdentity(activePath(), payload || {}));
-ipcMain.handle('lane.remove', (_e, ...args) => withRoot(async (root, idx, opts) => {
-  const lane = (await loadBoard(root)).lanes.find((l) => l.index === idx);
+ipcMain.handle('lane.remove', (_e, ...args) => withMutatedRoot(async (root, idx, opts) => {
+  const { lane } = await resolveLaneContext(root, idx);
   const board = await ops.removeLane(root, idx, opts);
   if (lane) undo.rememberLane(root, lane);
   return board;
 }, ...args));
-ipcMain.handle('lane.commit', (_e, ...args) => withRoot(ops.commitLane, ...args));
-ipcMain.handle('lane.stage', (_e, ...args) => withRoot(ops.stageLaneFiles, ...args));
-ipcMain.handle('lane.unstage', (_e, ...args) => withRoot(ops.unstageLaneFiles, ...args));
-ipcMain.handle('lane.revert', (_e, ...args) => withRoot(ops.revertLaneChanges, ...args));
-ipcMain.handle('lane.push', (_e, ...args) => withRoot(ops.pushLane, ...args));
+ipcMain.handle('lane.commit', (_e, ...args) => withMutatedRoot(ops.commitLane, ...args));
+ipcMain.handle('lane.stage', (_e, ...args) => withMutatedRoot(ops.stageLaneFiles, ...args));
+ipcMain.handle('lane.unstage', (_e, ...args) => withMutatedRoot(ops.unstageLaneFiles, ...args));
+ipcMain.handle('lane.revert', (_e, ...args) => withMutatedRoot(ops.revertLaneChanges, ...args));
+ipcMain.handle('lane.push', (e, ...args) => withMutatedRoot((root, laneIndex, opts) => ops.pushLane(root, laneIndex, {
+  ...(opts && typeof opts === 'object' ? opts : {}),
+  onProgress: progressSender(e, 'push', root),
+}), ...args));
 ipcMain.handle('lane.pull', async (e, ...args) => {
   try {
-    return await withRoot((root, laneIndex, opts) => ops.pullLane(root, laneIndex, {
+    return await withMutatedRoot((root, laneIndex, opts) => ops.pullLane(root, laneIndex, {
       ...(opts && typeof opts === 'object' ? opts : {}),
-      onProgress: (phase) => {
-        try { e.sender.send('op.progress', { act: 'pull', phase }); } catch { /* gone */ }
-      },
+      onProgress: progressSender(e, 'pull', root),
     }), ...args);
   } catch (err) {
     if (err.code === 'CONFLICT') return { conflict: true, conflicts: err.conflicts, operation: err.operation, conflictRoot: err.conflictRoot };
     throw err;
   }
 });
-ipcMain.handle('lane.rebase', async (_e, ...args) => {
+ipcMain.handle('lane.rebase', async (e, ...args) => {
   try {
-    return await withRoot(ops.rebaseLane, ...args);
-  } catch (e) {
-    if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
-    throw e;
+    return await withMutatedRoot((root, laneIndex, onto) => ops.rebaseLane(root, laneIndex, onto, {
+      onProgress: progressSender(e, 'rebase', root),
+    }), ...args);
+  } catch (err) {
+    if (err.code === 'CONFLICT') return { conflict: true, conflicts: err.conflicts, operation: err.operation, conflictRoot: err.conflictRoot };
+    throw err;
   }
 });
-ipcMain.handle('branch.checkout', (_e, ...args) => withRoot((root, payload) => ops.checkoutBranch(root, payload || {}), ...args));
-ipcMain.handle('branch.update', (_e, ...args) => withRoot((root, payload) => ops.updateBranchFromRemote(root, payload || {}), ...args));
-ipcMain.handle('branch.push', (_e, ...args) => withRoot((root, payload) => ops.pushBranchToRemote(root, payload || {}), ...args));
-ipcMain.handle('branch.rename', (_e, ...args) => withRoot(ops.renameBranch, ...args));
-ipcMain.handle('branch.delete', (_e, ...args) => withRoot(ops.deleteBranch, ...args));
+ipcMain.handle('branch.checkout', (e, ...args) => withMutatedRoot((root, payload) => ops.checkoutBranch(root, {
+  ...(payload || {}),
+  onProgress: progressSender(e, 'checkout', root),
+}), ...args));
+ipcMain.handle('branch.update', (_e, ...args) => withMutatedRoot((root, payload) => ops.updateBranchFromRemote(root, payload || {}), ...args));
+ipcMain.handle('branch.push', (_e, ...args) => withMutatedRoot((root, payload) => ops.pushBranchToRemote(root, payload || {}), ...args));
+ipcMain.handle('branch.rename', (_e, ...args) => withMutatedRoot(ops.renameBranch, ...args));
+ipcMain.handle('branch.delete', (_e, ...args) => withMutatedRoot(ops.deleteBranch, ...args));
 ipcMain.handle('branch.overview', (_e, ...args) => withRoot((root, payload = {}) => loadBranchOverview(root, {
   branch: payload.branch,
   vs: payload.vs,
@@ -719,36 +761,42 @@ ipcMain.handle('branch.overview', (_e, ...args) => withRoot((root, payload = {})
   primaryBranch: payload.primaryBranch,
   laneBranches: payload.laneBranches,
 }), ...args));
-ipcMain.handle('lane.merge', async (_e, ...args) => {
+ipcMain.handle('lane.merge', async (e, ...args) => {
   try {
-    return await withRoot(ops.mergeLaneIntoMain, ...args);
-  } catch (e) {
-    if (e.code === 'CONFLICT') {
-      return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
+    return await withMutatedRoot((root, laneIndex, opts) => ops.mergeLaneIntoMain(root, laneIndex, {
+      ...(opts && typeof opts === 'object' ? opts : {}),
+      onProgress: progressSender(e, 'merge', root),
+    }), ...args);
+  } catch (err) {
+    if (err.code === 'CONFLICT') {
+      return { conflict: true, conflicts: err.conflicts, operation: err.operation, conflictRoot: err.conflictRoot };
     }
-    throw e;
+    throw err;
   }
 });
-ipcMain.handle('lane.finish', async (_e, ...args) => {
+ipcMain.handle('lane.finish', async (e, ...args) => {
   try {
-    return await withRoot(ops.finishLane, ...args);
-  } catch (e) {
-    if (e.code === 'CONFLICT') {
-      return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
+    return await withMutatedRoot((root, laneIndex, opts) => ops.finishLane(root, laneIndex, {
+      ...(opts && typeof opts === 'object' ? opts : {}),
+      onProgress: progressSender(e, 'finish', root),
+    }), ...args);
+  } catch (err) {
+    if (err.code === 'CONFLICT') {
+      return { conflict: true, conflicts: err.conflicts, operation: err.operation, conflictRoot: err.conflictRoot };
     }
-    throw e;
+    throw err;
   }
 });
-ipcMain.handle('lane.repair', (_e, ...args) => withRoot(ops.repairLane, ...args));
+ipcMain.handle('lane.repair', (_e, ...args) => withMutatedRoot(ops.repairLane, ...args));
 ipcMain.handle('lane.conflicts', (_e, ...args) => withRoot(ops.conflictStatus, ...args));
-ipcMain.handle('lane.conflictStage', (_e, ...args) => withRoot(ops.conflictStage, ...args));
-ipcMain.handle('lane.conflictContinue', (_e, ...args) => withRoot(ops.conflictContinue, ...args));
-ipcMain.handle('lane.conflictAbort', (_e, ...args) => withRoot(ops.conflictAbort, ...args));
-ipcMain.handle('lane.conflictSkip', (_e, ...args) => withRoot(ops.conflictSkip, ...args));
-ipcMain.handle('lane.stash', (_e, ...args) => withRoot(ops.stashLane, ...args));
+ipcMain.handle('lane.conflictStage', (_e, ...args) => withMutatedRoot(ops.conflictStage, ...args));
+ipcMain.handle('lane.conflictContinue', (_e, ...args) => withMutatedRoot(ops.conflictContinue, ...args));
+ipcMain.handle('lane.conflictAbort', (_e, ...args) => withMutatedRoot(ops.conflictAbort, ...args));
+ipcMain.handle('lane.conflictSkip', (_e, ...args) => withMutatedRoot(ops.conflictSkip, ...args));
+ipcMain.handle('lane.stash', (_e, ...args) => withMutatedRoot(ops.stashLane, ...args));
 ipcMain.handle('lane.stashPop', async (_e, ...args) => {
   try {
-    return await withRoot(ops.stashPopLane, ...args);
+    return await withMutatedRoot(ops.stashPopLane, ...args);
   } catch (e) {
     if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
     throw e;
@@ -756,20 +804,20 @@ ipcMain.handle('lane.stashPop', async (_e, ...args) => {
 });
 ipcMain.handle('lane.stashApply', async (_e, ...args) => {
   try {
-    return await withRoot(ops.stashApplyLane, ...args);
+    return await withMutatedRoot(ops.stashApplyLane, ...args);
   } catch (e) {
     if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
     throw e;
   }
 });
-ipcMain.handle('lane.stashDrop', (_e, ...args) => withRoot(ops.stashDropLane, ...args));
-ipcMain.handle('lane.stashClear', (_e, ...args) => withRoot(ops.stashClearLane, ...args));
+ipcMain.handle('lane.stashDrop', (_e, ...args) => withMutatedRoot(ops.stashDropLane, ...args));
+ipcMain.handle('lane.stashClear', (_e, ...args) => withMutatedRoot(ops.stashClearLane, ...args));
 ipcMain.handle('lane.stashShow', (_e, ...args) => withRoot(ops.stashShow, ...args));
-ipcMain.handle('lane.amend', (_e, ...args) => withRoot((root, idx, opts) => ops.amendLane(root, idx, opts || {}), ...args));
-ipcMain.handle('lane.reset', (_e, ...args) => withRoot((root, idx, opts) => ops.resetLane(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.amend', (_e, ...args) => withMutatedRoot((root, idx, opts) => ops.amendLane(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.reset', (_e, ...args) => withMutatedRoot((root, idx, opts) => ops.resetLane(root, idx, opts || {}), ...args));
 ipcMain.handle('lane.revertCommit', async (_e, ...args) => {
   try {
-    return await withRoot(ops.revertCommitLane, ...args);
+    return await withMutatedRoot(ops.revertCommitLane, ...args);
   } catch (e) {
     if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
     throw e;
@@ -777,56 +825,56 @@ ipcMain.handle('lane.revertCommit', async (_e, ...args) => {
 });
 ipcMain.handle('lane.cherryPick', async (_e, ...args) => {
   try {
-    return await withRoot(ops.cherryPickLane, ...args);
+    return await withMutatedRoot(ops.cherryPickLane, ...args);
   } catch (e) {
     if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
     throw e;
   }
 });
-ipcMain.handle('lane.checkoutCommit', (_e, ...args) => withRoot(ops.checkoutCommitLane, ...args));
-ipcMain.handle('lane.branchAtCommit', (_e, ...args) => withRoot((root, idx, opts) => ops.branchAtCommit(root, idx, opts || {}), ...args));
-ipcMain.handle('lane.copyBranch', (_e, ...args) => withRoot((root, idx, opts) => ops.copyBranchLane(root, idx, opts || {}), ...args));
-ipcMain.handle('tag.create', (_e, ...args) => withRoot((root, idx, opts) => tags.createTag(root, idx, opts || {}), ...args));
-ipcMain.handle('tag.delete', (_e, ...args) => withRoot((root, idx, opts) => tags.deleteTag(root, idx, opts || {}), ...args));
-ipcMain.handle('tag.push', (_e, ...args) => withRoot(tags.pushTags, ...args));
+ipcMain.handle('lane.checkoutCommit', (_e, ...args) => withMutatedRoot(ops.checkoutCommitLane, ...args));
+ipcMain.handle('lane.branchAtCommit', (_e, ...args) => withMutatedRoot((root, idx, opts) => ops.branchAtCommit(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.copyBranch', (_e, ...args) => withMutatedRoot((root, idx, opts) => ops.copyBranchLane(root, idx, opts || {}), ...args));
+ipcMain.handle('tag.create', (_e, ...args) => withMutatedRoot((root, idx, opts) => tags.createTag(root, idx, opts || {}), ...args));
+ipcMain.handle('tag.delete', (_e, ...args) => withMutatedRoot((root, idx, opts) => tags.deleteTag(root, idx, opts || {}), ...args));
+ipcMain.handle('tag.push', (_e, ...args) => withMutatedRoot(tags.pushTags, ...args));
 ipcMain.handle('tag.signingAvailable', (_e, ...args) => withRoot(async (root) => tags.signingAvailable(root), ...args));
-ipcMain.handle('undo.restoreReset', (_e, ...args) => withRoot(undo.restoreReset, ...args));
+ipcMain.handle('undo.restoreReset', (_e, ...args) => withMutatedRoot(undo.restoreReset, ...args));
 ipcMain.handle('lane.rebaseInteractive', async (_e, ...args) => {
   try {
-    return await withRoot((root, idx, opts) => rebaseI.rebaseInteractive(root, idx, opts || {}), ...args);
+    return await withMutatedRoot((root, idx, opts) => rebaseI.rebaseInteractive(root, idx, opts || {}), ...args);
   } catch (e) {
     if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
     throw e;
   }
 });
 ipcMain.handle('lane.rebaseRange', (_e, ...args) => withRoot((root, idx, opts) => rebaseI.listRebaseRange(root, idx, opts || {}), ...args));
-ipcMain.handle('lane.applyHunk', (_e, ...args) => withRoot((root, idx, opts) => hunks.applyHunk(root, idx, opts || {}), ...args));
-ipcMain.handle('lane.clean', (_e, ...args) => withRoot((root, idx, opts) => hunks.cleanUntracked(root, idx, opts || {}), ...args));
-ipcMain.handle('lane.restoreFile', (_e, ...args) => withRoot((root, idx, opts) => hunks.restoreFileFromCommit(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.applyHunk', (_e, ...args) => withMutatedRoot((root, idx, opts) => hunks.applyHunk(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.clean', (_e, ...args) => withMutatedRoot((root, idx, opts) => hunks.cleanUntracked(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.restoreFile', (_e, ...args) => withMutatedRoot((root, idx, opts) => hunks.restoreFileFromCommit(root, idx, opts || {}), ...args));
 ipcMain.handle('remote.list', (_e, ...args) => withRoot(async (root) => remotes.listRemotes(root), ...args));
-ipcMain.handle('remote.add', (_e, ...args) => withRoot((root, opts) => remotes.addRemote(root, opts || {}), ...args));
-ipcMain.handle('remote.rename', (_e, ...args) => withRoot((root, opts) => remotes.renameRemote(root, opts || {}), ...args));
-ipcMain.handle('remote.setUrl', (_e, ...args) => withRoot((root, opts) => remotes.setRemoteUrl(root, opts || {}), ...args));
-ipcMain.handle('remote.remove', (_e, ...args) => withRoot((root, opts) => remotes.removeRemote(root, opts || {}), ...args));
+ipcMain.handle('remote.add', (_e, ...args) => withMutatedRoot((root, opts) => remotes.addRemote(root, opts || {}), ...args));
+ipcMain.handle('remote.rename', (_e, ...args) => withMutatedRoot((root, opts) => remotes.renameRemote(root, opts || {}), ...args));
+ipcMain.handle('remote.setUrl', (_e, ...args) => withMutatedRoot((root, opts) => remotes.setRemoteUrl(root, opts || {}), ...args));
+ipcMain.handle('remote.remove', (_e, ...args) => withMutatedRoot((root, opts) => remotes.removeRemote(root, opts || {}), ...args));
 ipcMain.handle('repo.clone', (_e, opts) => clone.cloneRepo(opts || {}));
 ipcMain.handle('repo.init', (_e, opts) => clone.initRepo(opts || {}));
-ipcMain.handle('lane.pushTags', (_e, ...args) => withRoot(tags.pushTags, ...args));
-ipcMain.handle('lane.pushAll', (_e, ...args) => withRoot(ops.pushAllBranches, ...args));
+ipcMain.handle('lane.pushTags', (_e, ...args) => withMutatedRoot(tags.pushTags, ...args));
+ipcMain.handle('lane.pushAll', (_e, ...args) => withMutatedRoot(ops.pushAllBranches, ...args));
 ipcMain.handle('reflog.list', (_e, ...args) => withRoot((root, idx, opts) => reflog.listReflog(root, idx, opts || {}), ...args));
-ipcMain.handle('reflog.recover', (_e, ...args) => withRoot((root, idx, opts) => reflog.recoverFromReflog(root, idx, opts || {}), ...args));
+ipcMain.handle('reflog.recover', (_e, ...args) => withMutatedRoot((root, idx, opts) => reflog.recoverFromReflog(root, idx, opts || {}), ...args));
 ipcMain.handle('bisect.status', (_e, ...args) => withRoot(async (root) => bisect.bisectStatus(root), ...args));
-ipcMain.handle('bisect.start', (_e, ...args) => withRoot((root, idx, opts) => bisect.bisectStart(root, idx, opts || {}), ...args));
-ipcMain.handle('bisect.mark', (_e, ...args) => withRoot((root, idx, which) => bisect.bisectMark(root, idx, which), ...args));
-ipcMain.handle('bisect.end', (_e, ...args) => withRoot(bisect.bisectEnd, ...args));
+ipcMain.handle('bisect.start', (_e, ...args) => withMutatedRoot((root, idx, opts) => bisect.bisectStart(root, idx, opts || {}), ...args));
+ipcMain.handle('bisect.mark', (_e, ...args) => withMutatedRoot((root, idx, which) => bisect.bisectMark(root, idx, which), ...args));
+ipcMain.handle('bisect.end', (_e, ...args) => withMutatedRoot(bisect.bisectEnd, ...args));
 ipcMain.handle('submodule.status', (_e, ...args) => withRoot(submodules.submoduleStatus, ...args));
-ipcMain.handle('submodule.init', (_e, ...args) => withRoot(submodules.submoduleInit, ...args));
-ipcMain.handle('submodule.update', (_e, ...args) => withRoot(submodules.submoduleUpdate, ...args));
-ipcMain.handle('submodule.sync', (_e, ...args) => withRoot(submodules.submoduleSync, ...args));
-ipcMain.handle('submodule.deinit', (_e, ...args) => withRoot((root, idx, opts) => submodules.submoduleDeinit(root, idx, opts || {}), ...args));
+ipcMain.handle('submodule.init', (_e, ...args) => withMutatedRoot(submodules.submoduleInit, ...args));
+ipcMain.handle('submodule.update', (_e, ...args) => withMutatedRoot(submodules.submoduleUpdate, ...args));
+ipcMain.handle('submodule.sync', (_e, ...args) => withMutatedRoot(submodules.submoduleSync, ...args));
+ipcMain.handle('submodule.deinit', (_e, ...args) => withMutatedRoot((root, idx, opts) => submodules.submoduleDeinit(root, idx, opts || {}), ...args));
 ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
   try {
     await supervisor.up(root, idx, opts);
-    return loadBoard(root);
+    return boardCoord.load(root, { tier: 'light' });
   } catch (e) {
     if (e.code === 'DRIFT') return { drift: true, pending: e.pending ?? [] };
     throw e;
@@ -834,14 +882,14 @@ ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
 }, ...args));
 ipcMain.handle('lane.down', (_e, ...args) => withRoot(async (root, idx) => {
   await supervisor.down(root, idx);
-  return loadBoard(root);
+  return boardCoord.load(root, { tier: 'light' });
 }, ...args));
 ipcMain.handle('lane.status', (_e, ...args) => withRoot((root, idx) => supervisor.getProc(root, idx), ...args));
 ipcMain.handle('lane.logs', (_e, ...args) => withRoot((root, idx) => supervisor.readLogs(root, idx), ...args));
 ipcMain.handle('lane.clearLogs', (_e, ...args) => withRoot((root, idx) => supervisor.clearLogs(root, idx), ...args));
 ipcMain.handle('lane.test', (_e, ...args) => withRoot(async (root, idx) => {
   await supervisor.test(root, idx);
-  return loadBoard(root);
+  return boardCoord.load(root, { tier: 'light' });
 }, ...args));
 ipcMain.handle('commit.changes', (_e, ...args) => withRoot(loadCommitChanges, ...args));
 ipcMain.handle('file.diff', (_e, ...args) => withRoot(loadFileDiff, ...args));

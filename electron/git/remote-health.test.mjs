@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { parseGithubRemote, probeOrigin } from './remote-health.mjs';
+import { parseGithubRemote, probeOrigin, originSummaryFromUrl } from './remote-health.mjs';
 
 function sh(args, cwd) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -86,4 +86,16 @@ test('probeOrigin none when no origin', async () => {
     lsRemote: async () => { throw new Error('should not run'); },
   });
   assert.equal(info.status, 'none');
+});
+
+test('originSummaryFromUrl parses remote URLs without network I/O', () => {
+  const gh = originSummaryFromUrl('git@github.com:SigurdVilstrup/plenum.git', 'ok');
+  assert.equal(gh.status, 'ok');
+  assert.equal(gh.display, 'github.com/SigurdVilstrup/plenum');
+  assert.equal(gh.owner, 'SigurdVilstrup');
+  assert.equal(gh.repo, 'plenum');
+
+  const none = originSummaryFromUrl('', 'none');
+  assert.equal(none.status, 'none');
+  assert.equal(none.name, null);
 });

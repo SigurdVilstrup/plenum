@@ -1,5 +1,5 @@
 import { git, gitOk } from './run.mjs';
-import { loadBoard } from './board.mjs';
+import { loadBoard, postRemoteBoard, resolveLaneContext, resolveRepoContext } from './board.mjs';
 
 const SHA = /^[0-9a-f]{7,40}$/i;
 
@@ -11,8 +11,8 @@ function assertName(name) {
 
 /** True when the repo already has signing configured — never invent keys. */
 export async function signingAvailable(root) {
-  const board = await loadBoard(root);
-  const cwd = board.lanes[0]?.path || root;
+  const ctx = await resolveRepoContext(root);
+  const cwd = ctx.lanes[0]?.path || root;
   const get = async (key) => {
     try {
       return (await git(['config', '--get', key], cwd)).trim();
@@ -27,9 +27,7 @@ export async function signingAvailable(root) {
 }
 
 export async function createTag(root, laneIndex, { sha, name, message = '', signed = false } = {}) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
-  if (!lane) throw new Error('Lane not found.');
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   const tip = String(sha || lane.head || '').trim();
   if (!SHA.test(tip)) throw new Error('Invalid commit id.');
   const tag = assertName(name);
@@ -42,25 +40,22 @@ export async function createTag(root, laneIndex, { sha, name, message = '', sign
   } else {
     await git(['tag', tag, tip], lane.path);
   }
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function deleteTag(root, laneIndex, { name, remote = false } = {}) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
-  if (!lane) throw new Error('Lane not found.');
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   const tag = assertName(name);
   if (remote) await git(['push', 'origin', `--delete`, `refs/tags/${tag}`], lane.path);
   else await git(['tag', '-d', tag], lane.path);
-  return loadBoard(root);
+  if (remote) return postRemoteBoard(root);
+  return loadBoard(root, { tier: 'local' });
 }
 
 export async function pushTags(root, laneIndex) {
-  const board = await loadBoard(root);
-  const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
-  if (!lane) throw new Error('Lane not found.');
+  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
   await git(['push', '--tags'], lane.path);
-  return loadBoard(root);
+  return postRemoteBoard(root);
 }
 
 export async function tagExists(cwd, name) {

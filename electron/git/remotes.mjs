@@ -1,5 +1,5 @@
 import { git } from './run.mjs';
-import { loadBoard } from './board.mjs';
+import { loadBoard, resolveRepoContext } from './board.mjs';
 
 function assertRemoteName(name) {
   const n = String(name || '').trim();
@@ -22,8 +22,8 @@ export function displayUrl(url) {
 }
 
 export async function listRemotes(root) {
-  const board = await loadBoard(root);
-  const cwd = board.lanes[0]?.path || root;
+  const ctx = await resolveRepoContext(root);
+  const cwd = ctx.lanes[0]?.path || root;
   const raw = await git(['remote', '-v'], cwd);
   const map = new Map();
   for (const line of raw.split(/\n/).filter(Boolean)) {
@@ -43,29 +43,29 @@ export async function listRemotes(root) {
 }
 
 export async function addRemote(root, { name, url } = {}) {
-  const board = await loadBoard(root);
-  const cwd = board.lanes[0]?.path || root;
+  const ctx = await resolveRepoContext(root);
+  const cwd = ctx.lanes[0]?.path || root;
   await git(['remote', 'add', assertRemoteName(name), scrubUrl(url)], cwd);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'full' });
 }
 
 export async function renameRemote(root, { from, to } = {}) {
-  const board = await loadBoard(root);
-  const cwd = board.lanes[0]?.path || root;
+  const ctx = await resolveRepoContext(root);
+  const cwd = ctx.lanes[0]?.path || root;
   await git(['remote', 'rename', assertRemoteName(from), assertRemoteName(to)], cwd);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'full' });
 }
 
 export async function setRemoteUrl(root, { name, url } = {}) {
-  const board = await loadBoard(root);
-  const cwd = board.lanes[0]?.path || root;
+  const ctx = await resolveRepoContext(root);
+  const cwd = ctx.lanes[0]?.path || root;
   await git(['remote', 'set-url', assertRemoteName(name), scrubUrl(url)], cwd);
-  return loadBoard(root);
+  return loadBoard(root, { tier: 'full' });
 }
 
 export async function removeRemote(root, { name, force = false } = {}) {
-  const board = await loadBoard(root);
-  const cwd = board.lanes[0]?.path || root;
+  const ctx = await resolveRepoContext(root);
+  const cwd = ctx.lanes[0]?.path || root;
   const n = assertRemoteName(name);
   if (n === 'origin' && !force) throw new Error('Removing origin needs confirmation.');
   await git(['remote', 'remove', n], cwd);

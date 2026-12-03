@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { loadBoard, setBaselines, classifyAuthorship, parseDirty, parseNumstat, loadCommitChanges, emailAvatarHash, assertOpenWorktree } from './board.mjs';
+import { loadBoard, postRemoteBoard, setBaselines, classifyAuthorship, parseDirty, parseNumstat, loadCommitChanges, emailAvatarHash, assertOpenWorktree, resolveLaneContext } from './board.mjs';
 
 function git(args, cwd) {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
@@ -483,6 +483,44 @@ test('loadBoard light: never emits safe; omits commits', async () => {
   }
 });
 
+test('loadBoard local + resolveLaneContext: keeps commits/branches/readiness, skips origin probe', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-'));
+  const wt = path.join(os.tmpdir(), `plenum-wt-local-${Date.now()}`);
+  try {
+    git(['init', '-b', 'main'], root);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'hello');
+    git(['add', 'README'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['worktree', 'add', '-b', 'feat/local', wt], root);
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'a');
+    git(['add', 'a.txt'], wt);
+    git(['commit', '-m', 'lane commit'], wt);
+    // Merge into main so lane is safe
+    git(['merge', '--no-ff', 'feat/local', '-m', 'merge'], root);
+
+    const localBoard = await loadBoard(root, { tier: 'local' });
+    assert.equal(localBoard.tier, 'local');
+    assert.equal(localBoard.origin.status, 'unknown');
+    assert.ok(Array.isArray(localBoard.commits) && localBoard.commits.length >= 2);
+    assert.ok(Array.isArray(localBoard.branches) && localBoard.branches.length >= 2);
+    const feat = localBoard.lanes.find((l) => !l.isPrimary);
+    assert.equal(feat.readiness, 'safe');
+
+    fs.writeFileSync(path.join(wt, 'dirty.txt'), 'd');
+    const ctx = await resolveLaneContext(root, feat.index, { needDirty: true, needTeam: true });
+    assert.equal(ctx.teamBranch, 'main');
+    assert.equal(ctx.lane.branch, 'feat/local');
+    assert.equal(ctx.lane.dirty, 1);
+    assert.equal(ctx.lane.dirtyFiles[0].path, 'dirty.txt');
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('assertOpenWorktree: allows listed worktrees only', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-'));
   const wt = path.join(os.tmpdir(), `plenum-wt-assert-${Date.now()}`);
@@ -499,6 +537,111 @@ test('assertOpenWorktree: allows listed worktrees only', async () => {
     assert.equal(await assertOpenWorktree(root, wt), fs.realpathSync.native(wt));
     assert.equal(await assertOpenWorktree(root, root), fs.realpathSync.native(root));
     await assert.rejects(() => assertOpenWorktree(root, os.tmpdir()), /Not an open worktree/);
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ref cache invalidates on external commit/tag and updates dirty WIP rows cleanly', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-'));
+  const wt = path.join(os.tmpdir(), `plenum-wt-cache-${Date.now()}`);
+  try {
+    git(['init', '-b', 'main'], root);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'hello');
+    git(['add', 'README'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['worktree', 'add', '-b', 'feat/cache', wt], root);
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'one');
+    git(['add', 'a.txt'], wt);
+    git(['commit', '-m', 'feat: lane', '-m', 'Co-authored-by: Claude <noreply@anthropic.com>'], wt);
+
+    // Populate ref cache
+    const b1 = await loadBoard(root, { tier: 'local' });
+    const l1 = b1.lanes.find((l) => !l.isPrimary);
+    assert.equal(l1.ahead, 1);
+    assert.equal(l1.behind, 0);
+    assert.equal(l1.tool, 'Claude');
+    assert.equal(l1.dirty, 0);
+
+    // Working tree edit (no ref change): ref cache hit must still report dirty file + WIP commit row
+    fs.writeFileSync(path.join(wt, 'dirty.txt'), 'd\n');
+    const b2 = await loadBoard(root, { tier: 'local' });
+    const l2 = b2.lanes.find((l) => !l.isPrimary);
+    assert.equal(l2.dirty, 1);
+    assert.equal(l2.readiness, 'working');
+    assert.ok(b2.commits.some((c) => c.id === `wip-${l2.index}`));
+
+    // Direct git commit + tag outside Plenum: ref cache must miss and show new commit + tag
+    git(['add', 'dirty.txt'], wt);
+    git(['commit', '-m', 'second on lane'], wt);
+    git(['tag', 'v0.0.1', 'HEAD'], wt);
+    const b3 = await loadBoard(root, { tier: 'local' });
+    const l3 = b3.lanes.find((l) => !l.isPrimary);
+    assert.equal(l3.dirty, 0);
+    assert.equal(l3.ahead, 2);
+    assert.equal(l3.tool, null);
+    assert.ok(!b3.commits.some((c) => c.id === `wip-${l3.index}`));
+    assert.ok(b3.commits.some((c) => c.subject === 'second on lane' && c.refs.some((r) => r.tag && r.name === 'v0.0.1')));
+
+    // Tier isolation in ref cache: light -> medium -> local must not leak pending/omitted readiness
+    const bLight = await loadBoard(root, { tier: 'light' });
+    assert.equal(bLight.commits, undefined);
+    const bMed = await loadBoard(root, { tier: 'medium' });
+    assert.equal(bMed.lanes.find((l) => !l.isPrimary).readiness, 'pending');
+    git(['merge', '--no-ff', 'feat/cache', '-m', 'merge feat/cache'], root);
+    const bLocal = await loadBoard(root, { tier: 'local' });
+    assert.equal(bLocal.lanes.find((l) => !l.isPrimary).readiness, 'safe');
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('postRemoteBoard uses local tier and parses origin URL without network ls-remote', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-post-remote-'));
+  const wt = path.join(os.tmpdir(), `plenum-post-remote-wt-${Date.now()}`);
+  try {
+    git(['init', '-b', 'main', root]);
+    git(['config', 'user.name', 'Test'], root);
+    git(['config', 'user.email', 'test@example.com'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'hi\n');
+    git(['add', 'README'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['remote', 'add', 'origin', 'git@github.com:example/sample-repo.git'], root);
+    git(['worktree', 'add', '-b', 'feat/local-ahead', wt], root);
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'a\n');
+    git(['add', 'a.txt'], wt);
+    git(['commit', '-m', 'local commit'], wt);
+
+    const board = await postRemoteBoard(root);
+    assert.equal(board.tier, 'local');
+    assert.equal(board.origin.name, 'origin');
+    assert.equal(board.origin.status, 'ok');
+    assert.equal(board.origin.owner, 'example');
+    assert.equal(board.origin.repo, 'sample-repo');
+    assert.equal(board.origin.display, 'github.com/example/sample-repo');
+    const lane = board.lanes.find((l) => l.branch === 'feat/local-ahead');
+    assert.equal(lane.ahead, 1);
+    assert.equal(lane.unpushed, 1);
+
+    // Subdirectory without .git resolves repo root via rev-parse fallback, and fresh lane stays unmerged
+    const sub = path.join(root, 'nested', 'dir');
+    fs.mkdirSync(sub, { recursive: true });
+    git(['worktree', 'add', '-b', 'feat/fresh-zero', path.join(os.tmpdir(), `plenum-fresh-${path.basename(root)}`)], root);
+    try {
+      git(['config', '--add', 'plenum.baseline', 'feat/local-ahead'], root);
+      git(['config', '--add', 'plenum.baseline', 'feat/fresh-zero'], root);
+      const subBoard = await loadBoard(sub, { tier: 'local' });
+      assert.equal(subBoard.root, fs.realpathSync.native(root));
+      assert.deepEqual(subBoard.baselines.map((b) => b.name), ['feat/local-ahead', 'feat/fresh-zero']);
+      assert.equal(subBoard.lanes.find((l) => l.branch === 'feat/fresh-zero')?.readiness, 'unmerged');
+    } finally {
+      fs.rmSync(path.join(os.tmpdir(), `plenum-fresh-${path.basename(root)}`), { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(wt, { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
