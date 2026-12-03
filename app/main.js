@@ -2059,6 +2059,12 @@ async function openTabImageSheet(tab) {
 }
 
 
+// Same pencil + count as the graph's WIP row; only on lane cards, not the header.
+function laneWipHTML(l) {
+  const n = Number(l.dirty) || 0;
+  return n ? `<span class="lane-wip" title="${n} uncommitted file${n === 1 ? '' : 's'}">${iconHTML('pencil-simple', 'sm')}<span class="mono">${n}</span></span>` : '';
+}
+
 function laneRowHTML(l, b, selected) {
   const enter = state.enteringLanes.has(l.index) ? ' enter' : '';
   const flash = state.flashMarks.has(l.index) ? ' flash' : '';
@@ -2070,15 +2076,13 @@ function laneRowHTML(l, b, selected) {
   else mark = `<span class="mark unmerged${flash}${run}" title="Not merged yet.${runTitle}"><i></i></span>`;
   const meta = l.readiness === 'safe'
     ? `<span class="meta ok">merged</span>`
-    : l.behind > 0
-      ? `<span class="meta ${l.behind >= 2 ? 'bad' : 'warn'}" title="${l.behind} commits behind ${esc(b.teamRef)}">${iconHTML('cloud-arrow-down', 'sm')}${l.behind} behind</span>`
-      : `<span class="meta"></span>`;
+    : `<span class="meta"></span>`;
   const folder = l.folder ? `<span class="folder">${esc(l.folder)}</span>` : '';
   const isSelected = l.index === selected;
   // #185: one strip under the selected lane inside Lanes — section height stays put when switching.
   return `<div class="lane-block${isSelected ? ' selected' : ''}">
     <button class="lane-row${enter}${isSelected ? ' selected' : ''}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)}">
-      ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneAgentsHTML(l)}</span>${folder}
+      ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneWipHTML(l)}${laneAgentsHTML(l)}</span>${folder}
     </button>
     ${isSelected ? laneRunHTML(l) : ''}
   </div>`;
@@ -2128,7 +2132,7 @@ function paintPanel() {
       <button class="lane-row lane-row-two-line${primarySelected ? ' selected' : ''}" type="button" data-lane="0" aria-pressed="${primarySelected}" title="Protected · Root workspace. You still commit and push here; Start works when a lane runner is configured.">
         <span class="${primaryMarkCls}">${markPrimary}</span>
         <span class="lane-stack">
-          <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span><span class="meta ${primary.dirty ? 'bad' : 'ok'}">${primary.dirty ? `${primary.dirty} uncommitted` : 'clean'}</span>${laneAgentsHTML(primary)}</span>
+          <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span>${laneWipHTML(primary)}${laneAgentsHTML(primary)}</span>
           <span class="protected-sub" title="${esc(primarySub.title)}">${esc(primarySub.text)}</span>
         </span>
       </button>
@@ -2817,7 +2821,6 @@ function paintHeader() {
   const l = laneByIndex(state.selectedLane) || b.lanes[0];
   let html = '';
   if (l.isPrimary) {
-    const dirty = l.dirty > 0;
     const br = laneBranchTip(l);
     const upBehind = br?.upstreamBehind || 0;
     const upAhead = br?.upstreamAhead || 0;
@@ -2832,7 +2835,6 @@ function paintHeader() {
         ${boardBisecting() ? `<span class="fact warn">${iconHTML('magnifying-glass', 'sm')}<strong>bisecting</strong></span>` : ''}
         ${!boardBisecting() && laneDetached(l) ? `<span class="fact warn">${iconHTML('git-branch', 'sm')}<strong>detached</strong> HEAD</span>` : ''}
         ${l.onTeamBranch || laneDetached(l) || boardBisecting() ? '' : `<span class="fact bad">${iconHTML('shield-check', 'sm')}<strong>not on</strong> ${esc(b.teamBranch)}</span>`}
-        ${dirty ? `<span class="fact bad">${iconHTML('circle-dashed', 'sm')}<strong>${l.dirty}</strong> uncommitted</span>` : ''}
         ${(l.submodules?.uninitialized)
           ? `<button class="fact bad" type="button" data-act="submodules" title="Init required submodules"><strong>submodules</strong> need init</button>`
           : (l.submodules?.dirty
@@ -2854,7 +2856,7 @@ function paintHeader() {
       </div>
     </div>`;
   } else {
-    // #94 skip behind/up-to-date direction chrome on lanes — keep dirty + authorship only
+    // #94 skip behind/up-to-date direction chrome on lanes; WIP count lives on the lane card
     const bisectFact = boardBisecting()
       ? `<span class="fact warn">${iconHTML('magnifying-glass', 'sm')}<strong>bisecting</strong></span>`
       : '';
@@ -2863,9 +2865,6 @@ function paintHeader() {
       : '';
     const merged = l.readiness === 'safe'
       ? `<span class="fact ok">${iconHTML('check-circle', 'sm')}<strong>merged</strong> into ${esc(b.teamBranch)}</span>`
-      : '';
-    const dirty = l.dirty
-      ? `<span class="fact warn">${iconHTML('circle-dashed', 'sm')}<strong>${l.dirty}</strong> uncommitted</span>`
       : '';
     const sub = l.submodules || {};
     const subFact = sub.uninitialized
@@ -2891,7 +2890,7 @@ function paintHeader() {
         ${iconHTML('tree-structure')}
         <div><h1 title="${esc(l.name)}">${esc(l.name)}</h1><div class="path" title="${esc(l.folder || l.displayPath || l.path)}">${esc(l.folder || l.displayPath || l.path)}</div></div>
       </div>
-      <div class="facts">${bisectFact}${detachedFact}${merged}${dirty}${subFact}${pill}</div>
+      <div class="facts">${bisectFact}${detachedFact}${merged}${subFact}${pill}</div>
       <div class="actions">
         ${openAsLane}${remove}${gitActionsHTML(l)}
         <span class="env-sep"></span>

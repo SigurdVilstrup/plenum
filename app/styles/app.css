@@ -3092,3 +3092,16 @@ body.is-row-resizing * {
 .tab.new-tab .close { display: inline-flex !important; }
 .body.new-tab-open #changes,
 .body.new-tab-open #run-log { display: none !important; }
+
+/* WIP count on lane cards — same look as the graph's WIP row (.wip-files) */
+.window.app .panel .lane-row .lane-wip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--warning) 65%, var(--ink-muted));
+}
+.window.app .panel .lane-row .lane-wip .icon { color: inherit; }

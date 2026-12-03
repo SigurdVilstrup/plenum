@@ -1101,7 +1101,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       readiness = merged ? 'safe' : 'unmerged';
       readinessCache.set(branch, readiness);
     }
-    const alert = index === 0 && (dirty > 0 || !onTeam || ahead > 0);
+    const alert = index === 0 && (!onTeam || ahead > 0);
     const detached = !branch;
     return {
       index,
