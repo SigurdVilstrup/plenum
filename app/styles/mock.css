@@ -2444,6 +2444,10 @@ a.navitem.back {
   transition: opacity 120ms ease;
 }
 
+.rows .edge.ref-stub {
+  shape-rendering: crispEdges;
+}
+
 .row {
   content-visibility: auto;
   contain-intrinsic-size: auto var(--row-h);
@@ -2483,6 +2487,46 @@ a.navitem.back {
   max-width: 100%;
   overflow: hidden;
   height: 100%;
+}
+/* #178: continue the SVG ref-stub through empty Branch/Tag space up to the pill. */
+.graph:not(.graph-no-svg) .row .labels:has(~ [data-col="graph"]) .labels-pills:has(.ref)::after {
+  content: '';
+  flex: 1 1 0;
+  align-self: center;
+  height: 1px;
+  min-width: 0;
+  /* Cancel the flex gap so the hairline kisses the last pill. */
+  margin-left: -4px;
+  background: var(--hairline-strong);
+  pointer-events: none;
+}
+/* When +N sits at the right edge of Branch/Tag, keep the line flush into +N (and leave >=4px when pills clip). */
+.graph:not(.graph-no-svg) .row .labels:has(~ [data-col="graph"]):has(.labels-pills > .ref):has(> .ref-more) {
+  gap: 0;
+}
+.graph:not(.graph-no-svg) .row .labels:has(~ [data-col="graph"]) .labels-pills:has(.ref):has(~ .ref-more)::after {
+  min-width: 4px;
+}
+.graph:not(.graph-no-svg) .row.dim .labels:has(~ [data-col="graph"]) .labels-pills:has(.ref)::after {
+  opacity: 0.4;
+}
+/* Bridge the column gap when Graph sits next to Branch/Tag (SVG stub starts at M0). */
+.graph:not(.graph-no-svg) .row .labels:has(.labels-pills > .ref):has(+ [data-col="graph"]) {
+  position: relative;
+}
+.graph:not(.graph-no-svg) .row .labels:has(.labels-pills > .ref):has(+ [data-col="graph"])::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: calc(-1 * var(--graph-col-gap, 8px));
+  width: var(--graph-col-gap, 8px);
+  height: 1px;
+  margin-top: -0.5px;
+  background: var(--hairline-strong);
+  pointer-events: none;
+}
+.graph:not(.graph-no-svg) .row.dim .labels:has(.labels-pills > .ref):has(+ [data-col="graph"])::after {
+  opacity: 0.4;
 }
 .row .labels-pills > .ref,
 .row .labels-pills > .wip-lane {
