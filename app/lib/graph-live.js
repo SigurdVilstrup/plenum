@@ -59,6 +59,11 @@ const driftSuffix = (r) => {
   return '';
 };
 
+/** Branch/Tag cell: pills clip inside the column; +N popover stays outside the clip. */
+const labelsCellHTML = (shownPillsHTML, overflowHTML = '') => (
+  `<span class="labels-pills">${shownPillsHTML}</span>${overflowHTML}`
+);
+
 const refPill = (r, { running = false, current = false, readonly = false } = {}) => {
   const drifted = (Number(r.driftAhead) || 0) > 0 || (Number(r.driftBehind) || 0) > 0;
   const cls = [
@@ -209,7 +214,7 @@ export function renderGraph(root, {
               <span class="wip-files" title="${esc(files)}">${icon('pencil-simple', 'sm')}<span class="wip-count mono">${esc(String(n))}</span></span>
             </span>`;
       parts.push(`<div class="row wip${c.danger ? ' danger' : ''}${sel}${on}"${laneStyle} role="button" tabindex="0" data-wip-lane="${c.lane}" title="Review uncommitted changes${c.danger ? '' : ` · ${esc(laneLabel)}`}">${rowCells(cols, {
-        labels: wipLabel,
+        labels: wipLabel ? labelsCellHTML(wipLabel) : '',
         graph: '',
         author: icon('circle-dashed', 'wip-mark'),
         commit: msg,
@@ -235,12 +240,14 @@ export function renderGraph(root, {
       running: r.worktree && !r.primary && runningLanes.has(c.lane),
       current: !!currentBranch && r.name === currentBranch,
     });
-    const refs = shown.map((r) => refPill(r, pillOpts(r))).join('') + (overflow
+    const overflowHTML = overflow
       ? `<span class="ref-more">
           <span class="ref overflow" aria-label="${overflow} more refs">+${overflow}</span>
           <span class="ref-more-pop" role="menu"><span class="ref-more-pop-inner">${hidden.map((r) => refPill(r, pillOpts(r))).join('')}</span></span>
         </span>`
-      : '');
+      : '';
+    // Pills clip inside Branch/Tag; +N popover sits outside the clip so it can open.
+    const refs = labelsCellHTML(shown.map((r) => refPill(r, pillOpts(r))).join(''), overflowHTML);
     const tip = tips.has(c.id);
     const kind = authorLabel[c.kind] ? c.kind : 'human';
     const whoName = c.author && c.email
@@ -262,7 +269,7 @@ export function renderGraph(root, {
       ? `${new Date(c.at * 1000).toISOString()}${c.unpushed ? ' · not on remote' : ''} · Show commit changes`
       : (c.unpushed ? 'Not on remote · Show commit changes' : 'Show commit changes');
     // Keep author tooltip on `.who` only - a title on the row steals hover from the avatar.
-    // Refs: content-sized pill + optional +N (hover menu of the rest).
+    // Refs: clipped pills + optional +N (hover menu of the rest).
     parts.push(`<div class="row clickable${sel}${on}${unpushed}"${laneStyle} role="button" tabindex="0" data-commit="${esc(c.id)}">${rowCells(cols, {
       labels: refs,
       graph: '',
@@ -348,12 +355,13 @@ export function renderLinearHistory(root, {
       current: !!currentBranch && r.name === currentBranch,
       readonly: true,
     });
-    const refs = shown.map((r) => refPill(r, pillOpts(r))).join('') + (overflow
+    const overflowHTML = overflow
       ? `<span class="ref-more">
           <span class="ref overflow" aria-label="${overflow} more refs">+${overflow}</span>
           <span class="ref-more-pop" role="menu"><span class="ref-more-pop-inner">${hidden.map((r) => refPill(r, pillOpts(r))).join('')}</span></span>
         </span>`
-      : '');
+      : '';
+    const refs = labelsCellHTML(shown.map((r) => refPill(r, pillOpts(r))).join(''), overflowHTML);
     const tip = tips.has(c.id);
     const kind = authorLabel[c.kind] ? c.kind : 'human';
     const whoName = c.author && c.email

@@ -2458,16 +2458,34 @@ a.navitem.back {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  overflow: visible; /* allow +N popover; pill itself ellipsizes */
+  max-width: 100%;
+  /* Popover may paint below the row; pills never spill into the Graph column. */
+  overflow: visible;
   height: 100%;
 }
-.row .labels > .ref {
-  flex: none;
-  width: max-content;
+/* Hard clip: Branch/Tag pills stay inside the labels track — never on the graph. */
+.row .labels-pills {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  height: 100%;
+}
+.row .labels-pills > .ref,
+.row .labels-pills > .wip-lane {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
 }
-.row .labels:has(.ref-more) > .ref {
-  max-width: calc(100% - 28px); /* leave room for +N */
+.row .labels:has(.ref-more) > .labels-pills > .ref {
+  max-width: 100%; /* +N is a sibling; pills already flex within remaining space */
+}
+.row .labels > .ref-more {
+  flex: none;
 }
 
 /* WIP lane mark — lane icon (shield = protected, tree = lane) + name. */
@@ -2515,11 +2533,13 @@ a.navitem.back {
 .ref-more-pop {
   display: none;
   position: absolute;
-  left: 0;
+  /* Grow left into Branch/Tag — never open across the Graph column. */
+  right: 0;
+  left: auto;
   top: calc(100% - 2px);
   z-index: 7;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   min-width: 100%;
   padding: 6px 0 0;
   background: transparent;
