@@ -752,10 +752,16 @@ a.iconbtn,
   justify-content: center;
   width: 28px;
   height: 28px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-subtle);
+  line-height: 0;
+}
+.iconbtn .icon {
+  display: block;
+  flex: none;
 }
 
 .iconbtn:hover {
@@ -1694,7 +1700,8 @@ a.iconbtn,
 
 .panel-foot {
   margin-top: auto;
-  padding: 6px 8px 8px;
+  /* Equal vertical inset so foot iconbtns / update-dot clear the hairline. */
+  padding: 8px;
   border-top: 1px solid var(--hairline);
   display: flex;
   align-items: center;
@@ -1836,20 +1843,22 @@ a.iconbtn,
 .panel-foot .foot-update-dot,
 .btn.update-act .foot-update-dot {
   position: absolute;
-  top: -3px;
-  right: -3px;
-  width: 9px;
-  height: 9px;
+  /* Keep the pulse inside the foot chrome — old -3/-3 + 1.15 scale kissed the hairline. */
+  top: -1px;
+  right: -1px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--danger);
   border: 2px solid var(--surface-1);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent);
+  transform-origin: 50% 50%;
   animation: update-dot-pulse 1.6s ease-in-out infinite;
 }
 
 @keyframes update-dot-pulse {
   0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.15); opacity: 0.85; }
+  50% { transform: scale(1.06); opacity: 0.85; }
 }
 
 /* Settings text twin of the foot icon — same states, label carries the %. */
@@ -3241,6 +3250,84 @@ a.navitem {
 
 .list-row.compact .name small {
   margin-top: 1px;
+}
+
+/* Edit history todo — never inherit the Settings list-row 20px/1fr columns. */
+.todo-list {
+  margin-top: 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.list-row.todo-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  min-height: 0;
+  padding: 8px 10px;
+}
+.list-row.todo-row + .list-row.todo-row {
+  border-top: 1px solid var(--hairline);
+}
+.todo-move {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.todo-move .iconbtn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  flex: none;
+}
+.todo-move .iconbtn .icon {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+/* Native <select class="todo-op"> is clipped by enhanceSelects → style the wrap. */
+.todo-row .pl-select.todo-op,
+.pl-select.todo-op {
+  width: 96px;
+  min-width: 96px;
+  max-width: 110px;
+  flex: none;
+  align-self: start;
+  line-height: 0;
+}
+.pl-select.todo-op .pl-select-trigger {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  gap: 4px;
+  line-height: 0;
+}
+.pl-select.todo-op .pl-select-trigger .icon {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+.list-row.todo-row .name {
+  min-width: 0;
+  line-height: 1.2;
+  /* Sit the two-line block on the same optical top as the 28px controls. */
+  padding-top: 1px;
+}
+.list-row.todo-row .name small {
+  margin-top: 1px;
+}
+.modal .row-end.todo-actions {
+  margin-top: 14px;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 /* Create modal */

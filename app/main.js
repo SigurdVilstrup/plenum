@@ -9654,16 +9654,18 @@ async function openEditHistorySheet(sha) {
       <p>${dirty
         ? 'Working tree is dirty. Commit or Stash before Run — no silent auto-stash.'
         : `Preview only until Run. Onto <span class="mono">${esc(team)}</span>.`}</p>
-      <div class="list" data-todo>
+      <div class="list todo-list" data-todo>
         ${entries.map((e, i) => `
-          <div class="list-row compact" data-todo-idx="${i}" draggable="false">
-            <button class="btn" type="button" data-todo-up title="Move up">↑</button>
-            <button class="btn" type="button" data-todo-down title="Move down">↓</button>
-            <select name="op-${i}">${ops.map((o) => `<option value="${o}"${o === 'pick' ? ' selected' : ''}>${o}</option>`).join('')}</select>
+          <div class="list-row todo-row" data-todo-idx="${i}" draggable="false">
+            <div class="todo-move">
+              <button class="iconbtn framed" type="button" data-todo-up title="Move up" aria-label="Move up">${iconHTML('arrow-up', 'sm')}</button>
+              <button class="iconbtn framed" type="button" data-todo-down title="Move down" aria-label="Move down">${iconHTML('caret-down', 'sm')}</button>
+            </div>
+            <select class="todo-op" name="op-${i}">${ops.map((o) => `<option value="${o}"${o === 'pick' ? ' selected' : ''}>${o}</option>`).join('')}</select>
             <div class="name"><span class="mono">${esc(e.sha.slice(0, 7))}</span><small>${esc(e.subject)}</small></div>
           </div>`).join('')}
       </div>
-      <div class="row-end" style="flex-wrap:wrap">
+      <div class="row-end todo-actions">
         <button class="btn" type="button" data-close>Abort</button>
         ${dirty ? `<button class="btn" type="button" data-edit-commit>Commit…</button>
         <button class="btn" type="button" data-edit-stash>Stash</button>` : ''}
