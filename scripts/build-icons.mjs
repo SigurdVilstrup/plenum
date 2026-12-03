@@ -164,7 +164,7 @@ function cornerAlphaOk(rgba, width, height) {
 }
 
 /**
- * Tile geometry on the 1024 master: Apple icon-grid inset (scale 0.875 → 64px margin)
+ * Tile geometry on the 1024 master: Apple icon-grid inset (824/1024 body → 100px margin)
  * plus the continuous-corner radius from the SVG rect.
  */
 function tileGeometry(size) {
@@ -172,7 +172,7 @@ function tileGeometry(size) {
   const m = svg.match(/<rect\b[^>]*\brx="([\d.]+)"/);
   const rxMaster = m ? Number(m[1]) : 228;
   const scaleMatch = svg.match(/scale\((0\.\d+)\)/);
-  const gridScale = scaleMatch ? Number(scaleMatch[1]) : 0.875;
+  const gridScale = scaleMatch ? Number(scaleMatch[1]) : 0.8046875;
   const margin = ((1 - gridScale) / 2) * size;
   const tile = size * gridScale;
   const rx = (rxMaster * gridScale / MASTER_SIZE) * size;
@@ -222,10 +222,10 @@ function renderMasterFromSvg() {
 /**
  * Soft C++ lavender glyph inset — same recipe as branding/app-icon.svg's feMerge filter.
  * CoreSVG drops feMerge, so we bake the inset into the master PNG after SVG render.
- * Glyph unit → canvas px: scale(12) × grid 0.875 = 10.5.
+ * Glyph unit → canvas px: scale(12) × grid scale.
  */
 function applyGlyphInset(rgba, width, height) {
-  const unit = 12 * 0.875;
+  const unit = 12 * (tileGeometry(width).tile / width);
   const shadeDx = 0.65 * unit;
   const shadeDy = 0.85 * unit;
   const shadeSigma = 1.05 * unit;

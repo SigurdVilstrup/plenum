@@ -38,7 +38,7 @@
       <rect width="1024" height="1024" rx="228"/>
     </clipPath>
   </defs>
-  <g transform="translate(512 512) scale(0.875) translate(-512 -512)">
+  <g transform="translate(512 512) scale(0.8046875) translate(-512 -512)">
     <rect width="1024" height="1024" rx="228" fill="url(#plenum-tile)"/>
     <g clip-path="url(#plenum-tile-clip)">
       <rect x="8" y="8" width="1008" height="1008" rx="220" fill="none" stroke="url(#plenum-rim)" stroke-width="20" opacity=".85" filter="url(#plenum-rim-bloom)"/>
