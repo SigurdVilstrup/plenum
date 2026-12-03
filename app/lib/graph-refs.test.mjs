@@ -44,7 +44,7 @@ test('pins current and fills remaining by priority (tags before locals)', () => 
   assert.equal(overflow, 1);
 });
 
-test('injects drifted upstream and never when in sync', () => {
+test('puts drift on current tip and never invents a remote pill there', () => {
   const local = [{ name: 'feat', tag: false }];
   const sync = visibleRefs(local, {
     max: 3,
@@ -60,23 +60,25 @@ test('injects drifted upstream and never when in sync', () => {
     max: 3,
     currentBranch: 'feat',
     upstream: 'origin/feat',
-    upstreamAhead: 0,
-    upstreamBehind: 2,
+    upstreamAhead: 1,
+    upstreamBehind: 0,
   });
-  assert.ok(drift.shown.some((r) => r.name === 'origin/feat'));
-  assert.equal(drift.shown.find((r) => r.name === 'origin/feat').driftBehind, 2);
+  assert.ok(!drift.ranked.some((r) => r.name === 'origin/feat'));
+  assert.equal(drift.shown.find((r) => r.name === 'feat').driftAhead, 1);
 });
 
-test('does not inject drifted upstream on non-current-tip rows', () => {
-  const history = [{ name: 'other', tag: false }];
-  const { ranked } = visibleRefs(history, {
+test('keeps drifted upstream on its own tip (not stripped from history rows)', () => {
+  const remoteTip = [{ name: 'origin/feat', remote: true, tag: false }];
+  const { ranked, shown } = visibleRefs(remoteTip, {
     max: 3,
     currentBranch: 'feat',
     upstream: 'origin/feat',
-    upstreamAhead: 0,
-    upstreamBehind: 2,
+    upstreamAhead: 1,
+    upstreamBehind: 0,
   });
-  assert.ok(!ranked.some((r) => r.name === 'origin/feat'));
+  assert.ok(ranked.some((r) => r.name === 'origin/feat'));
+  assert.equal(shown[0].name, 'origin/feat');
+  assert.equal(shown[0].driftAhead || 0, 0);
 });
 
 test('strips in-sync upstream if present in refs', () => {

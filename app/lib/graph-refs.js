@@ -28,7 +28,7 @@ export function maxRefsForWidth(widthPx) {
 }
 
 /**
- * Sort refs by configurable priority; pin current; inject drifted upstream when needed.
+ * Sort refs by configurable priority; pin current; attach ↑↓ to current when drifted.
  * @param {Array<object>} refs
  * @param {{
  *   max?: number,
@@ -64,33 +64,21 @@ export function visibleRefs(refs, opts = {}) {
     list = list.filter((r) => !(r.remote && r.name === upstream));
   }
 
-  // When drifted, ensure the tracking remote appears on the current tip only
-  // (remote tip may be a different commit — do not paint drift on history rows).
-  if (onCurrentTip && drifted && upstream && !list.some((r) => r.name === upstream)) {
-    list.push({
-      name: upstream,
-      remote: true,
-      tag: false,
-      primary: false,
-      worktree: false,
-      driftAhead: ahead,
-      driftBehind: behind,
-    });
-  } else if (onCurrentTip && drifted && upstream) {
-    list = list.map((r) => (r.name === upstream
+  // When drifted, leave origin/X on the commit git put it on (the remote tip).
+  // Put ↑↓ on the current branch pill — never fake-glue the remote onto the local tip.
+  if (onCurrentTip && drifted && currentBranch) {
+    list = list.map((r) => (r.name === currentBranch
       ? { ...r, driftAhead: ahead, driftBehind: behind }
       : r));
-  } else if (!onCurrentTip && upstream) {
-    // Drop tracking remote + any stale drift counts on non-tip rows.
-    list = list
-      .filter((r) => !(r.remote && r.name === upstream))
-      .map((r) => {
-        if (r.driftAhead || r.driftBehind) {
-          const { driftAhead: _a, driftBehind: _b, ...rest } = r;
-          return rest;
-        }
-        return r;
-      });
+  } else {
+    // Drift counts are tip-only; strip any stale ones from other rows.
+    list = list.map((r) => {
+      if (r.driftAhead || r.driftBehind) {
+        const { driftAhead: _a, driftBehind: _b, ...rest } = r;
+        return rest;
+      }
+      return r;
+    });
   }
 
   const ranked = list.slice().sort((a, b) => {

@@ -90,9 +90,9 @@ const refPill = (r, { running = false, current = false, readonly = false } = {})
     return `<span class="${cls}" title="${esc(r.name)}${esc(drift)}">${body}</span>`;
   }
   const title = current
-    ? `${esc(r.name)} · checked out here`
+    ? `${esc(r.name)}${esc(drift)} · checked out here`
     : drifted
-      ? `${esc(r.name)}${esc(drift)} · tracking tip vs current`
+      ? `${esc(r.name)}${esc(drift)} · vs tracking remote`
       : `${esc(r.name)} · Right-click to checkout, or open as lane`;
   return `<button type="button" class="${cls}" data-branch-name="${esc(r.name)}" title="${title}">${body}</button>`;
 };

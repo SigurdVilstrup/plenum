@@ -5839,7 +5839,7 @@ const SETTINGS_PAGES = {
     const priTips = {
       tag: 'Release tags on the tip.',
       current: 'Always kept visible — checked out here.',
-      driftedRemote: 'Tracking remote only when ahead or behind. Hidden when tips match.',
+      driftedRemote: 'Tracking remote on its own tip when ahead or behind. Hidden when tips match.',
       primary: 'Protected or team primary tip.',
       worktree: 'Other prepared lane tips.',
       local: 'Sibling local branches.',

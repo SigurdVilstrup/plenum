@@ -13,7 +13,7 @@ export const GRAPH_REF_PRIORITY_KINDS = Object.freeze([
 export const GRAPH_REF_PRIORITY_LABELS = Object.freeze({
   tag: 'Tags',
   current: 'Current branch',
-  driftedRemote: 'Tracking remote (when ahead/behind)',
+  driftedRemote: 'Tracking remote tip (when ahead/behind)',
   primary: 'Protected / team tip',
   worktree: 'Other lane tips',
   local: 'Other local branches',
