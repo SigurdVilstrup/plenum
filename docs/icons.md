@@ -76,8 +76,9 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Delete tag… | `x` | Local (+ optional origin) danger sheet |
 | Stage / unstage hunks | `plus` / `minus` | On file diff pane |
 | Clean untracked… | `x` | Distinct from Discard · danger |
+| Open folder… | `folder-simple` | Empty state |
 | Clone… | `cloud-arrow-down` | Empty state |
-| Init… | `folder-simple` | Empty secondary linkbtn |
+| Init repository… | `plus` | Empty state secondary action |
 | Bisect… / End bisect | `magnifying-glass` | Session · not named Reset |
 | Reflog… | `clock` | Recover tips |
 | Remotes… | `cloud` | Settings + sheets |

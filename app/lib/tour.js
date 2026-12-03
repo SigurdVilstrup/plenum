@@ -1,7 +1,8 @@
 // First-run / Quick start tour: dim the window, spotlight a real element, explain it.
 // Steps whose target is not on screen (no repo open, panel hidden) are skipped.
 
-const MOD = (typeof window !== 'undefined' && window.plenum && window.plenum.isMac === false) ? 'Ctrl+' : '⌘';
+const isMac = typeof window !== 'undefined' && (window.plenum?.isMac ?? (window.plenum?.platform === 'darwin'));
+const MOD = isMac ? '⌘' : 'Ctrl+';
 
 export const TOUR_STEPS = [
   {
@@ -70,7 +71,7 @@ export function startTour({ steps = TOUR_STEPS, onEnd } = {}) {
     <div class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title">
       <h2 id="tour-title"></h2>
       <p class="tour-body"></p>
-      <p class="tour-lost">Lost? Press <kbd>⌘P</kbd></p>
+      <p class="tour-lost">Lost? Press <kbd>${MOD}P</kbd></p>
       <div class="tour-foot">
         <button class="btn" type="button" data-skip>Skip</button>
         <span class="tour-count muted"></span>

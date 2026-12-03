@@ -15,6 +15,7 @@ import {
 import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-pane.js';
 import { groupBranchesByPrefix } from './lib/branch-folders.js';
 import { startTour } from './lib/tour.js';
+import { createMarkField } from './lib/mark-field.js';
 import { noteLaunch, pickNudge, markShown } from './lib/nudge.js';
 import { bindLayoutResizers } from './lib/layout-widths.js';
 import {
@@ -110,6 +111,7 @@ const state = {
   board: null,
   selectedLane: 0,
   loading: false,
+  loadError: null,
   enteringLanes: new Set(),
   flashMarks: new Set(),
   busy: false,
@@ -201,7 +203,15 @@ const el = {
   loading: document.getElementById('loading'),
   loadingTitle: document.getElementById('loading-title'),
   loadingPath: document.getElementById('loading-path'),
+  loadingErrorMsg: document.getElementById('loading-error-msg'),
+  loadingErrorActions: document.getElementById('loading-error-actions'),
+  loadingRetry: document.getElementById('loading-retry'),
+  loadingCloseTab: document.getElementById('loading-close-tab'),
+  loadingMarkCanvas: document.getElementById('loading-mark-canvas'),
+  loadingGlyphSlot: document.getElementById('loading-glyph-slot'),
   empty: document.getElementById('empty'),
+  emptyMarkCanvas: document.getElementById('empty-mark-canvas'),
+  emptyGlyphSlot: document.getElementById('empty-glyph-slot'),
   openRepo: document.getElementById('open-repo'),
   cloneRepo: document.getElementById('clone-repo'),
   initRepo: document.getElementById('init-repo'),
@@ -323,6 +333,21 @@ const layout = bindLayoutResizers({
   },
 });
 
+let emptyMark = null;
+let loadingMark = null;
+
+function syncMarkScreens() {
+  const emptyShown = Boolean(el.empty && !el.empty.hidden);
+  const loadingShown = Boolean(el.loading && !el.loading.hidden);
+  emptyMark?.setActive(emptyShown);
+  if (loadingShown) {
+    loadingMark?.setMode(state.loadError ? 'settled' : 'loading');
+    loadingMark?.setActive(true);
+  } else {
+    loadingMark?.setActive(false);
+  }
+}
+
 function applyTheme() {
   const t = state.prefs.theme || 'system';
   const dark = t === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : t === 'dark';
@@ -333,6 +358,8 @@ function applyTheme() {
   const chroma = state.prefs.chroma || 'muted';
   if (chroma === 'muted') delete root.dataset.chroma;
   else root.dataset.chroma = chroma;
+  emptyMark?.refreshTheme();
+  loadingMark?.refreshTheme();
 }
 
 function applyPrefs() {
@@ -340,7 +367,7 @@ function applyPrefs() {
   const pack = state.prefs.fontPack || 'system';
   if (pack === 'system') delete document.documentElement.dataset.font;
   else document.documentElement.dataset.font = pack;
-  api.setZoom(state.prefs.zoom || 1);
+  api?.setZoom?.(state.prefs.zoom || 1);
   if (state.prefs.warmTabTtlMs) state.warmTtlMs = state.prefs.warmTabTtlMs;
 }
 
@@ -384,6 +411,18 @@ function tabGlyph(tab) {
   }
   return icon(tab.icon || 'folder-simple', 'sm');
 }
+emptyMark = createMarkField({
+  stage: el.empty,
+  slot: el.emptyGlyphSlot,
+  canvas: el.emptyMarkCanvas,
+  mode: 'welcome',
+});
+loadingMark = createMarkField({
+  stage: el.loading,
+  slot: el.loadingGlyphSlot,
+  canvas: el.loadingMarkCanvas,
+  mode: 'loading',
+});
 applyTheme();
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -429,8 +468,11 @@ function setLoading(on, title = 'Opening repository…', path = '', { immediate 
   state.loading = on;
   clearTimeout(loadingTimer);
   if (on) {
+    state.loadError = null;
     el.loadingTitle.textContent = title;
     el.loadingPath.textContent = path;
+    if (el.loadingErrorMsg) el.loadingErrorMsg.hidden = true;
+    if (el.loadingErrorActions) el.loadingErrorActions.hidden = true;
     el.empty.hidden = true;
     const show = () => {
       if (!state.loading || state.settings.open) return;
@@ -440,16 +482,21 @@ function setLoading(on, title = 'Opening repository…', path = '', { immediate 
       el.main.hidden = true;
       el.laneHead.hidden = true;
       el.changes.hidden = true;
+      syncMarkScreens();
     };
     if (immediate) show();
-    else loadingTimer = setTimeout(show, 150);
+    else {
+      syncMarkScreens();
+      loadingTimer = setTimeout(show, 150);
+    }
   } else {
     const hide = () => {
       if (state.loading) return;
       el.loading.hidden = true;
+      syncMarkScreens();
     };
     const shownFor = loadingShownAt ? Date.now() - loadingShownAt : LOADING_MIN_MS;
-    if (!el.loading.hidden && shownFor < LOADING_MIN_MS) {
+    if (!el.loading.hidden && shownFor < LOADING_MIN_MS && !state.loadError) {
       loadingTimer = setTimeout(hide, LOADING_MIN_MS - shownFor);
     } else {
       hide();
@@ -650,11 +697,20 @@ function laneByIndex(i) {
   return state.board?.lanes.find((l) => l.index === i) ?? null;
 }
 
+function cleanIpcError(e, fallback = '') {
+  const raw = e?.message || (e != null ? String(e) : '');
+  const cleaned = raw
+    .replace(/^Error invoking remote method [^:]+:\s*/, '')
+    .replace(/^Error:\s*/i, '')
+    .trim();
+  return cleaned || fallback;
+}
+
 async function invoke(channel, ...args) {
   try {
     return await api.invoke(channel, ...args);
   } catch (e) {
-    const msg = (e?.message || String(e)).replace(/^Error invoking remote method [^:]+:\s*/, '');
+    const msg = cleanIpcError(e, 'Request failed');
     // One tap from an error to a pre-filled report. The feedback and updater channels
     // are excluded so a failed send can't offer to report itself.
     const reportable = state.prefs?.feedbackPrompts !== false && !/^(feedback|app\.update)\./.test(channel);
@@ -1011,6 +1067,9 @@ async function applyBoard(board, { selectLane, enterLane } = {}) {
   board = mergeLightBoard(board, prev);
   state.board = board;
   if (board) {
+    state.loading = false;
+    state.loadError = null;
+    clearTimeout(loadingTimer);
     if (board.historyLimit) state.historyLimit = board.historyLimit;
     // Paint immediately; fill pretty paths after (don't block first frame).
     if (prev?.root === board.root && prev.displayRoot) board.displayRoot = prev.displayRoot;
@@ -1132,6 +1191,14 @@ function openProtectedPicker(board) {
 
 
 function paint() {
+  try {
+    paintInner();
+  } finally {
+    syncMarkScreens();
+  }
+}
+
+function paintInner() {
   paintTabs();
   const overviewOpen = state.branchOverview.open;
   const cleanupOpen = state.cleanup.open;
@@ -1184,9 +1251,22 @@ function paint() {
     closeChanges();
     closeRunLog();
     el.loading.hidden = false;
-    if (!state.loading) {
-      el.loadingTitle.textContent = 'Opening repository…';
-      el.loadingPath.textContent = tab.path || '';
+    if (state.loadError) {
+      el.loadingTitle.textContent = 'Couldn’t open repository';
+      el.loadingPath.textContent = state.loadError.path || tab.path || '';
+      if (el.loadingErrorMsg) {
+        el.loadingErrorMsg.textContent = state.loadError.message || 'Check that the folder exists and is a git repository.';
+        el.loadingErrorMsg.hidden = false;
+      }
+      if (el.loadingErrorActions) el.loadingErrorActions.hidden = false;
+      if (el.loadingRetry) el.loadingRetry.hidden = !tab.path;
+    } else {
+      if (el.loadingErrorMsg) el.loadingErrorMsg.hidden = true;
+      if (el.loadingErrorActions) el.loadingErrorActions.hidden = true;
+      if (!state.loading) {
+        el.loadingTitle.textContent = 'Opening repository…';
+        el.loadingPath.textContent = tab.path || '';
+      }
     }
     return;
   }
@@ -1525,46 +1605,71 @@ function paintTabs() {
   });
 }
 
+async function closeTab(tab) {
+  if (!tab) return;
+  const wasActive = tab.id === state.store.activeId;
+  if (wasActive) {
+    snapshotWarm(tab.id);
+    state.switchSeq += 1;
+    state.loadError = null;
+  }
+  dropWarm(tab.id);
+  state.opsByTab.delete(tab.id);
+  state.refreshingByTab.delete(tab.id);
+  state.loudRefreshByTab.delete(tab.id);
+  const before = { ...tab };
+  pushTabRestoreUndo(before, `close ${tab.title}`);
+  let res;
+  try {
+    res = await invoke('tabs.close', tab.id);
+  } catch (e) {
+    // Store mutation succeeds before tabs.close loads the next tab's board; sync store if next tab failed.
+    const store = await invoke('tabs.list').catch(() => null);
+    if (store) applyStore(store);
+    if (wasActive) {
+      const nextTab = activeTab();
+      state.board = null;
+      state.loadError = nextTab
+        ? {
+            message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
+            path: nextTab.path || '',
+          }
+        : null;
+      paint();
+    } else {
+      paintTabs();
+    }
+    return;
+  }
+  applyStore(res.store);
+  toast(`Closed ${tab.title}`, 'ok', { undo: true });
+  if (!wasActive) {
+    paintTabs();
+    return;
+  }
+  const nextId = res.store.activeId;
+  const warm = nextId ? state.warmTabs.get(nextId) : null;
+  if (warm?.board) {
+    restoreViewChrome(warm);
+    if (warm.timerId) { clearInterval(warm.timerId); warm.timerId = null; }
+    applyBoard(warm.board, { selectLane: warm.selectedLane });
+    refresh().catch(() => {});
+  } else if (res.board) {
+    resetViewChrome();
+    applyBoard(res.board, { selectLane: res.board.lanes[1]?.index ?? 0 });
+  } else {
+    resetViewChrome();
+    state.board = null;
+    paint();
+  }
+  if (state.settings.open) syncSettingsAfterTabSwitch();
+}
+
 function openCtxMenu(x, y, tab, anchor) {
   const { menu, add, addSep } = ctxMenuAt(x, y);
   add('Rename…', () => openRename(tab, anchor), { icon: 'pencil-simple' });
   addSep();
-  add('Close Tab', async () => {
-    const wasActive = tab.id === state.store.activeId;
-    if (wasActive) {
-      snapshotWarm(tab.id);
-      state.switchSeq += 1;
-    }
-    dropWarm(tab.id);
-    state.opsByTab.delete(tab.id);
-    state.refreshingByTab.delete(tab.id);
-    state.loudRefreshByTab.delete(tab.id);
-    const before = { ...tab };
-    pushTabRestoreUndo(before, `close ${tab.title}`);
-    const res = await invoke('tabs.close', tab.id);
-    applyStore(res.store);
-    toast(`Closed ${tab.title}`, 'ok', { undo: true });
-    if (!wasActive) {
-      paintTabs();
-      return;
-    }
-    const nextId = res.store.activeId;
-    const warm = nextId ? state.warmTabs.get(nextId) : null;
-    if (warm?.board) {
-      restoreViewChrome(warm);
-      if (warm.timerId) { clearInterval(warm.timerId); warm.timerId = null; }
-      applyBoard(warm.board, { selectLane: warm.selectedLane });
-      refresh().catch(() => {});
-    } else if (res.board) {
-      resetViewChrome();
-      applyBoard(res.board, { selectLane: res.board.lanes[1]?.index ?? 0 });
-    } else {
-      resetViewChrome();
-      state.board = null;
-      paint();
-    }
-    if (state.settings.open) syncSettingsAfterTabSwitch();
-  }, { icon: 'x', danger: true });
+  add('Close Tab', () => closeTab(tab), { icon: 'x', danger: true });
   attachCtxMenu(menu);
 }
 
@@ -8632,11 +8737,13 @@ document.addEventListener('keydown', (e) => {
 });
 
 async function openRepo() {
+  if (!api) { toast('Open a repository in the Plenum desktop app.'); return; }
   const path = await invoke('os.pickFolder');
   if (path) return openRepoPath(path);
 }
 
 function openCloneSheet() {
+  if (!api) { toast('Clone a repository in the Plenum desktop app.'); return; }
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="clone-title">
       <div class="eyebrow">${iconHTML('cloud-arrow-down', 'sm')}Clone</div>
@@ -8679,6 +8786,7 @@ function openCloneSheet() {
 }
 
 async function openInitSheet() {
+  if (!api) { toast('Initialize a repository in the Plenum desktop app.'); return; }
   const dir = await invoke('os.pickFolder');
   if (!dir) return;
   try {
@@ -9021,7 +9129,13 @@ async function openRepoPath(path) {
       resetViewChrome();
       applyBoard(res.board, { selectLane: res.board.lanes[1]?.index ?? 0 });
     }
-  } catch {
+  } catch (e) {
+    if (!state.board && activeTab()) {
+      state.loadError = {
+        message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
+        path: path || activeTab()?.path || '',
+      };
+    }
     setLoading(false);
     paint();
   }
@@ -9070,16 +9184,23 @@ async function selectTab(id) {
     if (!usedWarm) {
       const root = tab?.path || res.store.tabs.find((t) => t.id === id)?.path;
       let board = null;
+      let loadErr = null;
       try {
         board = root
           ? await invoke('board.get', root, { historyLimit: state.historyLimit || 120 })
           : null;
-      } catch { /* toasted */ }
+      } catch (e) { loadErr = e; }
       if (seq !== state.switchSeq || state.store.activeId !== id) return;
-      setLoading(false);
-      if (board) applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0 });
-      else {
+      if (board) {
+        setLoading(false);
+        applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0 });
+      } else {
         state.board = null;
+        state.loadError = {
+          message: cleanIpcError(loadErr, 'Check that the folder exists and is a git repository.'),
+          path: root || '',
+        };
+        setLoading(false);
         paint();
       }
     } else if (warm.frozen) {
@@ -9100,8 +9221,15 @@ async function selectTab(id) {
     } else {
       refresh().catch(() => {});
     }
-  } catch {
+  } catch (e) {
     if (seq === state.switchSeq && !usedWarm) {
+      state.board = null;
+      state.loadError = activeTab()
+        ? {
+            message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
+            path: tab?.path || '',
+          }
+        : null;
       setLoading(false);
       paint();
     }
@@ -9453,13 +9581,15 @@ async function boot() {
   el.tabScrollPrev?.addEventListener('click', () => scrollTabsBy(-1));
   el.tabScrollNext?.addEventListener('click', () => scrollTabsBy(1));
   el.tabAdd?.addEventListener('click', openRepo);
-  try {
-    state.editors = await invoke('os.editors');
-  } catch { state.editors = []; }
-  try {
-    state.diffMergeTools = await invoke('os.diffMergeTools');
-  } catch { state.diffMergeTools = []; }
-  const store = await invoke('tabs.list');
+  if (api) {
+    try {
+      state.editors = await invoke('os.editors');
+    } catch { state.editors = []; }
+    try {
+      state.diffMergeTools = await invoke('os.diffMergeTools');
+    } catch { state.diffMergeTools = []; }
+  }
+  const store = api ? await invoke('tabs.list') : { tabs: [], activeId: null };
   applyStore(store);
   if (store.activeId) {
     const tab = store.tabs.find((t) => t.id === store.activeId);
@@ -9467,7 +9597,11 @@ async function boot() {
     try {
       const board = await invoke('board.get', tab.path);
       applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0 });
-    } catch {
+    } catch (e) {
+      state.loadError = {
+        message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
+        path: tab?.path || '',
+      };
       setLoading(false);
       paint();
     }
@@ -10072,6 +10206,14 @@ el.graph.addEventListener('keydown', (e) => {
 el.openRepo.addEventListener('click', openRepo);
 el.cloneRepo?.addEventListener('click', openCloneSheet);
 el.initRepo?.addEventListener('click', () => openInitSheet());
+el.loadingRetry?.addEventListener('click', () => {
+  const tab = activeTab();
+  if (tab?.path) openRepoPath(tab.path);
+});
+el.loadingCloseTab?.addEventListener('click', () => {
+  const tab = activeTab();
+  if (tab) closeTab(tab);
+});
 el.branchOverview?.querySelector('[data-overview-back]')?.addEventListener('click', () => closeBranchOverview());
 el.cleanup?.querySelector('[data-cleanup-back]')?.addEventListener('click', () => closeCleanup());
 boot();

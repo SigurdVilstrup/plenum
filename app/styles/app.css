@@ -295,10 +295,13 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 .loading-screen,
 .empty-screen {
   position: absolute;
-  inset: 40px 0 0 0;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 24px;
+  overflow-y: auto;
+  overflow-x: hidden;
   background: var(--canvas);
   z-index: 5;
 }
@@ -307,6 +310,8 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
    without !important — same treatment as #settings. */
 .loading-screen[hidden],
 .empty-screen[hidden],
+.loading-error-msg[hidden],
+.loading-error-actions[hidden],
 #panel[hidden],
 #settings[hidden],
 #branch-overview[hidden],
@@ -353,28 +358,133 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   .pane-skeleton .sk { animation: none; background: var(--surface-2); }
 }
 
-.loading-card {
-  text-align: center;
-  animation: fade-up 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-
-.loading-logo,
-.empty-logo {
+.mark-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   display: block;
-  width: 56px;
-  height: 56px;
-  margin: 0 auto 16px;
+  pointer-events: none;
 }
 
-.loading-logo {
+.empty-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin: auto;
+  width: 100%;
+  min-width: 0;
+  max-width: 480px;
+}
+
+.glyph-slot {
+  width: 96px;
+  height: 96px;
+  margin: 0 auto 20px;
+  flex: 0 0 96px;
+}
+
+.empty-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.empty-sub {
+  margin: 6px 0 24px;
+  font-size: 13px;
+  line-height: 1.45;
   color: var(--ink-subtle);
-  fill: currentColor;
 }
 
-.empty-logo {
-  border-radius: 12px;
+.empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.btn.empty-cta {
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  min-width: 164px;
+  padding: 0 20px;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.btn.empty-cta:not(.primary) {
+  border-color: var(--hairline-strong);
+}
+
+.btn.empty-cta:not(.primary):hover {
+  background: var(--surface-3);
+}
+
+.empty-links {
+  margin-top: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink-subtle);
+}
+
+.ghost-link {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 6px 10px;
+  font: inherit;
+  font-weight: 500;
+  color: var(--ink-subtle);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--radius-sm);
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.ghost-link:hover {
+  color: var(--ink);
+  background: var(--surface-1);
+}
+
+.ghost-link .icon {
+  opacity: 0.85;
+}
+
+.loading-path {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--ink-tertiary);
+  max-width: 100%;
   overflow: hidden;
-  box-shadow: var(--shadow-pop);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loading-error-msg {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--danger);
+  max-width: 420px;
+  line-height: 1.45;
+}
+
+.loading-error-actions {
+  margin-top: 20px;
 }
 
 .spinner {
@@ -466,14 +576,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 }
 
 .empty-screen {
-  flex-direction: column;
-  gap: 14px;
   color: var(--ink-subtle);
-}
-
-.empty-screen .icon.xl {
-  width: 28px;
-  height: 28px;
 }
 
 .muted { color: var(--ink-tertiary); }
@@ -1269,7 +1372,7 @@ button.env-link {
 
 @media (prefers-reduced-motion: reduce) {
   .btn:active, .iconbtn:active, .tab:active, .searchbtn:active { transform: none; }
-  .lane-row.enter, .mark.flash, .sheet-layer .modal, .toast, .loading-card {
+  .lane-row.enter, .mark.flash, .sheet-layer .modal, .toast {
     animation: none !important;
   }
   .spinner, .btn-spin { animation: spin 2s linear infinite !important; }
@@ -1504,6 +1607,7 @@ html.feedback-redact .file-history,
 html.feedback-redact .blame-line,
 html.feedback-redact .file-read,
 html.feedback-redact #loading-path,
+html.feedback-redact #loading-error-msg,
 html.feedback-redact .tab:not(.add),
 html.feedback-redact .settings-body .mono,
 html.feedback-redact .palette .item .label,
@@ -2628,34 +2732,9 @@ body.is-row-resizing * {
   color: var(--ink-tertiary);
 }
 
-/* #86 cold tab switch skeleton */
-.loading-screen.is-skeleton .loading-card {
-  width: min(420px, 90%);
-  align-items: stretch;
-}
-.loading-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 8px;
-}
-.loading-skeleton .sk {
-  height: 10px;
-  border-radius: 4px;
-  background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2));
-  background-size: 200% 100%;
-  animation: sk-shimmer 1.2s ease-in-out infinite;
-}
-.loading-skeleton .sk.w60 { width: 60%; }
-.loading-skeleton .sk.w80 { width: 80%; }
-.loading-skeleton .sk.w40 { width: 40%; }
-.loading-skeleton .sk.h18 { height: 18px; }
 @keyframes sk-shimmer {
   0% { background-position: 100% 0; }
   100% { background-position: -100% 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .loading-skeleton .sk { animation: none; }
 }
 
 /* First-run / Quick start tour */
