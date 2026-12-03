@@ -58,6 +58,7 @@ import {
   resolveCleanupCandidate,
   orderCleanupActions,
 } from './lib/cleanup.js';
+import { protectedRowSubtitle } from './lib/protected-row.js';
 
 const api = window.plenum;
 const isMac = api?.isMac ?? (api?.platform === 'darwin');
@@ -1874,12 +1875,17 @@ function paintPanel() {
     ? 'No match'
     : (hasManifest
       ? ''
-      : `<button class="env-link" type="button" data-act="doctor">${iconHTML('gear-six', 'sm')}Lane setup first</button>`);
+      : `<button class="env-link" type="button" data-act="doctor">${iconHTML('gear-six', 'sm')}Set up lane runner</button>`);
+  const primarySub = protectedRowSubtitle(primary);
+  const primaryMarkCls = `mark protected${primary.alert ? ' alert' : ''}${primarySub.running ? ' running' : ''}`;
   const primaryBlock = primaryVisible
     ? `<div class="lane-block${primarySelected ? ' selected' : ''}">
-      <button class="lane-row ${primarySelected ? 'selected' : ''}" type="button" data-lane="0" title="Protected · Root workspace. You still commit and push here; Start works when the repo has a lane recipe.">
-        <span class="mark protected ${primary.alert ? 'alert' : ''}">${markPrimary}</span>
-        <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)} <span class="protected-label">Protected</span></span><span class="meta ${primary.dirty ? 'bad' : 'ok'}">${primary.dirty ? `${primary.dirty} uncommitted` : 'clean'}</span>${laneAgentsHTML(primary)}</span>
+      <button class="lane-row lane-row-two-line${primarySelected ? ' selected' : ''}" type="button" data-lane="0" aria-pressed="${primarySelected}" title="Protected · Root workspace. You still commit and push here; Start works when a lane runner is configured.">
+        <span class="${primaryMarkCls}">${markPrimary}</span>
+        <span class="lane-stack">
+          <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span><span class="meta ${primary.dirty ? 'bad' : 'ok'}">${primary.dirty ? `${primary.dirty} uncommitted` : 'clean'}</span>${laneAgentsHTML(primary)}</span>
+          <span class="protected-sub" title="${esc(primarySub.title)}">${esc(primarySub.text)}</span>
+        </span>
       </button>
       ${primarySelected ? laneRunHTML(primary) : ''}
     </div>`
@@ -2519,14 +2525,10 @@ function laneAgentsHTML(l) {
   return `<span class="lane-agents" title="${esc(who)} ${names.length > 1 ? 'are' : 'is'} open in this lane">${icons}</span>`;
 }
 
-function laneSetupLink() {
-  return `<button class="env-link" type="button" data-act="doctor">${iconHTML('gear-six', 'sm')}Lane setup</button>`;
-}
-
-/** Run controls on the selected lane in the panel: play/stop · Test · services · shared-data icon. */
+/** Run controls on the selected lane in the panel: play/stop · Test · services · logs (and data icon on worktree lanes). */
 function laneRunHTML(l) {
   if (!l.runnable) {
-    return `<div class="lane-run"><span class="hint">${iconHTML('warning-circle', 'sm')}no lane.yaml</span>${laneSetupLink()}</div>`;
+    return `<div class="lane-run lane-run-setup"><button class="btn lane-setup-btn" type="button" data-act="doctor" title="Inspect this repo and configure a lane runner">${iconHTML('gear-six', 'sm')}Set up lane runner</button></div>`;
   }
   if (l.prepared === false && !l.isPrimary) {
     return `<div class="lane-run"><span class="hint">${iconHTML('warning-circle', 'sm')}setup incomplete</span><button class="btn" type="button" data-act="repair">${iconHTML('gear-six', 'sm')}Repair</button></div>`;
@@ -2546,7 +2548,7 @@ function laneRunHTML(l) {
   const dataTitle = l.dataMode === 'snapshot'
     ? 'Snapshot data: seeds its own copy via services.*.snapshot before Start.'
     : 'Shared data: local throwaway DBs shared across lanes — not staging or production.';
-  const dataIcon = l.dataMode === 'snapshot' || l.dataMode === 'shared' || !l.dataMode
+  const dataIcon = !l.isPrimary && (l.dataMode === 'snapshot' || l.dataMode === 'shared' || !l.dataMode)
     ? `<span class="lane-fact data" title="${esc(dataTitle)}" aria-label="${l.dataMode === 'snapshot' ? 'Snapshot data' : 'Shared data'}">${iconHTML('database')}</span>`
     : '';
   const finish = !l.isPrimary && l.ahead && !l.dirty
@@ -8450,7 +8452,7 @@ function paletteCommands() {
       match: ['cleanup', 'clear', 'prune', 'delete branches', 'remove lanes'],
     },
     { id: 'new', label: 'New lane…', run: openCreateLane, when: !!state.board },
-    { id: 'doctor', label: 'Lane setup…', run: () => openLaneSetup(), when: !!state.board },
+    { id: 'doctor', label: 'Lane setup…', run: () => openLaneSetup(), when: !!state.board, match: ['set up lane runner', 'runner', 'lane.yaml'] },
     { id: 'commit', label: 'Commit…', run: () => openCommitSheet(lane), when: lane && lane.dirty },
     { id: 'stash', label: 'Stash uncommitted', run: () => handleAction('stash', lane), when: lane && lane.dirty },
     { id: 'stashSheet', label: 'Stash…', run: () => openStashPopSheet(lane), when: !!lane, match: ['stash pop', 'apply stash', 'drop stash'] },

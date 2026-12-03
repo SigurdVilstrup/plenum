@@ -1853,6 +1853,9 @@ body.is-row-resizing * {
   column-gap: 10px;
   min-height: 34px;
 }
+.window.app .panel .lane-row.lane-row-two-line {
+  padding: 7px 12px 6px 10px;
+}
 .window.app .panel .section-head {
   padding: 10px 12px 6px;
   letter-spacing: 0;
@@ -1877,7 +1880,8 @@ body.is-row-resizing * {
   border-radius: 0;
 }
 .window.app .panel .lane-run {
-  padding: 0 12px 8px 34px;
+  padding: 0 12px 8px 36px;
+  min-height: 36px;
 }
 .window.app .panel .section.section-protected,
 .window.app .panel .section.branch-search {

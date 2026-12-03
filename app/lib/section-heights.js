@@ -3,13 +3,13 @@
 export const SECTION_HEIGHTS_KEY = 'plenum.sectionHeights';
 
 export const SECTION_HEIGHT_DEFAULTS = Object.freeze({
-  lanes: 120,
+  lanes: 140,
   worktrees: 120,
   local: 200,
   remote: 160,
 });
 
-/** Min ≥ ~2 row heights so “Lane setup first” never clips. */
+/** Min ≥ ~2 row heights so empty-state CTA never clips. */
 export const SECTION_HEIGHT_MIN = 56;
 /** #161 hard ceiling was 600 (~half a tall window). Prefer the open-body budget. */
 export const SECTION_HEIGHT_MAX = 10_000;

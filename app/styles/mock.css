@@ -1572,14 +1572,45 @@ a.iconbtn,
   min-height: 42px;
   box-sizing: content-box;
 }
-.protected-label {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+.lane-row.lane-row-two-line {
+  align-items: start;
+}
+.lane-row.lane-row-two-line .mark.protected {
+  margin-top: 1px;
+}
+.lane-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.protected-sub {
+  font-size: 11px;
+  line-height: 14px;
   color: var(--ink-subtle);
-  margin-left: 6px;
-  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lane-run-setup .lane-setup-btn {
+  width: 100%;
+  height: 28px;
+  justify-content: center;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline-strong);
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lane-run-setup .lane-setup-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--ink-tertiary);
+  color: var(--ink);
 }
 .lane-run .iconbtn {
   width: 26px;
@@ -3560,6 +3591,12 @@ a.navitem {
   border-radius: 50%;
   border: 1.5px solid var(--success);
   opacity: 0.9;
+}
+.mark.protected.running:not(.alert) {
+  color: var(--success);
+}
+.mark.protected.running::before {
+  content: none;
 }
 
 /* Environment strip under the lane header */
