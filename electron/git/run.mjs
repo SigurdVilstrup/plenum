@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process';
+import { enrichEnv } from '../shell-path.mjs';
 
 /** Run git; reject on non-zero. Read stdout/stderr in parallel to avoid pipe stalls. */
 export function git(args, cwd, extraEnv) {
   return new Promise((resolve, reject) => {
-    const env = {
+    // Dock-launched Electron has a slim PATH; husky hooks need node/pnpm like Terminal.
+    const env = enrichEnv({
       ...process.env,
       GIT_TERMINAL_PROMPT: '0',
       GIT_OPTIONAL_LOCKS: '0',
-    };
+    });
     // Drop ambient git overrides so fixtures aren't poisoned by the parent
     // environment (CI runners / nested git invocations can set these).
     for (const key of [

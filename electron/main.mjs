@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import { loadRepoEnv } from './load-env.mjs';
+import { applyShellPath } from './shell-path.mjs';
 import { isPathUnderRepos } from './repo-favicon.mjs';
 import { loadStats } from './git/stats.mjs';
 import { loadBoard, loadCommitChanges, displayPath, setTeamBranch, setBaselines, assertOpenWorktree } from './git/board.mjs';
@@ -147,6 +148,12 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  // Match Terminal PATH so git hooks / lane recipes find pnpm, nvm, Homebrew, etc.
+  try {
+    applyShellPath();
+  } catch (err) {
+    console.error('plenum shell PATH not enriched:', err);
+  }
   try {
     // rootDir is app.asar when packaged, the repo when not; Electron-as-node runs the CLI from either.
     ensureLauncher({ packaged: app.isPackaged, execPath: process.execPath, cliPath: path.join(rootDir, 'bin', 'plenum.mjs'), home: agentsHome() });

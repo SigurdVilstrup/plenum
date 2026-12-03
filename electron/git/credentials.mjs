@@ -1,4 +1,5 @@
 import { spawn, execFile } from 'node:child_process';
+import { enrichEnv } from '../shell-path.mjs';
 import { git } from './run.mjs';
 
 const HOST = /^(?!-)[a-z0-9-]+(?:\.(?!-)[a-z0-9-]+)*(?::\d{1,5})?$/;
@@ -27,7 +28,7 @@ export function credentialInput({ host, username, password }) {
 
 function credential(verb, input) {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['credential', verb], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    const child = spawn('git', ['credential', verb], { env: enrichEnv({ ...process.env, GIT_TERMINAL_PROMPT: '0' }) });
     let err = '';
     child.stderr.on('data', (d) => { err += d; });
     child.on('error', reject);
