@@ -391,7 +391,7 @@ Happy = success path. Fail = refused/error/Protected. Empty = nothing to do / di
 | 120 | tag decoration on graph | pills | Have | 9 | board | H E |
 | 121 | `tag <name>` lightweight | Create tag… | Build | 5 | create | H F |
 | 122 | `tag -a -m` annotated | Create tag… annotated | Build | 5 | annotated | H |
-| 123 | signed tag if configured | Create tag… signed | Build | 5 | hide if no signing | H E |
+| 123 | signed tag if configured | Create tag… signed | Have | 5 | hide if no signing | H E |
 | 124 | `push` tag / `--tags` | Push tag / Push tags… | Build | 5–6 | push | H |
 | 125 | `tag -d` / `push --delete` tag | Delete tag… | Build | 5 | local+remote | H F |
 

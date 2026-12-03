@@ -789,6 +789,7 @@ ipcMain.handle('lane.copyBranch', (_e, ...args) => withRoot((root, idx, opts) =>
 ipcMain.handle('tag.create', (_e, ...args) => withRoot((root, idx, opts) => tags.createTag(root, idx, opts || {}), ...args));
 ipcMain.handle('tag.delete', (_e, ...args) => withRoot((root, idx, opts) => tags.deleteTag(root, idx, opts || {}), ...args));
 ipcMain.handle('tag.push', (_e, ...args) => withRoot(tags.pushTags, ...args));
+ipcMain.handle('tag.signingAvailable', (_e, ...args) => withRoot(async (root) => tags.signingAvailable(root), ...args));
 ipcMain.handle('undo.restoreReset', (_e, ...args) => withRoot(undo.restoreReset, ...args));
 ipcMain.handle('lane.rebaseInteractive', async (_e, ...args) => {
   try {

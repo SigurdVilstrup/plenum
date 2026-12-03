@@ -9,7 +9,24 @@ function assertName(name) {
   return n;
 }
 
-export async function createTag(root, laneIndex, { sha, name, message = '' } = {}) {
+/** True when the repo already has signing configured — never invent keys. */
+export async function signingAvailable(root) {
+  const board = await loadBoard(root);
+  const cwd = board.lanes[0]?.path || root;
+  const get = async (key) => {
+    try {
+      return (await git(['config', '--get', key], cwd)).trim();
+    } catch {
+      return '';
+    }
+  };
+  const signingkey = await get('user.signingkey');
+  const tagSign = await get('tag.gpgSign');
+  const commitSign = await get('commit.gpgSign');
+  return Boolean(signingkey || tagSign === 'true' || commitSign === 'true');
+}
+
+export async function createTag(root, laneIndex, { sha, name, message = '', signed = false } = {}) {
   const board = await loadBoard(root);
   const lane = board.lanes.find((l) => l.index === laneIndex) || board.lanes[0];
   if (!lane) throw new Error('Lane not found.');
@@ -17,8 +34,14 @@ export async function createTag(root, laneIndex, { sha, name, message = '' } = {
   if (!SHA.test(tip)) throw new Error('Invalid commit id.');
   const tag = assertName(name);
   const msg = String(message || '').trim();
-  if (msg) await git(['tag', '-a', tag, '-m', msg, tip], lane.path);
-  else await git(['tag', tag, tip], lane.path);
+  if (signed) {
+    if (!(await signingAvailable(root))) throw new Error('Signing isn’t configured in this repo.');
+    await git(['tag', '-s', tag, '-m', msg || tag, tip], lane.path);
+  } else if (msg) {
+    await git(['tag', '-a', tag, '-m', msg, tip], lane.path);
+  } else {
+    await git(['tag', tag, tip], lane.path);
+  }
   return loadBoard(root);
 }
 

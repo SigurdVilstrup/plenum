@@ -9918,15 +9918,20 @@ function openResetSheet(sha, subject, opts = {}) {
   });
 }
 
-function openCreateTagSheet(sha) {
+async function openCreateTagSheet(sha) {
   const lane = requireSelectedLane();
   if (!lane) return;
+  let canSign = false;
+  try {
+    canSign = Boolean(await invoke('tag.signingAvailable', ...pin()));
+  } catch { /* hide signed */ }
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="tag-title">
       <div class="eyebrow">${iconHTML('star', 'sm')}Create tag</div>
       <h1 id="tag-title">Tag ${esc(sha.slice(0, 7))}</h1>
       <label>Name<input name="name" required placeholder="v1.2.3" /></label>
       <label>Annotation (optional)<textarea name="message" rows="2" placeholder="Leave empty for a lightweight tag"></textarea></label>
+      ${canSign ? '<label class="check"><input type="checkbox" name="signed" /> Sign this tag (uses your configured signing key)</label>' : ''}
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn primary" type="submit">Create tag</button>
@@ -9937,9 +9942,10 @@ function openCreateTagSheet(sha) {
     ev.preventDefault();
     const name = String(form.querySelector('[name=name]')?.value || '').trim();
     const message = String(form.querySelector('[name=message]')?.value || '').trim();
+    const signed = Boolean(form.querySelector('[name=signed]')?.checked);
     if (!name) return;
     closeSheet();
-    await runGit('tag.create', lane.index, `Tagged ${name}`, 'tagCreate', null, { sha, name, message });
+    await runGit('tag.create', lane.index, signed ? `Signed tag ${name}` : `Tagged ${name}`, 'tagCreate', null, { sha, name, message, signed });
   });
 }
 el.graph.addEventListener('keydown', (e) => {

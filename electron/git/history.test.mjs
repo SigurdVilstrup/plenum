@@ -89,6 +89,11 @@ test('tag create lightweight', async () => {
   const tip = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   await tags.createTag(root, 0, { sha: tip, name: 'v0.0.1' });
   assert.ok(await tags.tagExists(root, 'v0.0.1'));
+  assert.equal(await tags.signingAvailable(root), false);
+  await assert.rejects(
+    () => tags.createTag(root, 0, { sha: tip, name: 'v0.0.1-signed', signed: true }),
+    /Signing isn’t configured/i,
+  );
 });
 
 async function loadBoardAfter(root) {
