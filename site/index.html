@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Plenum: git client with lanes</title>
-<meta name="description" content="Plenum is a Mac and Windows git client with lanes — parallel checkouts you can start, stop, and test — so every lane sits against the team.">
+<meta name="description" content="Plenum is a macOS git client with lanes — parallel checkouts you can start, stop, and test — so every lane sits against the team. Windows and Linux build from source.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="canonical" href="https://plenum.sh/">
@@ -26,10 +26,14 @@
   // Mac = macOS, not iPhone/iPad (iPadOS in desktop mode reports MacIntel but has touch).
   var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
   var ua = navigator.userAgent || '';
+  var mobile = /Android|iPhone|iPad|iPod/i.test(ua) || (navigator.maxTouchPoints > 1 && /mac/i.test(p));
   var mac = /mac/i.test(p) && !/iPhone|iPad|iPod/i.test(ua) && !(navigator.maxTouchPoints > 1);
   var win = /win/i.test(p) || /Windows/i.test(ua);
+  // Android UAs contain "Linux" — only treat real desktop Linux as is-linux.
+  var linux = !mobile && !mac && !win && (/linux/i.test(p) || /Linux/i.test(ua));
   if (mac) c.add('is-mac');
   else if (win) c.add('is-win');
+  else if (linux) c.add('is-linux');
   else c.add('not-desktop');
 })(document.documentElement.classList);
 </script>
@@ -66,7 +70,7 @@
     z-index: 0; pointer-events: none; opacity: 0.28;
   }
   a { color: inherit; }
-  a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-dl:focus-visible, .split-caret:focus-visible {
+  a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-dl:focus-visible {
     outline: 2px solid var(--primary-hover); outline-offset: 3px;
   }
 
@@ -105,7 +109,8 @@
     transition: background .15s;
   }
   .nav-dl:hover { background: #fff; }
-  .is-mac .nav-dl-mac, .is-win .nav-dl-win, .not-desktop .nav-dl-other { display: inline-flex; }
+  .is-mac .nav-dl-mac, .not-desktop .nav-dl-other { display: inline-flex; }
+  /* is-win / is-linux: no nav Download — product ships macOS only. */
 
   main { flex: 1; display: flex; flex-direction: column; min-height: 0; padding-bottom: 20px; }
   .hero { flex: 1; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; text-align: left; gap: 0; min-height: 0; padding-top: 4vh; }
@@ -133,40 +138,16 @@
   @media (hover: none) { .key { display: none; } }
   .arch { font-weight: 400; color: #5c6472; }
 
-  /* Split download: primary OS + caret menu for the other. */
-  .split { display: none; position: relative; vertical-align: top; }
-  .is-mac .split-mac, .is-win .split-win { display: inline-flex; align-items: stretch; }
-  .split .btn { border-radius: 10px 0 0 10px; }
-  .split-caret {
-    display: inline-flex; align-items: center; justify-content: center;
-    width: 40px; padding: 0; cursor: pointer;
-    border: 0; border-left: 1px solid #c5c9d2; border-radius: 0 10px 10px 0;
-    background: #e8e9ec; color: #0c0d12;
-  }
-  .split-caret:hover { background: #fff; }
-  .split-caret:focus-visible { outline: 2px solid var(--primary-hover); outline-offset: 3px; }
-  .split-caret svg { display: block; width: 12px; height: 12px; }
-  .split-menu {
-    display: none; position: absolute; top: calc(100% + 6px); left: 0; min-width: 100%;
-    z-index: 5; padding: 6px;
-    background: #14151c; border: 1px solid var(--hairline); border-radius: 10px;
-    box-shadow: 0 16px 40px rgba(0, 0, 0, .45);
-  }
-  .split.open .split-menu { display: block; }
-  .split-menu a {
-    display: block; padding: 10px 12px; border-radius: 8px;
-    text-decoration: none; color: var(--ink-muted); font-size: 14px; font-weight: 500;
-  }
-  .split-menu a:hover, .split-menu a:focus-visible { background: rgba(255, 255, 255, .05); color: #fff; }
-  .split-menu a:focus-visible { outline: 2px solid var(--primary-hover); outline-offset: -2px; }
-  .split-menu a small { display: block; margin-top: 2px; font-weight: 400; color: var(--ink-tertiary); }
+  .dl-mac, .dl-source { display: none; }
+  .is-mac .dl-mac { display: inline-flex; }
+  .is-win .dl-source-win, .is-linux .dl-source-linux { display: inline-flex; }
 
   .send, .osnote { display: none; }
-  .is-win .osnote-win { display: block; }
-  .not-desktop .split { display: none !important; }
+  .is-win .osnote-win, .is-linux .osnote-linux { display: block; }
+  .not-desktop .dl-mac, .not-desktop .dl-source { display: none !important; }
   .not-desktop .send { display: inline-flex; border: 0; cursor: pointer; font-family: inherit; border-radius: 10px; }
   .not-desktop .osnote-other { display: block; }
-  .osnote { margin: 10px 0 0; font-size: 12px; line-height: 1.45; color: var(--ink-tertiary); max-width: 440px; }
+  .osnote { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-tertiary); max-width: 440px; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
 
   /* Foot: version + license + Why (kept off the download row). */
@@ -281,7 +262,6 @@
     .copy { margin: 0 auto; }
     .actions { justify-content: center; }
     .foot { justify-content: center; }
-    .split-menu { text-align: left; }
     .why { grid-template-columns: 1fr; gap: 18px; padding: 22px 0 8px; text-align: left; }
     .why h3 { font-size: 16px; }
     .why p { font-size: 14px; line-height: 1.55; }
@@ -324,7 +304,6 @@
       <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg>
     </a>
     <a class="nav-dl nav-dl-mac" href="/updates/Plenum.dmg">Download</a>
-    <a class="nav-dl nav-dl-win" href="/updates/Plenum-Setup.exe">Download</a>
     <a class="nav-dl nav-dl-other" href="#download">Download</a>
   </div>
 </header>
@@ -337,29 +316,13 @@
         <p class="gloss rev"><b>in plenum</b>, <i>adv.</i> with everyone present. Parallel checkouts you start, stop, and test.</p>
         <div class="actions rev" id="download">
           <button class="btn send" id="send" type="button">Send download link</button>
-          <div class="split split-mac" id="split-mac">
-            <a class="btn" id="dl" href="/updates/Plenum.dmg">Download for macOS <span class="arch">Apple Silicon</span> <span class="key" aria-hidden="true">⏎</span></a>
-            <button class="split-caret" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="dl-menu-mac" aria-label="Other platforms">
-              <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.5 4.25L6 7.75L9.5 4.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-            <div class="split-menu" id="dl-menu-mac" role="menu">
-              <a href="/updates/Plenum.dmg" role="menuitem">macOS <small>Apple Silicon · .dmg</small></a>
-              <a href="/updates/Plenum-Setup.exe" role="menuitem">Windows <small>x64 · unsigned setup</small></a>
-            </div>
-          </div>
-          <div class="split split-win" id="split-win">
-            <a class="btn" id="dl-win" href="/updates/Plenum-Setup.exe">Download for Windows <span class="arch">x64</span> <span class="key" aria-hidden="true">⏎</span></a>
-            <button class="split-caret" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="dl-menu-win" aria-label="Other platforms">
-              <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.5 4.25L6 7.75L9.5 4.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-            <div class="split-menu" id="dl-menu-win" role="menu">
-              <a href="/updates/Plenum-Setup.exe" role="menuitem">Windows <small>x64 · unsigned setup</small></a>
-              <a href="/updates/Plenum.dmg" role="menuitem">macOS <small>Apple Silicon · .dmg</small></a>
-            </div>
-          </div>
+          <a class="btn dl-mac" id="dl" href="/updates/Plenum.dmg">Download for macOS <span class="arch">Apple Silicon</span> <span class="key" aria-hidden="true">⏎</span></a>
+          <a class="btn dl-source dl-source-win" href="https://github.com/SigurdVilstrup/plenum#windows-from-source">Build from source</a>
+          <a class="btn dl-source dl-source-linux" href="https://github.com/SigurdVilstrup/plenum#linux-from-source">Build from source</a>
         </div>
-        <p class="osnote osnote-win rev">Unsigned build. SmartScreen may warn (More info → Run anyway). Needs Git for Windows.</p>
-        <p class="osnote osnote-other rev">Plenum runs on Mac and Windows. Open this page on your computer to download.</p>
+        <p class="osnote osnote-win rev">Ships for macOS. Clone the repo and pack a local Windows build.</p>
+        <p class="osnote osnote-linux rev">Ships for macOS. Clone the repo and pack a local Linux build.</p>
+        <p class="osnote osnote-other rev">Open this page on a Mac to download, or send yourself the link.</p>
         <div class="foot rev">
           <span class="ver" id="ver" hidden></span>
           <span class="sep ver-sep" aria-hidden="true" hidden>·</span>
@@ -568,12 +531,12 @@
     resize();
   })();
 
-  // Live version from the update feed (no-store so the label tracks the latest publish).
+  // Live version from the Mac update feed (macOS visitors only).
   (function loadVersion() {
+    if (!document.documentElement.classList.contains('is-mac')) return;
     var ver = $('ver'), sep = document.querySelector('.ver-sep');
     if (!ver) return;
     var opts = { cache: 'no-store' };
-    var primary = document.documentElement.classList.contains('is-win') ? '/updates/latest.yml' : '/updates/latest-mac.yml';
     function apply(y) {
       var m = /^version:\s*['"]?([\w.\-+]+)/m.exec(y || '');
       if (!m) return false;
@@ -582,11 +545,8 @@
       if (sep) sep.hidden = false;
       return true;
     }
-    fetch(primary, opts).then(function (r) {
-      if (r.ok) return r.text().then(apply);
-      return fetch('/updates/latest-mac.yml', opts).then(function (r2) {
-        return r2.ok ? r2.text().then(apply) : false;
-      });
+    fetch('/updates/latest-mac.yml', opts).then(function (r) {
+      return r.ok ? r.text().then(apply) : false;
     }).catch(function () {});
   })();
 
@@ -597,17 +557,17 @@
     document.querySelector('h1').setAttribute('aria-label', 'Work in plenum.sh with ' + from);
   }
 
-  // Enter downloads, but never steal Enter from a focused link or button.
+  // Enter downloads on macOS only; never steal Enter from a focused link or button.
   addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && e.target === document.body && !document.documentElement.classList.contains('not-desktop') && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      var btn = document.documentElement.classList.contains('is-win') ? $('dl-win') : $('dl');
+    if (e.key === 'Enter' && e.target === document.body && document.documentElement.classList.contains('is-mac') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      var btn = $('dl');
       if (btn) btn.click();
     }
   });
 
-  // Share sheet where there is one (phones, Edge/Chrome on Windows), otherwise a pre-filled email.
+  // Share sheet where there is one (phones), otherwise a pre-filled email.
   $('send').addEventListener('click', async function () {
-    var url = location.origin + '/' + location.search, text = 'Plenum, a git client with lanes for parallel work. Download on your Mac or Windows PC:';
+    var url = location.origin + '/' + location.search, text = 'Plenum, a git client with lanes for parallel work. Download on a Mac:';
     try {
       if (navigator.share) { await navigator.share({ title: 'Plenum', text: text, url: url }); return; }
     } catch (e) { if (e && e.name === 'AbortError') return; }
@@ -630,64 +590,8 @@
     setWhy(!why.classList.contains('open'));
   });
 
-  // Platform caret: one open menu at a time; click outside / Escape closes.
-  // Arrow keys move between menu items when open.
-  function closeSplits(except) {
-    document.querySelectorAll('.split.open').forEach(function (el) {
-      if (el === except) return;
-      el.classList.remove('open');
-      var btn = el.querySelector('.split-caret');
-      if (btn) btn.setAttribute('aria-expanded', 'false');
-    });
-  }
-  function menuItems(split) {
-    return Array.prototype.slice.call(split.querySelectorAll('.split-menu [role="menuitem"]'));
-  }
-  document.querySelectorAll('.split').forEach(function (split) {
-    var caret = split.querySelector('.split-caret');
-    if (!caret) return;
-    caret.addEventListener('click', function (e) {
-      e.stopPropagation();
-      var open = !split.classList.contains('open');
-      closeSplits(open ? split : null);
-      split.classList.toggle('open', open);
-      caret.setAttribute('aria-expanded', open ? 'true' : 'false');
-      if (open) {
-        var first = menuItems(split)[0];
-        if (first) first.focus();
-      }
-    });
-    split.addEventListener('keydown', function (e) {
-      if (!split.classList.contains('open')) return;
-      var items = menuItems(split);
-      if (!items.length) return;
-      var i = items.indexOf(document.activeElement);
-      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-        e.preventDefault();
-        items[(i + 1 + items.length) % items.length].focus();
-      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-        e.preventDefault();
-        items[(i - 1 + items.length) % items.length].focus();
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        items[0].focus();
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        items[items.length - 1].focus();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        closeSplits(null);
-        caret.focus();
-      }
-    });
-  });
-  document.addEventListener('click', function () { closeSplits(null); });
   addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
-    if (document.querySelector('.split.open')) {
-      closeSplits(null);
-      return;
-    }
     if (why.classList.contains('open')) {
       setWhy(false);
       whyb.focus();

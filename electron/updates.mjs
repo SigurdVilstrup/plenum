@@ -10,7 +10,8 @@
  * Manual checks stay on “checking” for at least CHECK_MIN_MS so the spinner is visible.
  *
  * Mac releases are Developer ID–signed + notarized (Squirrel.Mac zip).
- * Windows ships unsigned NSIS; electron-updater still uses latest.yml on the same feed.
+ * Public releases are macOS-only (latest-mac.yml). Local Windows packs still use latest.yml if present;
+ * historical Windows feed files may remain on the server but are no longer published.
  */
 import fs from 'node:fs';
 import path from 'node:path';

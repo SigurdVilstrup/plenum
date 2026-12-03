@@ -7,7 +7,7 @@ description: >-
   user says "release", "ship", "cut a version", "tag a release", "publish
   update", or after a fix that must reach the fleet via in-app update.
 license: MIT
-compatibility: Works in any agent that reads agentskills.io SKILL.md. macOS for local pack/launch smoke. Node 18+. gh + git for publish.
+compatibility: Works in any agent that reads agentskills.io SKILL.md. macOS for local pack/launch smoke (public releases are macOS-only). Node 18+. gh + git for publish.
 metadata:
   author: plenum
   version: "1.1.0"
@@ -110,6 +110,8 @@ gh run watch <id> --exit-status
 ```
 
 Must succeed before claiming shipped. On failure: fix, cut a **new** patch — do not yank a published feed without an explicit user ask.
+
+Public tags run **macOS only** (`release-mac` → `publish`). There is no `release-win` job; do not restore one by habit. Windows/Linux packs stay local (`npm run dist:win` / `dist:linux`). Keep `build.win` + `nsis` in `package.json` — `release:check` / OTA source gates still expect them.
 
 ### 6. Verify live feed (OTA actually reachable)
 
