@@ -6570,9 +6570,19 @@ const SETTINGS_PAGES = {
     const helper = a?.helper?.length ? a.helper.join(', ') : '';
     const where = /osxkeychain/.test(helper) ? 'Keychain' : helper ? `credential helper (${esc(helper)})` : '';
     const saved = (a?.hosts || []).map((h) => `<div class="list-row" title="Host + username Plenum remembers. The token stays in ${where || 'your git credential helper'}.">${iconHTML(h.kind === 'github' ? 'github-logo' : 'key')}<div class="name">${esc(h.host)}<small>${esc(h.username)}</small></div><div class="detail">Token in ${where || 'git credential helper'}</div><span class="status on"><i></i>Saved</span><button class="btn" type="button" data-remove-host="${esc(h.host)}" data-user="${esc(h.username)}">Remove</button></div>`).join('')
-      || `<div class="list-row" title="Add a host below so https push/pull can use a token without asking every time.">${iconHTML('key')}<div class="name">None yet</div><div class="detail">https remotes keep asking until you save one.</div><span></span><span></span></div>`;
+      || `<div class="list-row" title="Tokens you save on this page are listed here.">${iconHTML('key')}<div class="name">None saved</div><div class="detail">${a?.gh?.state === 'wired' ? 'Not needed for github.com. gh handles it.' : 'Without gh or a token, https remotes keep asking.'}</div><span></span><span></span></div>`;
     const field = (name, ph, type = 'text') => `<input class="input" name="${name}" type="${type}" placeholder="${ph}" aria-label="${ph}" autocomplete="off" required />`;
     const ssh = !a ? '' : a.ssh.state === 'keys' ? `${a.ssh.count} key${a.ssh.count === 1 ? '' : 's'} in ssh-agent` : a.ssh.state === 'none' ? 'ssh-agent has no keys' : 'No ssh-agent running';
+    const gh = a?.gh;
+    const ghCmd = (c) => `<code>${c}</code>`;
+    const ghRow = !gh ? settingsRow('github-logo', 'GitHub CLI', '', '', '<span class="status"><i></i>Checking…</span>')
+      : gh.state === 'wired' ? settingsRow('github-logo', 'GitHub CLI', `@${esc(gh.login)}`, 'Git uses gh for github.com. Nothing to set up.', '<span class="status on"><i></i>Connected</span>', 'gh is git’s credential helper for github.com, so https push and pull use your gh login.')
+      : gh.state === 'signed-in' ? settingsRow('github-logo', 'GitHub CLI', `@${esc(gh.login)}`, 'Signed in, but git doesn’t use it yet.', '<button class="btn primary" type="button" data-gh-setup>Use for git</button>', 'Runs gh auth setup-git: makes gh git’s credential helper for github.com.')
+      : gh.state === 'signed-out' ? settingsRow('github-logo', 'GitHub CLI', 'Not signed in', `Run ${ghCmd('gh auth login')} in a terminal, then come back.`, '<span class="status warn"><i></i>Signed out</span>')
+      : settingsRow('github-logo', 'GitHub CLI', 'Not installed', `Easiest: install gh (${ghCmd('brew install gh')}) and run ${ghCmd('gh auth login')}.`, '<span class="status warn"><i></i>Missing</span>');
+    const ghToken = gh && gh.state !== 'wired' && gh.state !== 'signed-in'
+      ? `<form class="list-row acct" data-acct="github" title="Saves github.com via git credential approve.">${iconHTML('key')}<div class="name">Or use a token<small>Personal access token, repo scope</small></div><div class="acct-fields">${field('token', 'Personal access token', 'password')}</div><button class="btn primary" type="submit">Save</button><span></span></form>`
+      : '';
     const tab = activeTab();
     const scopeDetail = state.board
       ? (tab ? esc(tab.title) : '')
@@ -6584,11 +6594,12 @@ const SETTINGS_PAGES = {
         ${settingsRow('user', 'Name', '', '', `<input class="input" data-identity="name" value="${esc(shown.name)}" placeholder="${esc(fallback.name || 'Your name')}" aria-label="Git name" />`, 'Author name on new commits.')}
         ${settingsRow('user', 'Email', '', '', `<input class="input" data-identity="email" value="${esc(shown.email)}" placeholder="${esc(fallback.email || 'you@example.com')}" aria-label="Git email" />`, 'Author email. Same one remotes and hosting expect.')}
       </div>
-      <div class="group-head">HTTPS</div>
+      <div class="group-head">GitHub<small>GitHub CLI handles login. A token is the fallback.</small></div>
+      <div class="list">${ghRow}${ghToken}</div>
+      <div class="group-head">Saved tokens</div>
       <div class="list">${saved}</div>
-      <div class="group-head">Add<small>Personal access token with repo scope, not your password.</small></div>
+      <div class="group-head">Other hosts<small>Access token with repo scope, not your password.</small></div>
       <div class="list">
-        <form class="list-row acct" data-acct="github" title="Saves github.com via git credential approve.">${iconHTML('github-logo')}<div class="name">GitHub<small>github.com</small></div><div class="acct-fields">${field('username', 'Username')}${field('token', 'Personal access token', 'password')}</div><button class="btn primary" type="submit">Save</button><span></span></form>
         <form class="list-row acct" data-acct="https" title="Any https git host. Hostname only, no https://.">${iconHTML('link-simple')}<div class="name">Other host<small>Any https remote</small></div><div class="acct-fields">${field('host', 'git.example.com')}${field('username', 'Username')}${field('token', 'Token', 'password')}</div><button class="btn primary" type="submit">Save</button><span></span></form>
       </div>
       <div class="group-head">SSH<small>Plenum doesn’t manage keys. Git uses ssh-agent and ~/.ssh/config.</small></div>
@@ -7818,6 +7829,14 @@ function bindAccounts(root) {
       toast('Saved. The token is in your credential helper.', 'ok');
     } catch { /* toasted */ }
   }));
+  root.querySelector('[data-gh-setup]')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    try {
+      apply(await invoke('accounts.ghSetup'));
+      toast('Git now uses gh for github.com.', 'ok');
+    } catch { b.disabled = false; /* toasted */ }
+  });
   root.querySelectorAll('[data-remove-host]').forEach((b) => b.addEventListener('click', async () => {
     try { apply(await invoke('accounts.removeHttps', { host: b.dataset.removeHost, username: b.dataset.user })); } catch { /* toasted */ }
   }));

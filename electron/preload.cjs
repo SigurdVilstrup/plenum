@@ -24,7 +24,7 @@ const ALLOWED = new Set([
   'submodule.status', 'submodule.init', 'submodule.update', 'submodule.sync', 'submodule.deinit',
   'commit.changes', 'file.workingDiff', 'file.workingShow',
   'file.diff', 'file.history', 'file.blame', 'file.show',
-  'accounts.list', 'accounts.setHttps', 'accounts.removeHttps',
+  'accounts.list', 'accounts.setHttps', 'accounts.removeHttps', 'accounts.ghSetup',
   'prefs.get', 'prefs.set', 'git.identity.get', 'git.identity.set',
   'feedback.capture', 'feedback.save', 'feedback.send', 'feedback.sendViaGh', 'feedback.ghAvailable',
   'feedback.checkin', 'feedback.queue', 'feedback.retry',

@@ -1736,7 +1736,8 @@ button.env-link {
   margin-top: 1px;
 }
 
-.feedback-warn code {
+.feedback-warn code,
+.list-row .detail code {
   font-family: var(--mono);
   font-size: 11px;
 }

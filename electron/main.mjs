@@ -689,12 +689,14 @@ async function accountsList() {
     hosts: getPrefs(prefsDir()).credentialHosts,
     helper: await creds.credentialHelper(),
     ssh: await creds.sshStatus(),
+    gh: await creds.ghStatus(),
   };
 }
 // The token goes to `git credential approve` and nowhere else: not prefs, not the reply, not a log.
 ipcMain.handle('accounts.setHttps', async (_e, { kind, host, username, token }) => {
   const h = creds.sanitizeHost(kind === 'github' ? 'github.com' : host);
-  const user = String(username ?? '').trim();
+  // GitHub ignores the username for token auth; the helper just needs one to file it under.
+  const user = String(username ?? '').trim() || (kind === 'github' ? 'x-access-token' : '');
   if (!(await creds.credentialHelper()).length) {
     throw new Error(
       process.platform === 'win32'
@@ -714,6 +716,10 @@ ipcMain.handle('accounts.removeHttps', async (_e, { host, username }) => {
   return accountsList();
 });
 ipcMain.handle('accounts.list', accountsList);
+ipcMain.handle('accounts.ghSetup', async () => {
+  await creds.ghSetupGit();
+  return accountsList();
+});
 ipcMain.handle('git.identity.get', () => getIdentity(activePath()));
 ipcMain.handle('git.identity.set', (_e, payload) => setIdentity(activePath(), payload || {}));
 ipcMain.handle('lane.remove', (_e, ...args) => withMutatedRoot(async (root, idx, opts) => {

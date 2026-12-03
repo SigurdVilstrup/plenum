@@ -1,6 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { enrichEnv } from '../shell-path.mjs';
 import { git } from './run.mjs';
+import { resolveGhBin } from '../github-star.mjs';
 
 const HOST = /^(?!-)[a-z0-9-]+(?:\.(?!-)[a-z0-9-]+)*(?::\d{1,5})?$/;
 
@@ -63,6 +64,48 @@ export function sshStatus() {
     execFile('ssh-add', ['-l'], { timeout: 3000 }, (err, stdout) => {
       if (!err) return resolve({ state: 'keys', count: stdout.trim().split('\n').filter(Boolean).length });
       resolve({ state: err.code === 1 ? 'none' : 'no-agent', count: 0 });
+    });
+  });
+}
+
+/** True when git's helper list for github.com routes through `gh auth git-credential`. */
+export const ghIsGitHelper = (configLines) => /\bgh(?:\.exe)?["']?\s+auth\s+git-credential\b/.test(configLines);
+
+/**
+ * GitHub CLI status for the Accounts page. Local only (no network, no token read):
+ * `missing` | `signed-out` | `signed-in` (gh has a login, git doesn't use it) | `wired`.
+ */
+export async function ghStatus({ bin = resolveGhBin(), run = execFileP, gitConfig = githubHelperConfig } = {}) {
+  if (!bin) return { state: 'missing' };
+  let login = '';
+  try {
+    login = (await run(bin, ['config', 'get', '-h', 'github.com', 'user'], { timeout: 3000 })).stdout.trim();
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { state: 'missing' };
+  }
+  if (!login) return { state: 'signed-out' };
+  return { state: ghIsGitHelper(await gitConfig()) ? 'wired' : 'signed-in', login };
+}
+
+/** `gh auth setup-git`: makes gh git's credential helper for github.com. */
+export async function ghSetupGit({ bin = resolveGhBin(), run = execFileP } = {}) {
+  if (!bin) throw new Error('GitHub CLI (gh) not found.');
+  await run(bin, ['auth', 'setup-git', '--hostname', 'github.com'], { timeout: 10_000 });
+}
+
+async function githubHelperConfig() {
+  try {
+    return await git(['config', '--get-regexp', '^credential\\..*github\\.com.*\\.helper$']);
+  } catch {
+    return ''; // exit 1 = no matching keys
+  }
+}
+
+function execFileP(bin, args, opts) {
+  return new Promise((resolve, reject) => {
+    execFile(bin, args, { ...opts, env: enrichEnv({ ...process.env, GH_PROMPT_DISABLED: '1' }) }, (err, stdout, stderr) => {
+      if (err) { err.stderr = stderr; return reject(err); }
+      resolve({ stdout, stderr });
     });
   });
 }

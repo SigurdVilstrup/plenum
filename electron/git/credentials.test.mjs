@@ -43,3 +43,17 @@ test('approve then reject through a store helper', async () => {
   await reject({ host: 'github.com', username: 'ada' });
   assert.doesNotMatch(fs.readFileSync(store, 'utf8'), /ghp_secret/);
 });
+
+test('ghStatus: missing / signed-out / signed-in / wired, local only', async () => {
+  const { ghStatus, ghIsGitHelper } = await import('./credentials.mjs');
+  assert.deepEqual(await ghStatus({ bin: null }), { state: 'missing' });
+  const enoent = Object.assign(new Error('x'), { code: 'ENOENT' });
+  assert.deepEqual(await ghStatus({ bin: 'gh', run: async () => { throw enoent; } }), { state: 'missing' });
+  assert.deepEqual(await ghStatus({ bin: 'gh', run: async () => ({ stdout: '\n' }) }), { state: 'signed-out' });
+  const run = async (_b, args) => { assert.deepEqual(args, ['config', 'get', '-h', 'github.com', 'user']); return { stdout: 'ada\n' }; };
+  assert.deepEqual(await ghStatus({ bin: 'gh', run, gitConfig: async () => '' }), { state: 'signed-in', login: 'ada' });
+  const cfg = 'credential.https://github.com.helper \ncredential.https://github.com.helper !/opt/homebrew/bin/gh auth git-credential\n';
+  assert.deepEqual(await ghStatus({ bin: 'gh', run, gitConfig: async () => cfg }), { state: 'wired', login: 'ada' });
+  assert.equal(ghIsGitHelper('credential.helper osxkeychain'), false);
+  assert.equal(ghIsGitHelper('x !"C:\\\\Program Files\\\\GitHub CLI\\\\gh.exe" auth git-credential'), true);
+});
