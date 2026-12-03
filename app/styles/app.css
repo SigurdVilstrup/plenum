@@ -2879,11 +2879,10 @@ body.is-row-resizing * {
   /* Enhanced into .pl-select; native stays clipped */
   font-size: 12px;
 }
-/* #69 / #100 panel filter — under Protected, above Lanes. No border-bottom: next .section draws it. */
+/* #69 / #100 panel filter — top of the rail. No borders: the titlebar edge is above, next .section draws the one below.
+   28px + that hairline = .graph-cols (28px + border-bottom), so both headers line up. */
 .window.app .panel .branch-search {
-  /* Equal inset so the field sits centered between the hairlines */
-  padding: 4px 10px;
-  border-top: 1px solid var(--hairline);
+  padding: 3px 10px;
 }
 .window.app .panel .branch-search-box {
   display: flex;
