@@ -214,6 +214,7 @@ function enhanceSelect(select) {
   if (select.classList.contains('branch-vs')) wrap.classList.add('is-ghost');
   if (select.classList.contains('select')) wrap.classList.add('is-select');
   if (select.classList.contains('input')) wrap.classList.add('is-input');
+  if (select.classList.contains('todo-op')) wrap.classList.add('todo-op');
   if (select.disabled) wrap.classList.add('is-disabled');
   if (!select.value) wrap.classList.add('is-empty');
 

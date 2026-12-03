@@ -88,16 +88,17 @@ export function visibleRefs(refs, opts = {}) {
     return String(a.name).localeCompare(String(b.name));
   });
 
-  // Force current into the visible set even if tags rank higher.
+  // Force current + bisect marks into the visible set (facts beat overflow).
   const cur = currentBranch ? ranked.find((r) => r.name === currentBranch) : null;
-  const rest = cur ? ranked.filter((r) => r !== cur) : ranked;
-  const room = Math.max(1, Math.round(Number(max) || 1));
-  let shown;
-  if (cur) {
-    shown = [cur, ...rest.slice(0, Math.max(0, room - 1))];
-  } else {
-    shown = rest.slice(0, room);
+  const bisects = ranked.filter((r) => r.bisect);
+  const pinned = [];
+  if (cur) pinned.push(cur);
+  for (const b of bisects) {
+    if (!pinned.includes(b)) pinned.push(b);
   }
+  const rest = ranked.filter((r) => !pinned.includes(r));
+  const room = Math.max(1, Math.round(Number(max) || 1));
+  const shown = [...pinned, ...rest.slice(0, Math.max(0, room - pinned.length))];
   const overflow = Math.max(0, ranked.length - shown.length);
   return { shown, overflow, ranked };
 }

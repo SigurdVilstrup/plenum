@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -289,6 +289,7 @@ async function resolveLanes(root) {
 }
 
 function killGroup(pid, signal) {
+  if (!pid) return;
   if (process.platform === 'win32') {
     try {
       spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
@@ -300,11 +301,33 @@ function killGroup(pid, signal) {
     }
     return;
   }
+  // Linux shells (detached + shell:true) can leave child node processes alive if we
+  // only signal the shell. Walk children first, then the process group, then the pid.
+  try {
+    const kids = fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(Number)
+      .filter((n) => Number.isFinite(n) && n > 0);
+    for (const kid of kids) killGroup(kid, signal);
+  } catch {
+    try {
+      const out = spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' });
+      const kids = String(out.stdout || '')
+        .trim()
+        .split(/\n/)
+        .map(Number)
+        .filter((n) => Number.isFinite(n) && n > 0);
+      for (const kid of kids) killGroup(kid, signal);
+    } catch { /* no pgrep / no children */ }
+  }
   try {
     process.kill(-pid, signal);
-  } catch {
-    try { process.kill(pid, signal); } catch { /* already gone */ }
-  }
+  } catch { /* not a group leader */ }
+  try {
+    process.kill(pid, signal);
+  } catch { /* already gone */ }
 }
 
 /** One-shot shell command; rejects with stderr on non-zero exit. */
@@ -536,6 +559,7 @@ export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}
     child.stdout.on('data', (d) => pushLog(log, d, TEST_LOG_LINES));
     child.stderr.on('data', (d) => pushLog(log, d, TEST_LOG_LINES));
 
+    let timedOut = false;
     const code = await new Promise((resolve) => {
       let settled = false;
       const finish = (exitCode) => {
@@ -546,6 +570,7 @@ export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}
         resolve(exitCode);
       };
       const timer = setTimeout(() => {
+        timedOut = true;
         if (alive(child.pid)) killGroup(child.pid, 'SIGKILL');
       }, timeoutMs);
       // ponytail: if kill doesn't reap, don't hang forever
@@ -554,7 +579,13 @@ export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}
       child.once('error', () => finish(null));
     });
 
-    const result = { ok: code === 0, code, at: Date.now(), log: log.slice() };
+    // Timeout is always a failure — Linux shells sometimes exit 0 after SIGKILL of a detached group.
+    const result = {
+      ok: !timedOut && code === 0,
+      code: timedOut ? null : code,
+      at: Date.now(),
+      log: log.slice(),
+    };
     lastTests.set(procKey(top, laneIndex), result);
     return result;
   })();

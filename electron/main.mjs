@@ -13,6 +13,14 @@ import { watchRepo, stopWatch, stopAllWatches } from './git/watch.mjs';
 import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
 import * as ops from './git/ops.mjs';
 import * as undo from './git/undo.mjs';
+import * as tags from './git/tags.mjs';
+import * as rebaseI from './git/rebase-i.mjs';
+import * as hunks from './git/hunks.mjs';
+import * as remotes from './git/remotes.mjs';
+import * as clone from './git/clone.mjs';
+import * as reflog from './git/reflog.mjs';
+import * as bisect from './git/bisect.mjs';
+import * as submodules from './git/submodules.mjs';
 import * as tabs from './tabs.mjs';
 import * as supervisor from './lane/supervisor.mjs';
 import { doctor, acceptManifest, writeManifest } from './lane/doctor.mjs';
@@ -677,11 +685,19 @@ ipcMain.handle('lane.stage', (_e, ...args) => withRoot(ops.stageLaneFiles, ...ar
 ipcMain.handle('lane.unstage', (_e, ...args) => withRoot(ops.unstageLaneFiles, ...args));
 ipcMain.handle('lane.revert', (_e, ...args) => withRoot(ops.revertLaneChanges, ...args));
 ipcMain.handle('lane.push', (_e, ...args) => withRoot(ops.pushLane, ...args));
-ipcMain.handle('lane.pull', (e, ...args) => withRoot((root, laneIndex) => ops.pullLane(root, laneIndex, {
-  onProgress: (phase) => {
-    try { e.sender.send('op.progress', { act: 'pull', phase }); } catch { /* gone */ }
-  },
-}), ...args));
+ipcMain.handle('lane.pull', async (e, ...args) => {
+  try {
+    return await withRoot((root, laneIndex, opts) => ops.pullLane(root, laneIndex, {
+      ...(opts && typeof opts === 'object' ? opts : {}),
+      onProgress: (phase) => {
+        try { e.sender.send('op.progress', { act: 'pull', phase }); } catch { /* gone */ }
+      },
+    }), ...args);
+  } catch (err) {
+    if (err.code === 'CONFLICT') return { conflict: true, conflicts: err.conflicts, operation: err.operation, conflictRoot: err.conflictRoot };
+    throw err;
+  }
+});
 ipcMain.handle('lane.rebase', async (_e, ...args) => {
   try {
     return await withRoot(ops.rebaseLane, ...args);
@@ -728,9 +744,85 @@ ipcMain.handle('lane.conflicts', (_e, ...args) => withRoot(ops.conflictStatus, .
 ipcMain.handle('lane.conflictStage', (_e, ...args) => withRoot(ops.conflictStage, ...args));
 ipcMain.handle('lane.conflictContinue', (_e, ...args) => withRoot(ops.conflictContinue, ...args));
 ipcMain.handle('lane.conflictAbort', (_e, ...args) => withRoot(ops.conflictAbort, ...args));
+ipcMain.handle('lane.conflictSkip', (_e, ...args) => withRoot(ops.conflictSkip, ...args));
 ipcMain.handle('lane.stash', (_e, ...args) => withRoot(ops.stashLane, ...args));
-ipcMain.handle('lane.stashPop', (_e, ...args) => withRoot(ops.stashPopLane, ...args));
+ipcMain.handle('lane.stashPop', async (_e, ...args) => {
+  try {
+    return await withRoot(ops.stashPopLane, ...args);
+  } catch (e) {
+    if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
+    throw e;
+  }
+});
+ipcMain.handle('lane.stashApply', async (_e, ...args) => {
+  try {
+    return await withRoot(ops.stashApplyLane, ...args);
+  } catch (e) {
+    if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
+    throw e;
+  }
+});
+ipcMain.handle('lane.stashDrop', (_e, ...args) => withRoot(ops.stashDropLane, ...args));
+ipcMain.handle('lane.stashClear', (_e, ...args) => withRoot(ops.stashClearLane, ...args));
 ipcMain.handle('lane.stashShow', (_e, ...args) => withRoot(ops.stashShow, ...args));
+ipcMain.handle('lane.amend', (_e, ...args) => withRoot((root, idx, opts) => ops.amendLane(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.reset', (_e, ...args) => withRoot((root, idx, opts) => ops.resetLane(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.revertCommit', async (_e, ...args) => {
+  try {
+    return await withRoot(ops.revertCommitLane, ...args);
+  } catch (e) {
+    if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
+    throw e;
+  }
+});
+ipcMain.handle('lane.cherryPick', async (_e, ...args) => {
+  try {
+    return await withRoot(ops.cherryPickLane, ...args);
+  } catch (e) {
+    if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
+    throw e;
+  }
+});
+ipcMain.handle('lane.checkoutCommit', (_e, ...args) => withRoot(ops.checkoutCommitLane, ...args));
+ipcMain.handle('lane.branchAtCommit', (_e, ...args) => withRoot((root, idx, opts) => ops.branchAtCommit(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.copyBranch', (_e, ...args) => withRoot((root, idx, opts) => ops.copyBranchLane(root, idx, opts || {}), ...args));
+ipcMain.handle('tag.create', (_e, ...args) => withRoot((root, idx, opts) => tags.createTag(root, idx, opts || {}), ...args));
+ipcMain.handle('tag.delete', (_e, ...args) => withRoot((root, idx, opts) => tags.deleteTag(root, idx, opts || {}), ...args));
+ipcMain.handle('tag.push', (_e, ...args) => withRoot(tags.pushTags, ...args));
+ipcMain.handle('tag.signingAvailable', (_e, ...args) => withRoot(async (root) => tags.signingAvailable(root), ...args));
+ipcMain.handle('undo.restoreReset', (_e, ...args) => withRoot(undo.restoreReset, ...args));
+ipcMain.handle('lane.rebaseInteractive', async (_e, ...args) => {
+  try {
+    return await withRoot((root, idx, opts) => rebaseI.rebaseInteractive(root, idx, opts || {}), ...args);
+  } catch (e) {
+    if (e.code === 'CONFLICT') return { conflict: true, conflicts: e.conflicts, operation: e.operation, conflictRoot: e.conflictRoot };
+    throw e;
+  }
+});
+ipcMain.handle('lane.rebaseRange', (_e, ...args) => withRoot((root, idx, opts) => rebaseI.listRebaseRange(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.applyHunk', (_e, ...args) => withRoot((root, idx, opts) => hunks.applyHunk(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.clean', (_e, ...args) => withRoot((root, idx, opts) => hunks.cleanUntracked(root, idx, opts || {}), ...args));
+ipcMain.handle('lane.restoreFile', (_e, ...args) => withRoot((root, idx, opts) => hunks.restoreFileFromCommit(root, idx, opts || {}), ...args));
+ipcMain.handle('remote.list', (_e, ...args) => withRoot(async (root) => remotes.listRemotes(root), ...args));
+ipcMain.handle('remote.add', (_e, ...args) => withRoot((root, opts) => remotes.addRemote(root, opts || {}), ...args));
+ipcMain.handle('remote.rename', (_e, ...args) => withRoot((root, opts) => remotes.renameRemote(root, opts || {}), ...args));
+ipcMain.handle('remote.setUrl', (_e, ...args) => withRoot((root, opts) => remotes.setRemoteUrl(root, opts || {}), ...args));
+ipcMain.handle('remote.remove', (_e, ...args) => withRoot((root, opts) => remotes.removeRemote(root, opts || {}), ...args));
+ipcMain.handle('repo.clone', (_e, opts) => clone.cloneRepo(opts || {}));
+ipcMain.handle('repo.init', (_e, opts) => clone.initRepo(opts || {}));
+ipcMain.handle('lane.pushTags', (_e, ...args) => withRoot(tags.pushTags, ...args));
+ipcMain.handle('lane.pushAll', (_e, ...args) => withRoot(ops.pushAllBranches, ...args));
+ipcMain.handle('reflog.list', (_e, ...args) => withRoot((root, idx, opts) => reflog.listReflog(root, idx, opts || {}), ...args));
+ipcMain.handle('reflog.recover', (_e, ...args) => withRoot((root, idx, opts) => reflog.recoverFromReflog(root, idx, opts || {}), ...args));
+ipcMain.handle('bisect.status', (_e, ...args) => withRoot(async (root) => bisect.bisectStatus(root), ...args));
+ipcMain.handle('bisect.start', (_e, ...args) => withRoot((root, idx, opts) => bisect.bisectStart(root, idx, opts || {}), ...args));
+ipcMain.handle('bisect.mark', (_e, ...args) => withRoot((root, idx, which) => bisect.bisectMark(root, idx, which), ...args));
+ipcMain.handle('bisect.end', (_e, ...args) => withRoot(bisect.bisectEnd, ...args));
+ipcMain.handle('submodule.status', (_e, ...args) => withRoot(submodules.submoduleStatus, ...args));
+ipcMain.handle('submodule.init', (_e, ...args) => withRoot(submodules.submoduleInit, ...args));
+ipcMain.handle('submodule.update', (_e, ...args) => withRoot(submodules.submoduleUpdate, ...args));
+ipcMain.handle('submodule.sync', (_e, ...args) => withRoot(submodules.submoduleSync, ...args));
+ipcMain.handle('submodule.deinit', (_e, ...args) => withRoot((root, idx, opts) => submodules.submoduleDeinit(root, idx, opts || {}), ...args));
 ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
   try {
     await supervisor.up(root, idx, opts);

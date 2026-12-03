@@ -14,12 +14,18 @@ export function diffLineMark(type) {
 }
 
 /** Unified diff hunks → HTML for `.file-pane-diff`. Optional path enables light syntax color (#174). */
-export function renderDiffBody(hunks, { path = '' } = {}) {
+export function renderDiffBody(hunks, { path = '', hunkActions = false } = {}) {
   if (!hunks?.length) return '<div class="fx-empty">No textual changes</div>';
   const lang = langFromPath(path);
-  return hunks.map((h) => `
-    <div class="diff-hunk">
-      <div class="diff-hunk-head">${esc(h.header)}</div>
+  return hunks.map((h, i) => `
+    <div class="diff-hunk" data-hunk-idx="${i}">
+      <div class="diff-hunk-head">
+        <span>${esc(h.header)}</span>
+        ${hunkActions ? `<span class="diff-hunk-acts">
+          <button type="button" class="btn" data-hunk-stage="${i}">Stage hunk</button>
+          <button type="button" class="btn" data-hunk-unstage="${i}">Unstage hunk</button>
+        </span>` : ''}
+      </div>
       ${h.lines.map((l) => {
         const body = lang ? highlightLine(l.text, lang) : esc(l.text);
         return `<div class="diff-line ${esc(l.type)}"><span class="diff-mark">${diffLineMark(l.type)}</span>${body}</div>`;

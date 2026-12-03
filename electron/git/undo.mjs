@@ -128,6 +128,38 @@ export async function uncommit(root, laneIndex, tip) {
   return loadBoard(root);
 }
 
+/** Remember HEAD (+ optional tree snap) before a tip-moving reset. */
+const resetMemory = new Map();
+
+export async function rememberReset(root, laneIndex, { mode } = {}) {
+  const { lane } = await laneAt(root, laneIndex);
+  const head = (await git(['rev-parse', 'HEAD'], lane.path)).trim();
+  let snap = null;
+  try {
+    snap = await snapshotLane(root, laneIndex);
+  } catch {
+    snap = null;
+  }
+  resetMemory.set(`${root}:${laneIndex}`, { head, snap, mode: mode || 'mixed', path: lane.path });
+  return { head, snap: snap?.sha || null };
+}
+
+/** Restore tip after reset using rememberReset state. */
+export async function restoreReset(root, laneIndex) {
+  const key = `${root}:${laneIndex}`;
+  const rec = resetMemory.get(key);
+  if (!rec) throw new Error('Nothing to undo for that reset.');
+  sha(rec.head);
+  await git(['reset', '--hard', rec.head], rec.path);
+  if (rec.snap?.sha) {
+    await ours(rec.path, rec.snap.sha);
+    await git(['read-tree', '--reset', '-u', rec.snap.sha], rec.path);
+    await git(['reset', '-q'], rec.path);
+  }
+  resetMemory.delete(key);
+  return loadBoard(root);
+}
+
 /** Recreate a deleted local branch at its old tip. */
 export async function restoreBranch(root, name, tip) {
   const board = await loadBoard(root);

@@ -751,18 +751,31 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       readiness = merged ? 'safe' : 'unmerged';
     }
     const alert = index === 0 && (dirty > 0 || !onTeam || ahead > 0);
+    const detached = !branch;
+    let submodules = { total: 0, uninitialized: 0, dirty: 0 };
+    try {
+      const raw = await git(['submodule', 'status'], tree.path);
+      const lines = raw.split(/\n/).filter(Boolean);
+      submodules.total = lines.length;
+      for (const line of lines) {
+        if (line.startsWith('-')) submodules.uninitialized += 1;
+        else if (line.startsWith('+')) submodules.dirty += 1;
+      }
+    } catch { /* no submodules */ }
     return {
       index,
       name: branch ?? '(detached)',
       path: tree.path,
       folder: index === 0 ? null : folderLabel(tree.path, trees[0].path, branch),
       branch,
+      detached,
       isPrimary: index === 0,
       behind,
       ahead,
       unpushed,
       dirty,
       dirtyFiles,
+      submodules,
       onTeamBranch: onTeam,
       readiness,
       authorship: tip?.kind ?? 'human',
@@ -775,6 +788,21 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       ...laneStatus(manifest, index, getProc(top, index), getLastTest(top, index)),
     };
   });
+
+  // Bisect state lives in each worktree's git dir (not only Protected's).
+  let bisecting = false;
+  let bisectCwd = null;
+  for (const tree of trees) {
+    try {
+      const gitDir = (await git(['rev-parse', '--git-dir'], tree.path)).trim();
+      const abs = path.isAbsolute(gitDir) ? gitDir : path.join(tree.path, gitDir);
+      if (fs.existsSync(path.join(abs, 'BISECT_LOG')) || fs.existsSync(path.join(abs, 'BISECT_START'))) {
+        bisecting = true;
+        bisectCwd = tree.path;
+        break;
+      }
+    } catch { /* empty */ }
+  }
 
   let branches = [];
   if (tierName !== 'light') {
@@ -798,6 +826,40 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     const hist = await history(top, lanes, team, teamRef, { limit });
     commits = hist.rows;
     historyHasMore = hist.scanned >= limit && limit < 5000;
+    if (bisecting && bisectCwd) {
+      try {
+        const { listBisectMarks } = await import('./bisect.mjs');
+        const marks = await listBisectMarks(bisectCwd);
+        if (marks.size) {
+          for (const row of commits) {
+            const kinds = marks.get(String(row.id || '').toLowerCase())
+              || marks.get(String(row.id || '').slice(0, 40).toLowerCase());
+            // Full SHA match: also try prefix match against short keys.
+            let hit = kinds;
+            if (!hit) {
+              for (const [sha, ks] of marks) {
+                if (row.id?.startsWith(sha) || sha.startsWith(row.id)) {
+                  hit = ks;
+                  break;
+                }
+              }
+            }
+            if (!hit?.length) continue;
+            row.refs = [
+              ...(row.refs || []),
+              ...hit.map((kind) => ({
+                name: kind,
+                bisect: kind,
+                tag: false,
+                remote: false,
+                primary: false,
+                worktree: false,
+              })),
+            ];
+          }
+        }
+      } catch { /* bisect marks optional */ }
+    }
   }
 
   let stashes = [];
@@ -837,6 +899,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     tier: tierName,
     stashCount,
     stashes,
+    bisecting,
     historyLimit: historyLimitUsed,
     historyHasMore,
     origin,

@@ -6,6 +6,17 @@ import { loadManifest, resolvePorts, renderTemplate } from '../lane/manifest.mjs
 import { down, getProc } from '../lane/supervisor.mjs';
 import { spawnShellAsync } from '../lane/shell.mjs';
 import { manifestPath } from '../paths.mjs';
+import {
+  listConflicts as listConflictsAt,
+  conflictStatusAt,
+  conflictContinueAt,
+  conflictAbortAt,
+  conflictSkipAt,
+  rememberStashSnap,
+  isConflictError,
+  conflictPayload,
+} from './conflict.mjs';
+import * as undo from './undo.mjs';
 
 function writePreparedStamp(lanePath) {
   const stamp = path.join(lanePath, PREPARED_STAMP);
@@ -30,7 +41,7 @@ function assertFeatureName(name) {
 }
 
 /** `lanesFolder`: relative to the primary checkout, or absolute. */
-export async function createLane(root, { name, branch, lanesFolder, existing = false }) {
+export async function createLane(root, { name, branch, lanesFolder, existing = false, startPoint = null } = {}) {
   const board = await loadBoard(root);
   const primary = board.lanes[0];
   let branchName = (branch || '').trim();
@@ -76,7 +87,7 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
   if (!rel.startsWith('..') && !path.isAbsolute(rel) && !excludeText.split(/\r?\n/).includes(stamp)) {
     fs.writeFileSync(exclude, `${excludeText}${excludeText && !excludeText.endsWith('\n') ? '\n' : ''}${stamp}\n`);
   }
-  const base = board.teamRef;
+  const base = String(startPoint || '').trim() || board.teamRef;
   if (existing) {
     await git(['worktree', 'add', folder, branchName], primary.path);
   } else {
@@ -314,11 +325,24 @@ export async function pushLane(root, laneIndex, opts = {}) {
   return loadBoard(root);
 }
 
+/** Push every local branch (`git push --all`). Explicit sheet/palette only. */
+export async function pushAllBranches(root, laneIndex) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  await git(['push', '--all'], lane.path);
+  return loadBoard(root);
+}
+
 export async function pullLane(root, laneIndex, opts = {}) {
   const board = await loadBoard(root);
   const lane = laneOrPrimary(board, laneIndex);
   const ref = lane.isPrimary ? board.teamBranch : lane.branch;
   if (!ref) throw new Error('Can’t pull a detached HEAD.');
+  const mode = String(opts?.mode || 'ff-only').toLowerCase();
+  if (lane.isPrimary && mode !== 'ff-only') {
+    throw new Error('Protected only fast-forwards. Create a lane, or reset to origin… from the diverge sheet.');
+  }
+  if (!['ff-only', 'rebase', 'merge'].includes(mode)) throw new Error('Invalid pull mode.');
   const onProgress = typeof opts?.onProgress === 'function' ? opts.onProgress : null;
   // Dirty trees auto-stash then pop so pull never dead-ends (#153), same idea as checkout (#136).
   let stashed = false;
@@ -329,25 +353,44 @@ export async function pullLane(root, laneIndex, opts = {}) {
   }
   try {
     onProgress?.('pull');
-    // Pass origin + ref explicitly. Bare `git pull --ff-only` depends on
-    // upstream tracking and can no-op while origin/<team> is still ahead.
-    await git(['pull', '--ff-only', 'origin', ref], lane.path);
+    // Feature rebase/merge pulls the team tip into the current branch; ff-only
+    // still tracks the lane's own upstream ref when present.
+    const upstream = (mode === 'rebase' || mode === 'merge') && !lane.isPrimary
+      ? board.teamBranch
+      : ref;
+    const pullArgs = mode === 'ff-only'
+      ? ['pull', '--ff-only', 'origin', upstream]
+      : mode === 'rebase'
+        ? ['pull', '--rebase', 'origin', upstream]
+        : ['pull', '--no-rebase', 'origin', upstream];
+    await git(pullArgs, lane.path);
   } catch (e) {
     const msg = e?.message || String(e);
     if (/would be overwritten|local changes/i.test(msg)) {
       throw new Error('Can’t pull: uncommitted changes would be overwritten. Commit or stash first.');
     }
-    if (lane.isPrimary) {
-      throw new Error(`${msg}\nPrimary only fast-forwards. Fix the divergence outside Plenum.`);
+    const conflicts = await listConflictsAt(lane.path);
+    if (conflicts.length || isConflictError(e)) {
+      throw conflictPayload(lane.path, conflicts, mode === 'rebase' ? 'rebase' : 'merge');
     }
-    throw new Error(`${msg}\nTry Rebase onto main instead.`);
+    if (lane.isPrimary) {
+      throw new Error(`${msg}\nProtected only fast-forwards. Create a lane from here, or reset to origin…`);
+    }
+    throw new Error(`${msg}\nTry Pull with rebase, or Rebase onto…`);
   } finally {
     if (stashed) {
       onProgress?.('pop');
       try {
+        const snap = await undo.snapshotLane(root, lane.index);
+        rememberStashSnap(lane.path, snap);
         await git(['stash', 'pop', 'stash@{0}'], lane.path);
-      } catch {
-        // Pull already landed. Leave the stash entry for Pop stash / conflict walk.
+        rememberStashSnap(lane.path, null);
+      } catch (e) {
+        // Pull already landed. Keep snap so Abort can restore post-pull tree;
+        // stash entry remains for Pop stash / conflict walk when pop conflicts.
+        if (!(await listConflictsAt(lane.path)).length && !isConflictError(e)) {
+          rememberStashSnap(lane.path, null);
+        }
       }
     }
   }
@@ -379,7 +422,7 @@ export async function rebaseLane(root, laneIndex, onto) {
 function assertBranchName(name, label = 'Branch') {
   const n = String(name || '').trim();
   if (!n) throw new Error(`${label} required.`);
-  if (n.startsWith('-') || n.includes('..') || /\s/.test(n)) throw new Error(`Invalid ${label.lower()} name.`);
+  if (n.startsWith('-') || n.includes('..') || /\s/.test(n)) throw new Error(`Invalid ${String(label).toLowerCase()} name.`);
   return n;
 }
 
@@ -512,8 +555,14 @@ export async function checkoutBranch(root, { branch, laneIndex = 0 } = {}) {
   await git(['checkout', local], lane.path);
   if (stashed) {
     try {
+      const snap = await undo.snapshotLane(root, lane.index);
+      rememberStashSnap(lane.path, snap);
       await git(['stash', 'pop', 'stash@{0}'], lane.path);
-    } catch {
+      rememberStashSnap(lane.path, null);
+    } catch (e) {
+      if (!(await listConflictsAt(lane.path)).length && !isConflictError(e)) {
+        rememberStashSnap(lane.path, null);
+      }
       // Checkout already landed. Leave the stash entry for Pop stash / conflict walk.
     }
   }
@@ -566,9 +615,16 @@ export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into 
   if (target.isPrimary && targetName === board.teamBranch && !target.onTeamBranch) {
     throw new Error(`Primary must be on ${board.teamBranch} before merging.`);
   }
-  const args = mode === 'ff'
-    ? ['merge', '--ff-only', lane.branch]
-    : ['merge', '--no-ff', '-m', `Merge branch '${lane.branch}'`, lane.branch];
+  let args;
+  if (mode === 'ff') {
+    args = ['merge', '--ff-only', lane.branch];
+  } else if (mode === 'squash') {
+    args = ['merge', '--squash', lane.branch];
+  } else if (mode === 'no-commit') {
+    args = ['merge', '--no-commit', '--no-ff', lane.branch];
+  } else {
+    args = ['merge', '--no-ff', '-m', `Merge branch '${lane.branch}'`, lane.branch];
+  }
   try {
     await git(args, target.path);
   } catch (e) {
@@ -639,38 +695,16 @@ export async function repairLane(root, laneIndex) {
 }
 
 export async function listConflicts(cwd) {
-  try {
-    const raw = await git(['diff', '--name-only', '--diff-filter=U'], cwd);
-    return raw.split(/\n/).filter(Boolean);
-  } catch {
-    return [];
-  }
+  return listConflictsAt(cwd);
 }
 
-async function detectOperation(cwd) {
-  try {
-    const gitDir = (await git(['rev-parse', '--git-dir'], cwd)).trim();
-    const abs = path.isAbsolute(gitDir) ? gitDir : path.join(cwd, gitDir);
-    if (fs.existsSync(path.join(abs, 'rebase-merge')) || fs.existsSync(path.join(abs, 'rebase-apply'))) {
-      return 'rebase';
-    }
-    if (fs.existsSync(path.join(abs, 'MERGE_HEAD'))) return 'merge';
-  } catch { /* ignore */ }
-  return null;
-}
-
-export async function conflictStatusAt(cwd) {
-  const conflicts = await listConflicts(cwd);
-  const operation = await detectOperation(cwd);
-  return { path: cwd, conflicts, operation };
-}
+export { conflictStatusAt };
 
 export async function conflictStatus(root, laneIndex, conflictRoot) {
   if (conflictRoot) return conflictStatusAt(path.resolve(conflictRoot));
   const board = await loadBoard(root);
   const lane = board.lanes.find((l) => l.index === laneIndex);
   if (!lane) throw new Error('Lane not found.');
-  // Prefer a path that actually has an in-progress operation.
   for (const candidate of [lane.path, board.lanes[0].path]) {
     const status = await conflictStatusAt(candidate);
     if (status.operation || status.conflicts.length) return status;
@@ -686,19 +720,27 @@ export async function conflictStage(root, laneIndex, file, conflictRoot) {
 
 export async function conflictContinue(root, laneIndex, conflictRoot) {
   const status = await conflictStatus(root, laneIndex, conflictRoot);
-  if (status.conflicts.length) throw new Error('Resolve and stage every conflicted file first.');
   try {
-    if (status.operation === 'rebase') {
-      await git(['-c', 'core.editor=true', 'rebase', '--continue'], status.path);
-    } else if (status.operation === 'merge') {
-      await git(['-c', 'core.editor=true', 'commit', '--no-edit'], status.path);
-    } else {
-      throw new Error('No rebase or merge in progress.');
-    }
+    await conflictContinueAt(status.path);
   } catch (e) {
+    if (e.code === 'CONFLICT') {
+      return {
+        conflict: true,
+        conflicts: e.conflicts || [],
+        operation: e.operation,
+        conflictRoot: status.path,
+        path: status.path,
+      };
+    }
     const again = await conflictStatusAt(status.path);
     if (again.conflicts.length || again.operation) {
-      return { conflict: true, conflicts: again.conflicts, operation: again.operation, conflictRoot: status.path, path: status.path };
+      return {
+        conflict: true,
+        conflicts: again.conflicts,
+        operation: again.operation,
+        conflictRoot: status.path,
+        path: status.path,
+      };
     }
     throw e;
   }
@@ -707,9 +749,26 @@ export async function conflictContinue(root, laneIndex, conflictRoot) {
 
 export async function conflictAbort(root, laneIndex, conflictRoot) {
   const status = await conflictStatus(root, laneIndex, conflictRoot);
-  if (status.operation === 'rebase') await git(['rebase', '--abort'], status.path);
-  else if (status.operation === 'merge') await git(['merge', '--abort'], status.path);
-  else throw new Error('No rebase or merge in progress.');
+  await conflictAbortAt(status.path);
+  return loadBoard(root);
+}
+
+export async function conflictSkip(root, laneIndex, conflictRoot) {
+  const status = await conflictStatus(root, laneIndex, conflictRoot);
+  try {
+    await conflictSkipAt(status.path);
+  } catch (e) {
+    if (e.code === 'CONFLICT') {
+      return {
+        conflict: true,
+        conflicts: e.conflicts || [],
+        operation: e.operation,
+        conflictRoot: status.path,
+        path: status.path,
+      };
+    }
+    throw e;
+  }
   return loadBoard(root);
 }
 
@@ -721,13 +780,51 @@ export async function stashLane(root, laneIndex) {
   return loadBoard(root);
 }
 
-export async function stashPopLane(root, laneIndex, ref = 'stash@{0}') {
+async function applyStashRef(root, laneIndex, ref, { pop }) {
   const board = await loadBoard(root);
   const lane = laneOrPrimary(board, laneIndex);
-  if (!board.stashCount) throw new Error('No stash to pop.');
+  if (!board.stashCount) throw new Error(pop ? 'No stash to pop.' : 'No stash to apply.');
   const target = String(ref || 'stash@{0}').trim();
   if (!/^stash@\{\d+\}$/.test(target)) throw new Error('Invalid stash ref.');
-  await git(['stash', 'pop', target], lane.path);
+  const snap = await undo.snapshotLane(root, lane.index);
+  rememberStashSnap(lane.path, snap);
+  try {
+    await git(['stash', pop ? 'pop' : 'apply', target], lane.path);
+  } catch (e) {
+    if (isConflictError(e)) {
+      const conflicts = await listConflictsAt(lane.path);
+      throw conflictPayload(lane.path, conflicts, 'stash');
+    }
+    rememberStashSnap(lane.path, null);
+    throw e;
+  }
+  rememberStashSnap(lane.path, null);
+  return loadBoard(root);
+}
+
+export async function stashPopLane(root, laneIndex, ref = 'stash@{0}') {
+  return applyStashRef(root, laneIndex, ref, { pop: true });
+}
+
+export async function stashApplyLane(root, laneIndex, ref = 'stash@{0}') {
+  return applyStashRef(root, laneIndex, ref, { pop: false });
+}
+
+export async function stashDropLane(root, laneIndex, ref = 'stash@{0}') {
+  const board = await loadBoard(root);
+  laneOrPrimary(board, laneIndex);
+  if (!board.stashCount) throw new Error('No stash to drop.');
+  const target = String(ref || 'stash@{0}').trim();
+  if (!/^stash@\{\d+\}$/.test(target)) throw new Error('Invalid stash ref.');
+  await git(['stash', 'drop', target], board.lanes[0].path);
+  return loadBoard(root);
+}
+
+export async function stashClearLane(root, laneIndex) {
+  const board = await loadBoard(root);
+  laneOrPrimary(board, laneIndex);
+  if (!board.stashCount) throw new Error('No stash to clear.');
+  await git(['stash', 'clear'], board.lanes[0].path);
   return loadBoard(root);
 }
 
@@ -744,4 +841,115 @@ export async function stashShow(root, ref = 'stash@{0}') {
     return { code: line.slice(0, tab), path: line.slice(tab + 1) };
   }).filter(Boolean);
   return { ref: target, files };
+}
+
+const SHA_RE = /^[0-9a-f]{7,40}$/i;
+const RESET_MODES = new Set(['soft', 'mixed', 'hard', 'merge', 'keep']);
+
+function assertSha(sha) {
+  const s = String(sha || '').trim();
+  if (!SHA_RE.test(s)) throw new Error('Invalid commit id.');
+  return s;
+}
+
+async function tipOnRemote(cwd, tip) {
+  return Boolean((await git(['branch', '-r', '--contains', tip], cwd)).trim());
+}
+
+export async function amendLane(root, laneIndex, { message = '', noEdit = false } = {}) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  const tip = (await git(['rev-parse', 'HEAD'], lane.path)).trim();
+  const published = await tipOnRemote(lane.path, tip);
+  if (lane.isPrimary && published) {
+    throw new Error('Protected tip is already on a remote. Revert commit… or create a lane instead of amending.');
+  }
+  if (noEdit) {
+    await git(['commit', '--amend', '--no-edit'], lane.path);
+  } else {
+    const msg = String(message || '').trim();
+    if (!msg) throw new Error('Amend message required.');
+    await git(['commit', '--amend', '-m', msg], lane.path);
+  }
+  return loadBoard(root);
+}
+
+export async function resetLane(root, laneIndex, { sha, mode = 'mixed', ackHard = false } = {}) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  const target = assertSha(sha);
+  const m = String(mode || 'mixed').toLowerCase();
+  if (!RESET_MODES.has(m)) throw new Error('Invalid reset mode.');
+  const tip = (await git(['rev-parse', 'HEAD'], lane.path)).trim();
+  const published = await tipOnRemote(lane.path, tip);
+  if (lane.isPrimary && m === 'hard') throw new Error('Protected checkout never hard-resets.');
+  if (lane.isPrimary && published) {
+    throw new Error('Protected tip is already on a remote. Revert commit… or create a lane instead of resetting.');
+  }
+  if (m === 'hard' && lane.dirty && !ackHard) {
+    throw new Error('Hard reset with local changes needs confirmation.');
+  }
+  await undo.rememberReset(root, lane.index, { mode: m });
+  await git(['reset', `--${m}`, target], lane.path);
+  return loadBoard(root);
+}
+
+export async function revertCommitLane(root, laneIndex, sha) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  const target = assertSha(sha);
+  try {
+    await git(['-c', 'core.editor=true', 'revert', '--no-edit', target], lane.path);
+  } catch (e) {
+    const conflicts = await listConflictsAt(lane.path);
+    if (conflicts.length || isConflictError(e)) {
+      throw conflictPayload(lane.path, conflicts, 'revert');
+    }
+    throw e;
+  }
+  return loadBoard(root);
+}
+
+export async function cherryPickLane(root, laneIndex, sha) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  if (!lane.branch) throw new Error('Detach or create a branch before cherry-picking.');
+  const target = assertSha(sha);
+  try {
+    await git(['cherry-pick', target], lane.path);
+  } catch (e) {
+    const conflicts = await listConflictsAt(lane.path);
+    if (conflicts.length || isConflictError(e)) {
+      throw conflictPayload(lane.path, conflicts, 'cherry-pick');
+    }
+    throw e;
+  }
+  return loadBoard(root);
+}
+
+export async function checkoutCommitLane(root, laneIndex, sha) {
+  const board = await loadBoard(root);
+  const lane = assertLane(board, laneIndex);
+  const target = assertSha(sha);
+  await git(['checkout', '--detach', target], lane.path);
+  return loadBoard(root);
+}
+
+export async function branchAtCommit(root, laneIndex, { sha, name, checkout = true } = {}) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  const target = assertSha(sha);
+  const branch = assertBranchName(name);
+  await git(['branch', branch, target], lane.path);
+  if (checkout) await git(['checkout', branch], lane.path);
+  return loadBoard(root);
+}
+
+export async function copyBranchLane(root, laneIndex, { name, sha } = {}) {
+  const board = await loadBoard(root);
+  const lane = laneOrPrimary(board, laneIndex);
+  const branch = assertBranchName(name);
+  const tip = sha ? assertSha(sha) : (lane.head || (await git(['rev-parse', 'HEAD'], lane.path)).trim());
+  await git(['branch', branch, tip], lane.path);
+  return loadBoard(root);
 }

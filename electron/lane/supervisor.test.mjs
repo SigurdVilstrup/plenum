@@ -151,10 +151,18 @@ test('test runs on primary checkout when a manifest exists', async () => {
 });
 
 test('test timeout kills hang and stores failure', async () => {
-  const hang = 'node -e "require(\'fs\').writeFileSync(\'pid.txt\',String(process.pid));setInterval(()=>{},1000)"';
-  const { root, wt } = await fixture({ testCmd: hang });
+  const { root, wt } = await fixture({ testCmd: 'node hang.mjs' });
+  fs.writeFileSync(
+    path.join(wt, 'hang.mjs'),
+    "import fs from 'node:fs'; fs.writeFileSync('pid.txt', String(process.pid)); setInterval(() => {}, 1000);\n",
+  );
+  // Mirror hang script on primary in case prepareLane uses another cwd.
+  fs.writeFileSync(
+    path.join(root, 'hang.mjs'),
+    "import fs from 'node:fs'; fs.writeFileSync('pid.txt', String(process.pid)); setInterval(() => {}, 1000);\n",
+  );
   try {
-    const result = await supervisor.test(root, 1, { timeoutMs: 300 });
+    const result = await supervisor.test(root, 1, { timeoutMs: 400 });
     assert.equal(result.ok, false);
     assert.equal(result.code, null);
     assert.deepEqual(supervisor.getLastTest(root, 1), result);
@@ -169,6 +177,10 @@ test('test timeout kills hang and stores failure', async () => {
       await new Promise((r) => setTimeout(r, 20));
     }
     assert.ok(pid);
+    // Give killGroup a beat to reap descendants on slow Linux runners.
+    for (let i = 0; i < 25 && alive(pid); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
     assert.equal(alive(pid), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

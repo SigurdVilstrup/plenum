@@ -2090,9 +2090,23 @@ body.is-row-resizing * {
 .window.app .row.wip .msg {
   gap: 8px;
 }
+.window.app .row.wip {
+  /* Scaling mark must not clip on the row hairline. */
+  content-visibility: visible;
+  overflow: visible;
+}
+.window.app .row.wip .who {
+  overflow: visible;
+  /* Extra bottom inset — pulse was reading as glued to the divider. */
+  padding: 3px 0 4px;
+  box-sizing: content-box;
+  align-self: center;
+  justify-content: center;
+}
 .window.app .row.wip .who .wip-mark {
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
+  display: block;
   color: color-mix(in srgb, var(--warning) 70%, var(--ink-muted));
   transform-origin: 50% 50%;
   animation: wip-mark 8s linear infinite;
@@ -2101,9 +2115,10 @@ body.is-row-resizing * {
   color: color-mix(in srgb, var(--danger) 70%, var(--ink-muted));
 }
 @keyframes wip-mark {
-  0% { transform: rotate(0deg) scale(0.88); opacity: 0.4; }
-  50% { transform: rotate(180deg) scale(1.22); opacity: 0.85; }
-  100% { transform: rotate(360deg) scale(0.88); opacity: 0.4; }
+  /* Cap ≤1 so the mark never kisses the 30px row hairline. */
+  0% { transform: rotate(0deg) scale(0.9); opacity: 0.45; }
+  50% { transform: rotate(180deg) scale(1); opacity: 0.85; }
+  100% { transform: rotate(360deg) scale(0.9); opacity: 0.45; }
 }
 .window.app .row.wip .wip-compose {
   display: inline-flex;
@@ -2176,15 +2191,31 @@ body.is-row-resizing * {
 }
 /* caret · icon · name · count — full-bleed header rows between hairlines */
 .window.app .panel .branch-toggle {
-  grid-template-columns: 14px 16px minmax(0, 1fr) auto;
+  grid-template-columns: 14px 14px minmax(0, 1fr) auto;
+  column-gap: 8px;
   min-height: 28px;
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 12px;
+  /* Equal inset; uppercase optical bias is handled by matching 14px icon/line boxes. */
+  padding: 7px 12px;
   border-radius: 0;
+  align-items: center;
 }
-.window.app .panel .branch-toggle .mark {
+.window.app .panel .branch-toggle .mark,
+.window.app .panel .branch-toggle .section-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  line-height: 0;
   color: var(--ink-muted);
+}
+.window.app .panel .branch-toggle .mark .icon,
+.window.app .panel .branch-toggle .section-icon .icon {
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 .window.app .panel .branch-toggle .name {
   font-size: 11px;
@@ -2192,6 +2223,7 @@ body.is-row-resizing * {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--ink-muted);
+  line-height: 14px;
 }
 .window.app .panel .branch-toggle .meta {
   min-width: 0;
@@ -2201,6 +2233,7 @@ body.is-row-resizing * {
   color: var(--ink-tertiary);
   font-size: 11px;
   font-weight: 500;
+  line-height: 14px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -2682,3 +2715,6 @@ body.is-row-resizing * {
 }
 .window.app .panel .lane-agents .ai-pill-icon.dark { background: #24292f; }
 .window.app .panel .lane-agents .ai-pill-icon img { width: 100%; height: 100%; object-fit: cover; }
+
+.diff-hunk-head{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+.diff-hunk-acts{display:inline-flex;gap:6px}
