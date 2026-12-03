@@ -73,7 +73,7 @@ export async function conflictContinueAt(cwd) {
   if (status.conflicts.length) throw new Error('Resolve and stage every conflicted file first.');
   const op = status.operation;
   try {
-    if (op === 'rebase') {
+    if (op === 'rebase' || op === 'rebase-edit') {
       await git(['-c', 'core.editor=true', 'rebase', '--continue'], cwd);
     } else if (op === 'merge') {
       await git(['-c', 'core.editor=true', 'commit', '--no-edit'], cwd);
@@ -105,7 +105,7 @@ export async function conflictContinueAt(cwd) {
 export async function conflictAbortAt(cwd) {
   const status = await conflictStatusAt(cwd);
   const op = status.operation;
-  if (op === 'rebase') await git(['rebase', '--abort'], cwd);
+  if (op === 'rebase' || op === 'rebase-edit') await git(['rebase', '--abort'], cwd);
   else if (op === 'merge') await git(['merge', '--abort'], cwd);
   else if (op === 'cherry-pick') await git(['cherry-pick', '--abort'], cwd);
   else if (op === 'revert') await git(['revert', '--abort'], cwd);

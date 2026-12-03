@@ -15,6 +15,12 @@ function scrubUrl(url) {
   return u;
 }
 
+/** Redact userinfo in URLs before showing or logging. */
+export function displayUrl(url) {
+  const u = String(url || '');
+  return u.replace(/:\/\/([^/@]+)@/g, '://***@');
+}
+
 export async function listRemotes(root) {
   const board = await loadBoard(root);
   const cwd = board.lanes[0]?.path || root;
@@ -29,7 +35,11 @@ export async function listRemotes(root) {
     else row.pushUrl = url;
     map.set(name, row);
   }
-  return [...map.values()];
+  return [...map.values()].map((r) => ({
+    ...r,
+    fetchUrl: displayUrl(r.fetchUrl),
+    pushUrl: displayUrl(r.pushUrl),
+  }));
 }
 
 export async function addRemote(root, { name, url } = {}) {

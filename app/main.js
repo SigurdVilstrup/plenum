@@ -4222,19 +4222,25 @@ async function openLaneFromBranch(branch) {
   });
 }
 
-function openCreateLane() {
+function openCreateLane(opts = {}) {
   const team = state.board.teamRef;
+  const fromHead = String(opts.fromHead || '').trim();
+  const baseLabel = fromHead ? fromHead.slice(0, 7) : state.board.teamBranch;
+  const lede = opts.lede
+    || (fromHead
+      ? 'Starts the new lane at this tip so Protected can fast-forward afterward.'
+      : `Makes a linked worktree on its own branch. Leaves primary <span class="mono">${esc(state.board.teamBranch)}</span> alone.`);
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="new-lane-title">
       <div class="eyebrow">${iconHTML('tree-structure', 'sm')}New lane</div>
-      <h1 id="new-lane-title">From latest ${esc(state.board.teamBranch)}</h1>
-      <p>Makes a linked worktree on its own branch. Leaves primary <span class="mono">${esc(state.board.teamBranch)}</span> alone.</p>
+      <h1 id="new-lane-title">${fromHead ? 'From this tip' : `From latest ${esc(state.board.teamBranch)}`}</h1>
+      <p>${lede}</p>
       <label class="field">Feature name<input name="name" placeholder="invoice-pdf" required autofocus /></label>
       <label class="field">Branch<input name="branch" placeholder="feat/invoice-pdf" /></label>
-      <label class="field">Base<select name="base" disabled><option>${esc(team)}</option></select></label>
+      <label class="field">Base<select name="base" disabled><option>${esc(baseLabel)}</option></select></label>
       <div class="check">
         ${iconHTML('shield-check')}
-        <div><strong>Team step.</strong> Base is current <span class="mono">${esc(team)}</span>. When that tip moves, this lane shows as behind.</div>
+        <div><strong>Team step.</strong> Base is <span class="mono">${esc(baseLabel)}</span>${fromHead ? ' (current tip)' : ''}. When that tip moves, this lane shows as behind.</div>
       </div>
       <p class="lede" style="margin:0">Already have a branch? Right-click it → <strong>Checkout branch</strong> or <strong>Open as lane</strong>.</p>
       <div class="row-end">
@@ -4259,7 +4265,7 @@ function openCreateLane() {
     const tabId = state.store.activeId;
     const root = state.board?.root;
     try {
-      const board = await invoke('lane.create', ...pin({ name, branch }));
+      const board = await invoke('lane.create', ...pin({ name, branch, startPoint: fromHead || undefined }));
       const created = board.lanes.find((l) => l.branch === branch || l.name.includes(name))
         || board.lanes[board.lanes.length - 1];
       closeSheet();
@@ -5801,13 +5807,24 @@ async function openConflictSheet(lane, snapshot) {
   const files = status.conflicts || [];
   const op = status.operation || 'conflict';
   const work = status.path || state.conflictRoot || lane.path;
+  const editPause = op === 'rebase-edit' || (op === 'rebase' && !files.length);
+  const stashOp = op === 'stash';
+  const eyebrow = stashOp ? 'Stash apply' : editPause ? 'Edit history' : op;
+  const title = editPause ? 'Paused for edit' : stashOp ? 'Stash conflicts' : 'Resolve conflicts';
+  const lede = editPause
+    ? 'Amend the tip if you need, then Continue to resume the rebase.'
+    : stashOp
+      ? 'Continue keeps the stash entry. Abort restores your pre-apply WIP.'
+      : 'Open each file, fix it, stage it. Continue when they’re all staged.';
   openSheet(`
     <form class="modal" role="dialog" aria-modal="true" aria-labelledby="conflict-title">
-      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}${esc(op)}</div>
-      <h1 id="conflict-title">Resolve conflicts</h1>
-      <p>Open each file, fix it, stage it. Continue when they’re all staged.</p>
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}${esc(eyebrow)}</div>
+      <h1 id="conflict-title">${esc(title)}</h1>
+      <p>${esc(lede)}</p>
       <div class="list conflict-list">
-        ${files.length ? files.map((f) => `
+        ${editPause ? `<div class="list-row compact"><div class="name">No file conflicts — tip is stopped for edit</div>
+          <button class="btn" type="button" data-amend-tip>Amend…</button></div>`
+          : files.length ? files.map((f) => `
           <div class="list-row compact" data-file="${esc(f)}">
             ${iconHTML('files')}
             <div class="name"><span class="mono">${esc(f)}</span></div>
@@ -5817,13 +5834,17 @@ async function openConflictSheet(lane, snapshot) {
       </div>
       <div class="row-end">
         <button class="btn" type="button" data-abort>Abort</button>
-        ${status.canSkip ? '<button class="btn" type="button" data-skip>Skip</button>' : ''}
+        ${status.canSkip && !editPause ? '<button class="btn" type="button" data-skip>Skip</button>' : ''}
         <button class="btn" type="button" data-close>Close</button>
-        <button class="btn primary" type="button" data-continue ${files.length ? 'disabled' : ''}>${iconHTML('check-circle', 'sm')}Continue</button>
+        <button class="btn primary" type="button" data-continue ${files.length && !editPause ? 'disabled' : ''}>${iconHTML('check-circle', 'sm')}Continue</button>
       </div>
     </form>`);
   const modal = el.sheetLayer.querySelector('.modal');
   const croot = state.conflictRoot;
+  modal.querySelector('[data-amend-tip]')?.addEventListener('click', () => {
+    closeSheet();
+    amendTip();
+  });
   modal.querySelectorAll('[data-open-file]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const file = btn.closest('[data-file]').dataset.file;
@@ -5850,7 +5871,7 @@ async function openConflictSheet(lane, snapshot) {
       closeSheet();
       if (settleBoard(tabId, root, res)) {
         if (state.pendingFinish) await finalizePendingFinish(tabId, root);
-        else toast('Conflicts resolved. Continued.', 'ok');
+        else toast(editPause ? 'Rebase continued.' : 'Conflicts resolved. Continued.', 'ok');
       }
     } catch { /* toasted */ }
   });
@@ -5861,7 +5882,7 @@ async function openConflictSheet(lane, snapshot) {
       state.pendingFinish = null;
       closeSheet();
       if (settleBoard(tabId, root, board)) {
-        toast(op === 'stash' ? 'Restored pre-stash WIP. Stash entry kept.' : 'Aborted. Branch restored.', 'ok');
+        toast(stashOp ? 'Restored pre-stash WIP. Stash entry kept.' : 'Aborted. Branch restored.', 'ok');
       }
     } catch { /* toasted */ }
   });
@@ -8657,11 +8678,35 @@ async function openSubmodulesSheet(lane) {
   modal.querySelectorAll('[data-sub]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const which = btn.dataset.sub;
-      if (which === 'deinit' && !window.confirm('Deinit all submodules?')) return;
+      if (which === 'deinit') {
+        openSheet(`
+          <form class="modal" role="dialog" aria-labelledby="deinit-title">
+            <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Deinit submodules</div>
+            <h1 id="deinit-title">Unregister all submodules?</h1>
+            <p>Removes submodule working trees from this lane. Re-init later to restore.</p>
+            <label class="check"><input type="checkbox" name="ack" /> I get it. Deinit all submodules.</label>
+            <div class="row-end">
+              <button class="btn" type="button" data-close>Cancel</button>
+              <button class="btn danger" type="submit" disabled data-deinit-submit>Deinit</button>
+            </div>
+          </form>`);
+        const df = el.sheetLayer.querySelector('form');
+        const submit = df.querySelector('[data-deinit-submit]');
+        df.querySelector('[name=ack]')?.addEventListener('change', (e) => { submit.disabled = !e.target.checked; });
+        df.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          if (!df.querySelector('[name=ack]')?.checked) return;
+          closeSheet();
+          try {
+            const board = await invoke('submodule.deinit', ...pin(lane.index, { force: true }));
+            settleBoard(state.store.activeId, state.board?.root, board);
+            toast('Submodule deinit', 'ok');
+          } catch { /* toasted */ }
+        });
+        return;
+      }
       try {
-        const board = which === 'deinit'
-          ? await invoke('submodule.deinit', ...pin(lane.index, { force: true }))
-          : await invoke(`submodule.${which}`, ...pin(lane.index));
+        const board = await invoke(`submodule.${which}`, ...pin(lane.index));
         settleBoard(state.store.activeId, state.board?.root, board);
         toast(`Submodule ${which}`, 'ok');
         closeSheet();
@@ -8688,7 +8733,7 @@ async function openRemotesSheet() {
             <div class="name"><span class="mono">${esc(r.name)}</span><small>${esc(r.fetchUrl || r.pushUrl || '')}</small></div>
             <button class="btn" type="button" data-remote-rename="${esc(r.name)}">Rename…</button>
             <button class="btn" type="button" data-remote-url="${esc(r.name)}">Set URL…</button>
-            <button class="btn danger" type="button" data-remote-remove="${esc(r.name)}">Remove…</button>
+            <button class="btn danger" type="button" data-remote-remove="${esc(r.name)}" ${r.name === 'origin' ? 'data-origin="1"' : ''}>Remove…</button>
           </div>`).join('') : '<div class="list-row compact"><div class="name">No remotes</div></div>'}
       </div>
       <label>Add name<input name="name" placeholder="upstream" /></label>
@@ -8740,16 +8785,33 @@ async function openRemotesSheet() {
     });
   });
   form.querySelectorAll('[data-remote-remove]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const name = btn.dataset.remoteRemove;
-      if (!window.confirm(`Remove remote ${name}?`)) return;
-      try {
-        const board = await invoke('remote.remove', ...pin({ name, force: name === 'origin' }));
-        settleBoard(state.store.activeId, state.board?.root, board);
+      openSheet(`
+        <form class="modal" role="dialog" aria-labelledby="rm-remote-title">
+          <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Remove remote</div>
+          <h1 id="rm-remote-title">Remove ${esc(name)}?</h1>
+          <p>${name === 'origin' ? 'Origin is usually required for Push/Pull. ' : ''}This only drops the remote config — local branches stay.</p>
+          <label class="check"><input type="checkbox" name="ack" /> I get it. Remove remote ${esc(name)}.</label>
+          <div class="row-end">
+            <button class="btn" type="button" data-close>Cancel</button>
+            <button class="btn danger" type="submit" disabled data-rm-submit>Remove</button>
+          </div>
+        </form>`);
+      const rm = el.sheetLayer.querySelector('form');
+      const submit = rm.querySelector('[data-rm-submit]');
+      rm.querySelector('[name=ack]')?.addEventListener('change', (e) => { submit.disabled = !e.target.checked; });
+      rm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (!rm.querySelector('[name=ack]')?.checked) return;
         closeSheet();
-        toast(`Removed ${name}`, 'ok');
-        openRemotesSheet();
-      } catch { /* toasted */ }
+        try {
+          const board = await invoke('remote.remove', ...pin({ name, force: true }));
+          settleBoard(state.store.activeId, state.board?.root, board);
+          toast(`Removed ${name}`, 'ok');
+          openRemotesSheet();
+        } catch { /* toasted */ }
+      });
     });
   });
 }
@@ -9343,17 +9405,17 @@ function openProtectedDivergeSheet(lane) {
     <form class="modal" role="dialog" aria-labelledby="prot-div-title">
       <div class="eyebrow warn">${iconHTML('shield-check', 'sm')}Protected</div>
       <h1 id="prot-div-title">Can’t rebase or merge-pull here</h1>
-      <p>Protected only fast-forwards. Create a lane to rewrite, or reset this tip to origin (danger).</p>
+      <p>Protected only fast-forwards. Move this tip to a lane, or reset this tip to origin (danger).</p>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
-        <button class="btn" type="button" data-create-lane>Create lane…</button>
-        <button class="btn danger" type="button" data-reset-origin>Reset to origin…</button>
+        <button class="btn" type="button" data-create-lane>Create lane from here…</button>
+        <button class="btn danger" type="button" data-reset-origin>Reset tip to origin…</button>
       </div>
     </form>`);
   const modal = el.sheetLayer.querySelector('.modal');
   modal.querySelector('[data-create-lane]')?.addEventListener('click', () => {
     closeSheet();
-    openCreateLane();
+    openCreateLane({ fromHead: lane.head, lede: 'Keeps these Protected commits on a new lane so Protected can fast-forward.' });
   });
   modal.querySelector('[data-reset-origin]')?.addEventListener('click', () => {
     closeSheet();
@@ -9363,7 +9425,7 @@ function openProtectedDivergeSheet(lane) {
       toast('Fetch origin first, then reset from the graph', 'bad');
       return;
     }
-    openResetSheet(remote.head, `origin/${team}`);
+    openResetSheet(remote.head, `origin/${team}`, { allowHardOnPrimary: true });
   });
 }
 
@@ -9388,11 +9450,14 @@ async function openEditHistorySheet(sha) {
     if (idx >= 0) entries = entries.slice(idx);
   }
   const ops = ['pick', 'reword', 'edit', 'squash', 'fixup', 'drop'];
+  const dirty = Number(lane.dirty || 0) > 0;
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="edit-hist-title" style="max-width:560px">
       <div class="eyebrow">${iconHTML('list', 'sm')}Edit history</div>
       <h1 id="edit-hist-title">Oldest at top (todo order)</h1>
-      <p>Preview only until Run. Dirty trees must Commit or Stash first. Onto <span class="mono">${esc(team)}</span>.</p>
+      <p>${dirty
+        ? 'Working tree is dirty. Commit or Stash before Run — no silent auto-stash.'
+        : `Preview only until Run. Onto <span class="mono">${esc(team)}</span>.`}</p>
       <div class="list" data-todo>
         ${entries.map((e, i) => `
           <div class="list-row compact" data-todo-idx="${i}" draggable="false">
@@ -9402,12 +9467,22 @@ async function openEditHistorySheet(sha) {
             <div class="name"><span class="mono">${esc(e.sha.slice(0, 7))}</span><small>${esc(e.subject)}</small></div>
           </div>`).join('')}
       </div>
-      <div class="row-end">
+      <div class="row-end" style="flex-wrap:wrap">
         <button class="btn" type="button" data-close>Abort</button>
-        <button class="btn primary" type="submit">Run</button>
+        ${dirty ? `<button class="btn" type="button" data-edit-commit>Commit…</button>
+        <button class="btn" type="button" data-edit-stash>Stash</button>` : ''}
+        <button class="btn primary" type="submit" ${dirty ? 'disabled title="Commit or Stash first"' : ''}>Run</button>
       </div>
     </form>`);
   const modal = el.sheetLayer.querySelector('.modal');
+  modal.querySelector('[data-edit-commit]')?.addEventListener('click', () => {
+    closeSheet();
+    openCommitSheet(lane);
+  });
+  modal.querySelector('[data-edit-stash]')?.addEventListener('click', () => {
+    closeSheet();
+    handleAction('stash', lane);
+  });
   const listEl = modal.querySelector('[data-todo]');
   const moveRow = (from, to) => {
     if (to < 0 || to >= entries.length) return;
@@ -9632,19 +9707,20 @@ async function amendTip() {
   });
 }
 
-function openResetSheet(sha, subject) {
+function openResetSheet(sha, subject, opts = {}) {
   const lane = requireSelectedLane();
   if (!lane) return;
   const short = sha.slice(0, 7);
+  const allowHard = !lane.isPrimary || opts.allowHardOnPrimary;
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="reset-title">
       <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Reset to commit</div>
       <h1 id="reset-title">${esc(short)}${subject ? ` · ${esc(subject)}` : ''}</h1>
-      <p>Moves the tip of <span class="mono">${esc(lane.branch || lane.name)}</span>. Soft keeps index; Mixed unstages; Hard discards WIP.</p>
+      <p>Moves the tip of <span class="mono">${esc(lane.branch || lane.name)}</span>. Soft keeps index; Mixed unstages; Hard discards WIP${opts.allowHardOnPrimary ? ' on Protected' : ''}.</p>
       <div class="mode" data-reset-modes>
         <label class="check"><input type="radio" name="mode" value="soft" /> <span><strong>Soft</strong> — keep staged + working tree</span></label>
         <label class="check"><input type="radio" name="mode" value="mixed" checked /> <span><strong>Mixed</strong> — keep files, unstage</span></label>
-        ${lane.isPrimary ? '' : '<label class="check"><input type="radio" name="mode" value="hard" /> <span><strong>Hard</strong> — discard all local changes</span></label>'}
+        ${allowHard ? '<label class="check"><input type="radio" name="mode" value="hard" /> <span><strong>Hard</strong> — discard all local changes</span></label>' : ''}
         <details>
           <summary>More…</summary>
           <label class="check"><input type="radio" name="mode" value="merge" /> <span><strong>Merge</strong> — keep non-overlapping WIP</span></label>

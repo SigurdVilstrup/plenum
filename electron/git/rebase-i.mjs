@@ -75,10 +75,10 @@ fs.copyFileSync(src, dest);
     if (conflicts.length || isConflictError(e)) {
       throw conflictPayload(lane.path, conflicts, 'rebase');
     }
-    // edit/break stop also surfaces as non-zero sometimes with no conflicts
+    // edit/break stop: no conflicts — surface as rebase-edit so UI shows Amend → Continue.
     const again = await git(['status'], lane.path).catch(() => '');
-    if (/rebase in progress|you are currently editing/i.test(again) || conflicts.length) {
-      throw conflictPayload(lane.path, conflicts, 'rebase');
+    if (/rebase in progress|you are currently editing|edit the commit/i.test(again)) {
+      throw conflictPayload(lane.path, [], 'rebase-edit');
     }
     throw e;
   } finally {

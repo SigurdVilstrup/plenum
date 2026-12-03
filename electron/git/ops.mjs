@@ -41,7 +41,7 @@ function assertFeatureName(name) {
 }
 
 /** `lanesFolder`: relative to the primary checkout, or absolute. */
-export async function createLane(root, { name, branch, lanesFolder, existing = false }) {
+export async function createLane(root, { name, branch, lanesFolder, existing = false, startPoint = null } = {}) {
   const board = await loadBoard(root);
   const primary = board.lanes[0];
   let branchName = (branch || '').trim();
@@ -87,7 +87,7 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
   if (!rel.startsWith('..') && !path.isAbsolute(rel) && !excludeText.split(/\r?\n/).includes(stamp)) {
     fs.writeFileSync(exclude, `${excludeText}${excludeText && !excludeText.endsWith('\n') ? '\n' : ''}${stamp}\n`);
   }
-  const base = board.teamRef;
+  const base = String(startPoint || '').trim() || board.teamRef;
   if (existing) {
     await git(['worktree', 'add', folder, branchName], primary.path);
   } else {
@@ -381,9 +381,16 @@ export async function pullLane(root, laneIndex, opts = {}) {
     if (stashed) {
       onProgress?.('pop');
       try {
+        const snap = await undo.snapshotLane(root, lane.index);
+        rememberStashSnap(lane.path, snap);
         await git(['stash', 'pop', 'stash@{0}'], lane.path);
-      } catch {
-        // Pull already landed. Leave the stash entry for Pop stash / conflict walk.
+        rememberStashSnap(lane.path, null);
+      } catch (e) {
+        // Pull already landed. Keep snap so Abort can restore post-pull tree;
+        // stash entry remains for Pop stash / conflict walk when pop conflicts.
+        if (!(await listConflictsAt(lane.path)).length && !isConflictError(e)) {
+          rememberStashSnap(lane.path, null);
+        }
       }
     }
   }
@@ -548,8 +555,14 @@ export async function checkoutBranch(root, { branch, laneIndex = 0 } = {}) {
   await git(['checkout', local], lane.path);
   if (stashed) {
     try {
+      const snap = await undo.snapshotLane(root, lane.index);
+      rememberStashSnap(lane.path, snap);
       await git(['stash', 'pop', 'stash@{0}'], lane.path);
-    } catch {
+      rememberStashSnap(lane.path, null);
+    } catch (e) {
+      if (!(await listConflictsAt(lane.path)).length && !isConflictError(e)) {
+        rememberStashSnap(lane.path, null);
+      }
       // Checkout already landed. Leave the stash entry for Pop stash / conflict walk.
     }
   }
