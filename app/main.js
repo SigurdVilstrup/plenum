@@ -2631,12 +2631,14 @@ function pushRemoteName(br) {
 function branchHasPush(br) {
   if (!br || br.remote) return false;
   if (br.upstream) return (br.upstreamAhead || 0) > 0;
+  if (!br.hasRemote) return true;
   if (br.hasLane) {
     const holder = laneByIndex(br.laneIndex);
     return Boolean(holder?.unpushed);
   }
-  // No upstream yet: first push when origin/<name> is missing, or local tip is ahead of team.
-  return !br.hasRemote || (br.ahead || 0) > 0;
+  // No upstream yet: allow a first push to create origin/<name>, even when the
+  // branch currently points at the same commit as its base.
+  return (br.ahead || 0) > 0;
 }
 
 /** Local and upstream have diverged (typical after rebase) — needs an explicit force push. */
@@ -2698,8 +2700,9 @@ function gitActionsHTML(l) {
     const pushTitle = tip?.upstream
       ? `Push ${esc(l.name)} to ${esc(remote)} (${pushCount} ahead of ${esc(tip.upstream)})`
       : `Push ${esc(l.name)} to ${esc(remote)}`;
-    a.push(pushCount
-      ? `<button class="btn" type="button" data-act="push" title="${pushTitle}">${iconHTML('arrow-up', 'sm')}Push <span class="mono">${pushCount}</span></button>`
+    const canPush = tip ? branchHasPush(tip) : pushCount > 0;
+    a.push(canPush
+      ? `<button class="btn" type="button" data-act="push" title="${pushTitle}">${iconHTML('arrow-up', 'sm')}Push${pushCount ? ` <span class="mono">${pushCount}</span>` : ''}</button>`
       : `<button class="btn" type="button" data-act="push" disabled title="Nothing to push">${iconHTML('arrow-up', 'sm')}Push</button>`);
   }
   if (!l.isPrimary && l.readiness !== 'safe') {
@@ -4270,7 +4273,7 @@ function openLaneCtxMenu(x, y, lane) {
   add('Pull from remote', () => handleAction('pull', lane), { icon: 'cloud-arrow-down' });
   {
     const tip = laneBranchTip(lane);
-    const canPush = tip?.upstream ? (tip.upstreamAhead || 0) > 0 : Boolean(lane.unpushed);
+    const canPush = tip ? branchHasPush(tip) : Boolean(lane.unpushed);
     if (canPush) add(`Push to ${pushRemoteName(tip)}`, () => handleAction('push', lane), { icon: 'arrow-up' });
   }
   if (!lane.isPrimary) {

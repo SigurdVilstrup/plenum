@@ -745,8 +745,16 @@ export async function listBranches(cwd, lanes, team, teamRef, extra = [], { refS
   // Prefer batched ahead/behind map from for-each-ref; fall back to leftRightCount on older git.
   await Promise.all([...locals.values()].map(async (b) => {
     if (!b.head) return;
+    // Branch direction is about its configured remote when available. Team
+    // comparison is a separate baseline used by the branch comparison UI.
+    if (b.upstream) {
+      b.ahead = b.upstreamAhead;
+      b.behind = b.upstreamBehind;
+    }
     const batchedTeam = abByBranch?.get(b.name)?.get(teamRef);
-    if (batchedTeam) {
+    if (b.upstream) {
+      // Already populated from the upstream tracking counts above.
+    } else if (batchedTeam) {
       b.ahead = batchedTeam.ahead;
       b.behind = batchedTeam.behind;
     } else {
