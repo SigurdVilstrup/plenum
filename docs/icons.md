@@ -66,7 +66,22 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Copy branch name | `git-branch` | Prefer over `files` when the payload is a ref |
 | File in WIP tree | `files` | |
 | Folder in WIP tree | `folder-simple` | |
-| Revert changes | `arrow-counter-clockwise` | Danger styling |
+| Discard changes | `arrow-counter-clockwise` | Danger styling · WIP only (was “Revert changes”) |
+| Revert commit… | `git-commit` | New undo commit · not danger-styled |
+| Amend… | `pencil-simple` | Tip only |
+| Reset to… | `arrow-counter-clockwise` | Soft/mixed/hard/merge/keep sheet · warn eyebrow |
+| Edit history… | `list` | Interactive rebase todo UI |
+| Cherry-pick… | `git-commit` | Onto current branch |
+| Create tag… | `star` | Lightweight / annotated (glyph may swap to `tag` when vendored) |
+| Stage / unstage hunks | `plus` / `minus` | On file diff pane |
+| Clean untracked… | `x` | Distinct from Discard · danger |
+| Clone… | `cloud-arrow-down` | Empty state |
+| Init… | `folder-simple` | Empty secondary linkbtn |
+| Bisect… / End bisect | `magnifying-glass` | Session · not named Reset |
+| Reflog… | `clock` | Recover tips |
+| Remotes… | `cloud` | Settings + sheets |
+| Submodule update… | `tree-structure` | Lane-row fact + sheet |
+| Create branch copy… | `git-fork` | From commit menu |
 
 ## Chrome & navigation
 

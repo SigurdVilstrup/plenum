@@ -3614,6 +3614,12 @@ async function openStashPopSheet(lane) {
     setPopBusy(true);
     try {
       const board = await invoke('lane.stashPop', ...pin(lane.index, selected));
+      if (board?.conflict) {
+        closeSheet();
+        state.conflictRoot = board.conflictRoot || null;
+        openConflictSheet(lane, board);
+        return;
+      }
       closeSheet();
       if (settleBoard(tabId, root, board)) toast(`Popped ${selected} onto ${lane.name}`, 'ok');
     } catch { /* toasted */ }
@@ -4942,18 +4948,18 @@ async function commitLaneMessage(lane, message, paths) {
 
 async function revertWorkingFiles(lane, paths) {
   const names = paths.length === 1 ? paths[0] : `${paths.length} files`;
-  if (!window.confirm(`Revert uncommitted changes to ${names}?`)) return;
+  if (!window.confirm(`Discard uncommitted changes to ${names}?`)) return;
   const tabId = state.store.activeId;
   const root = state.board?.root;
   try {
     // Private snapshot first: it is what ⌘Z restores from.
     const snap = await api.invoke('undo.snapshot', ...pin(lane.index, paths)).catch(() => null);
     const board = await invoke('lane.revert', ...pin(lane.index, paths));
-    if (snap) pushUndo(`revert ${names}`, tabId, () => invoke('undo.restorePaths', ...pin(lane.index, { sha: snap.sha, paths })));
+    if (snap) pushUndo(`discard ${names}`, tabId, () => invoke('undo.restorePaths', ...pin(lane.index, { sha: snap.sha, paths })));
     if (!settleBoard(tabId, root, board)) return;
     state.selectedWipEntries.delete(lane.index);
     state.filePane = null;
-    toast(paths.length === 1 ? `Reverted ${paths[0]}` : `Reverted ${paths.length} files`, 'ok', { undo: Boolean(snap) });
+    toast(paths.length === 1 ? `Discarded ${paths[0]}` : `Discarded ${paths.length} files`, 'ok', { undo: Boolean(snap) });
     if (state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) paintChanges();
   } catch { /* toasted */ }
 }
@@ -5064,8 +5070,8 @@ function bindChangesTree(basePath, { onFile, onRevert, onTreeRevert } = {}) {
     addSep();
     const folderName = key.startsWith('d:') ? key.slice(2).split('/').pop() : '';
     const label = selected.size === 1 && folderName
-      ? `Revert folder “${folderName}”…`
-      : paths.length > 1 ? `Revert ${paths.length} selected files…` : 'Revert changes…';
+      ? `Discard folder “${folderName}”…`
+      : paths.length > 1 ? `Discard ${paths.length} selected files…` : 'Discard changes…';
     add(label, () => onRevert(paths), { icon: 'arrow-counter-clockwise', danger: true });
     attachCtxMenu(menu);
   }));
@@ -5073,7 +5079,7 @@ function bindChangesTree(basePath, { onFile, onRevert, onTreeRevert } = {}) {
     if (e.target.closest('[data-select-file], [data-select-dir]')) return;
     e.preventDefault();
     const { menu, add } = ctxMenuAt(e.clientX, e.clientY);
-    add('Revert all changes…', onTreeRevert, { icon: 'arrow-counter-clockwise', danger: true });
+    add('Discard all changes…', onTreeRevert, { icon: 'arrow-counter-clockwise', danger: true });
     attachCtxMenu(menu);
   });
 }
@@ -5594,6 +5600,7 @@ async function openConflictSheet(lane, snapshot) {
       </div>
       <div class="row-end">
         <button class="btn" type="button" data-abort>Abort</button>
+        ${status.canSkip ? '<button class="btn" type="button" data-skip>Skip</button>' : ''}
         <button class="btn" type="button" data-close>Close</button>
         <button class="btn primary" type="button" data-continue ${files.length ? 'disabled' : ''}>${iconHTML('check-circle', 'sm')}Continue</button>
       </div>
@@ -5636,7 +5643,21 @@ async function openConflictSheet(lane, snapshot) {
       state.conflictRoot = null;
       state.pendingFinish = null;
       closeSheet();
-      if (settleBoard(tabId, root, board)) toast('Aborted. Branch restored.', 'ok');
+      if (settleBoard(tabId, root, board)) {
+        toast(op === 'stash' ? 'Restored pre-stash WIP. Stash entry kept.' : 'Aborted. Branch restored.', 'ok');
+      }
+    } catch { /* toasted */ }
+  });
+  modal.querySelector('[data-skip]')?.addEventListener('click', async () => {
+    try {
+      const res = await invoke('lane.conflictSkip', ...pin(lane.index, croot));
+      if (res?.conflict) {
+        openConflictSheet(lane, res);
+        return;
+      }
+      state.conflictRoot = null;
+      closeSheet();
+      if (settleBoard(tabId, root, res)) toast('Skipped. Continued.', 'ok');
     } catch { /* toasted */ }
   });
 }
@@ -8797,12 +8818,215 @@ el.graph.addEventListener('contextmenu', (e) => {
   if (!row || !el.graph.contains(row)) return;
   e.preventDefault();
   const sha = row.dataset.commit;
+  openCommitCtxMenu(e.clientX, e.clientY, sha);
+});
+
+function openCommitCtxMenu(x, y, sha) {
+  const lane = laneByIndex(state.selectedLane) || state.board?.lanes?.[0];
   const subject = state.board?.commits?.find((c) => c.id === sha)?.subject;
-  const { menu, add } = ctxMenuAt(e.clientX, e.clientY);
+  const head = String(lane?.head || '');
+  const onTip = Boolean(head && sha && (head === sha || head.startsWith(sha) || sha.startsWith(head)));
+  const primary = Boolean(lane?.isPrimary);
+  const { menu, add, addSep } = ctxMenuAt(x, y);
   add('Copy SHA', () => copyText(sha, 'SHA'), { icon: 'git-commit' });
   if (subject) add('Copy message', () => copyText(subject, 'message'), { icon: 'files' });
+  addSep();
+  if (!primary) {
+    add('Check out commit…', () => checkoutCommit(sha), { icon: 'git-branch' });
+  }
+  add('Create branch here…', () => createBranchAtCommit(sha), { icon: 'git-branch' });
+  add('Create branch copy…', () => copyBranchAtCommit(sha), { icon: 'git-fork' });
+  addSep();
+  if (!onTip) {
+    add('Cherry-pick onto current…', () => cherryPickCommit(sha), { icon: 'git-commit' });
+  }
+  add('Revert commit…', () => openRevertCommitSheet(sha, subject), { icon: 'git-commit' });
+  addSep();
+  if (onTip) {
+    add('Amend…', () => amendTip(), { icon: 'pencil-simple' });
+  }
+  add('Reset to this commit…', () => openResetSheet(sha, subject), { icon: 'arrow-counter-clockwise' });
+  addSep();
+  add('Create tag…', () => openCreateTagSheet(sha), { icon: 'star' });
   attachCtxMenu(menu);
-});
+}
+
+function requireSelectedLane() {
+  const lane = laneByIndex(state.selectedLane);
+  if (!lane) {
+    toast('Select a lane first', 'bad');
+    return null;
+  }
+  return lane;
+}
+
+async function checkoutCommit(sha) {
+  const lane = requireSelectedLane();
+  if (!lane || lane.isPrimary) return;
+  await runGit('lane.checkoutCommit', lane.index, `Checked out ${sha.slice(0, 7)} (detached)`, 'checkoutCommit', null, sha);
+}
+
+async function createBranchAtCommit(sha) {
+  const lane = requireSelectedLane();
+  if (!lane) return;
+  const name = window.prompt('New branch name', `feat/from-${sha.slice(0, 7)}`);
+  if (!name?.trim()) return;
+  await runGit('lane.branchAtCommit', lane.index, `Created ${name.trim()}`, 'branchAt', null, { sha, name: name.trim(), checkout: true });
+}
+
+async function copyBranchAtCommit(sha) {
+  const lane = requireSelectedLane();
+  if (!lane?.branch) {
+    toast('No branch to copy', 'bad');
+    return;
+  }
+  const name = window.prompt('Copy branch as', `${lane.branch}-copy`);
+  if (!name?.trim()) return;
+  await runGit('lane.copyBranch', lane.index, `Copied to ${name.trim()}`, 'branchCopy', null, { name: name.trim(), sha });
+}
+
+async function cherryPickCommit(sha) {
+  const lane = requireSelectedLane();
+  if (!lane) return;
+  await runConflictable('lane.cherryPick', lane, sha, 'cherryPick', `Cherry-picked ${sha.slice(0, 7)}`);
+}
+
+function openRevertCommitSheet(sha, subject) {
+  const lane = requireSelectedLane();
+  if (!lane) return;
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="revert-commit-title">
+      <div class="eyebrow">${iconHTML('git-commit', 'sm')}Revert commit</div>
+      <h1 id="revert-commit-title">Creates a new commit</h1>
+      <p>Undoes <span class="mono">${esc(sha.slice(0, 7))}</span>${subject ? ` · ${esc(subject)}` : ''} without rewriting history. Conflicts use the Conflict sheet.</p>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn primary" type="submit">Revert commit</button>
+      </div>
+    </form>`);
+  el.sheetLayer.querySelector('form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    closeSheet();
+    await runConflictable('lane.revertCommit', lane, sha, 'revertCommit', `Reverted ${sha.slice(0, 7)}`);
+  });
+}
+
+async function amendTip() {
+  const lane = requireSelectedLane();
+  if (!lane) return;
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="amend-title">
+      <div class="eyebrow">${iconHTML('pencil-simple', 'sm')}Amend</div>
+      <h1 id="amend-title">Amend tip on ${esc(lane.name)}</h1>
+      <p>Rewrites this tip. If it is already on a remote, the next Push will need force-with-lease.</p>
+      <label>Message<textarea name="msg" rows="3" required></textarea></label>
+      <label class="check"><input type="checkbox" name="noEdit" /> Keep the current message</label>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn primary" type="submit">Amend</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form');
+  const tip = state.board?.commits?.find((c) => c.id === lane.head);
+  if (tip?.subject) form.querySelector('[name=msg]').value = tip.subject;
+  form.querySelector('[name=noEdit]')?.addEventListener('change', (e) => {
+    form.querySelector('[name=msg]').disabled = e.target.checked;
+  });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const noEdit = Boolean(form.querySelector('[name=noEdit]')?.checked);
+    const message = String(form.querySelector('[name=msg]')?.value || '').trim();
+    closeSheet();
+    await runGit('lane.amend', lane.index, 'Amended tip', 'amend', null, { message: noEdit ? '' : message, noEdit });
+  });
+}
+
+function openResetSheet(sha, subject) {
+  const lane = requireSelectedLane();
+  if (!lane) return;
+  const short = sha.slice(0, 7);
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="reset-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Reset to commit</div>
+      <h1 id="reset-title">${esc(short)}${subject ? ` · ${esc(subject)}` : ''}</h1>
+      <p>Moves the tip of <span class="mono">${esc(lane.branch || lane.name)}</span>. Soft keeps index; Mixed unstages; Hard discards WIP.</p>
+      <div class="mode" data-reset-modes>
+        <label class="check"><input type="radio" name="mode" value="soft" /> <span><strong>Soft</strong> — keep staged + working tree</span></label>
+        <label class="check"><input type="radio" name="mode" value="mixed" checked /> <span><strong>Mixed</strong> — keep files, unstage</span></label>
+        ${lane.isPrimary ? '' : '<label class="check"><input type="radio" name="mode" value="hard" /> <span><strong>Hard</strong> — discard all local changes</span></label>'}
+        <details>
+          <summary>More…</summary>
+          <label class="check"><input type="radio" name="mode" value="merge" /> <span><strong>Merge</strong> — keep non-overlapping WIP</span></label>
+          <label class="check"><input type="radio" name="mode" value="keep" /> <span><strong>Keep</strong> — abort if WIP overlaps</span></label>
+        </details>
+      </div>
+      <div class="list" data-reset-risks></div>
+      <label class="check" data-hard-unlock hidden><input type="checkbox" name="ack" /> I get it. Hard-reset and discard WIP.</label>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn primary" type="submit" data-reset-submit>Reset mixed</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form');
+  const submit = form.querySelector('[data-reset-submit]');
+  const unlock = form.querySelector('[data-hard-unlock]');
+  const risks = form.querySelector('[data-reset-risks]');
+  const dirty = Number(lane.dirty || 0);
+  const sync = () => {
+    const mode = form.querySelector('[name=mode]:checked')?.value || 'mixed';
+    const hard = mode === 'hard';
+    unlock.hidden = !hard;
+    submit.textContent = hard ? 'Hard reset' : `Reset ${mode}`;
+    submit.classList.toggle('danger', hard);
+    submit.classList.toggle('primary', !hard);
+    submit.disabled = hard && !form.querySelector('[name=ack]')?.checked;
+    const rows = [];
+    if (hard && dirty) rows.push(`WIP dirty · ${dirty} path${dirty === 1 ? '' : 's'} will be discarded on Hard`);
+    if (lane.ahead > 0 || lane.unpushed > 0) rows.push('Tip may be on a remote · Push may need force-with-lease');
+    if (lane.isPrimary && (mode === 'soft' || mode === 'mixed' || mode === 'hard')) {
+      rows.push('Protected · published soft/mixed/hard may be refused');
+    }
+    risks.innerHTML = rows.map((r) => `<div class="list-row compact">${esc(r)}</div>`).join('');
+  };
+  form.querySelectorAll('[name=mode], [name=ack]').forEach((n) => n.addEventListener('change', sync));
+  sync();
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const mode = form.querySelector('[name=mode]:checked')?.value || 'mixed';
+    if (mode === 'hard' && !form.querySelector('[name=ack]')?.checked) return;
+    closeSheet();
+    await runGit('lane.reset', lane.index, `Reset ${mode} to ${short}`, 'reset', null, {
+      sha,
+      mode,
+      ackHard: mode === 'hard',
+    });
+  });
+}
+
+function openCreateTagSheet(sha) {
+  const lane = requireSelectedLane();
+  if (!lane) return;
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="tag-title">
+      <div class="eyebrow">${iconHTML('star', 'sm')}Create tag</div>
+      <h1 id="tag-title">Tag ${esc(sha.slice(0, 7))}</h1>
+      <label>Name<input name="name" required placeholder="v1.2.3" /></label>
+      <label>Annotation (optional)<textarea name="message" rows="2" placeholder="Leave empty for a lightweight tag"></textarea></label>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn primary" type="submit">Create tag</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form');
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const name = String(form.querySelector('[name=name]')?.value || '').trim();
+    const message = String(form.querySelector('[name=message]')?.value || '').trim();
+    if (!name) return;
+    closeSheet();
+    await runGit('tag.create', lane.index, `Tagged ${name}`, 'tagCreate', null, { sha, name, message });
+  });
+}
 el.graph.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
   if (e.target.closest('[data-branch-name], [data-wip-msg], input, textarea')) return;
