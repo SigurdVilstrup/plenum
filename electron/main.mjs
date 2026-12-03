@@ -27,6 +27,7 @@ import * as submodules from './git/submodules.mjs';
 import * as tabs from './tabs.mjs';
 import { listGhRepos } from './git/gh-repos.mjs';
 import * as supervisor from './lane/supervisor.mjs';
+import * as terminal from './lane/terminal.mjs';
 import { doctor, acceptManifest, writeManifest } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
@@ -341,6 +342,7 @@ ipcMain.handle('agents.remove', (_e, id) => removeClient(id));
 ipcMain.handle('agents.linkOnPath', () => linkOnPath());
 ipcMain.handle('os.editors', () => listEditors());
 ipcMain.handle('os.diffMergeTools', () => listDiffMergeTools());
+ipcMain.handle('os.shells', () => terminal.listShells());
 
 function feedbackEnvSnapshot() {
   return collectFeedbackEnv({
@@ -883,9 +885,22 @@ ipcMain.handle('submodule.init', (_e, ...args) => withMutatedRoot(submodules.sub
 ipcMain.handle('submodule.update', (_e, ...args) => withMutatedRoot(submodules.submoduleUpdate, ...args));
 ipcMain.handle('submodule.sync', (_e, ...args) => withMutatedRoot(submodules.submoduleSync, ...args));
 ipcMain.handle('submodule.deinit', (_e, ...args) => withMutatedRoot((root, idx, opts) => submodules.submoduleDeinit(root, idx, opts || {}), ...args));
+terminal.setEmitter((event, payload) => {
+  try { win?.webContents.send(event, payload); } catch { /* window gone */ }
+});
+let ptyFallbackNoted = false;
 ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
   try {
-    await supervisor.up(root, idx, opts);
+    try {
+      // Only `force` crosses IPC; the shell comes from prefs, never from the renderer.
+      await terminal.start(root, idx, { force: !!opts?.force, shellPath: getPrefs(prefsDir()).shellPath });
+    } catch (e) {
+      if (e.code !== 'NO_PTY') throw e;
+      // No terminal (native module didn't load): run detached so the lane still starts.
+      if (!ptyFallbackNoted) console.error('[plenum] terminal unavailable, using log runner:', e.message);
+      ptyFallbackNoted = true;
+      await supervisor.up(root, idx, opts);
+    }
     return boardCoord.load(root, { tier: 'light' });
   } catch (e) {
     if (e.code === 'DRIFT') return { drift: true, pending: e.pending ?? [] };
@@ -893,12 +908,20 @@ ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
   }
 }, ...args));
 ipcMain.handle('lane.down', (_e, ...args) => withRoot(async (root, idx) => {
+  terminal.markStopping(root, idx);
   await supervisor.down(root, idx);
   return boardCoord.load(root, { tier: 'light' });
 }, ...args));
 ipcMain.handle('lane.status', (_e, ...args) => withRoot((root, idx) => supervisor.getProc(root, idx), ...args));
 ipcMain.handle('lane.logs', (_e, ...args) => withRoot((root, idx) => supervisor.readLogs(root, idx), ...args));
-ipcMain.handle('lane.clearLogs', (_e, ...args) => withRoot((root, idx) => supervisor.clearLogs(root, idx), ...args));
+ipcMain.handle('lane.clearLogs', (_e, ...args) => withRoot((root, idx) => {
+  terminal.clear(root, idx);
+  return supervisor.clearLogs(root, idx);
+}, ...args));
+ipcMain.handle('term.attach', (_e, ...args) => withRoot((root, idx) => terminal.attach(root, idx), ...args));
+ipcMain.handle('term.status', (_e, ...args) => withRoot((root, idx) => terminal.status(root, idx), ...args));
+ipcMain.handle('term.write', (_e, ...args) => withRoot((root, idx, data) => terminal.write(root, idx, data), ...args));
+ipcMain.handle('term.resize', (_e, ...args) => withRoot((root, idx, cols, rows) => terminal.resize(root, idx, cols, rows), ...args));
 ipcMain.handle('lane.test', (_e, ...args) => withRoot(async (root, idx) => {
   await supervisor.test(root, idx);
   return boardCoord.load(root, { tier: 'light' });

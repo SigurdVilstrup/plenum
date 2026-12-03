@@ -2177,35 +2177,40 @@ body.is-row-resizing * {
   padding: 0;
   flex-wrap: nowrap;
 }
-.window.app .run-log-body {
+.window.app .run-term-wrap {
+  position: relative;
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  padding: 8px 12px 10px;
-  font-family: var(--mono);
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--ink-muted);
-  white-space: pre-wrap;
-  word-break: break-word;
+  padding: 6px 0 4px 12px;
 }
-.window.app .run-log-body .ts {
-  color: var(--ink-tertiary);
-  user-select: none;
+.window.app .run-term {
+  position: absolute;
+  inset: 6px 0 4px 12px;
 }
-.window.app .run-log-body.is-empty {
+.window.app .run-term .xterm-viewport {
+  background: transparent !important;
+}
+.window.app .run-term-empty {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   text-align: center;
+  white-space: pre-line;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
   color: var(--ink-tertiary);
-  white-space: normal;
+  background: var(--surface-1);
+  pointer-events: none;
 }
-.window.app .run-log-jump {
-  position: absolute;
-  right: 12px;
-  bottom: 10px;
-  z-index: 1;
+.window.app .run-term-empty[hidden] {
+  display: none;
+}
+/* Keys go to the shell while it has focus — say so with the focus colour on the top edge. */
+.window.app #run-log:has(.run-term:focus-within) {
+  border-top-color: var(--primary);
 }
 .window.app #run-log {
   position: relative;

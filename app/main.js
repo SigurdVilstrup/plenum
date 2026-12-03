@@ -16,6 +16,7 @@ import {
 import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-pane.js';
 import { groupBranchesByPrefix } from './lib/branch-folders.js';
 import { startTour } from './lib/tour.js';
+import { createLaneTerm } from './lib/lane-term.js';
 import { createMarkField } from './lib/mark-field.js';
 import { cloneTarget, parentDir, repoNameFromUrl } from './lib/clone-dir.js';
 import { noteLaunch, pickNudge, markShown } from './lib/nudge.js';
@@ -143,7 +144,6 @@ const state = {
   openRemoteFolders: new Set(),
   changes: null, // { kind:'wip', laneIndex } | { kind:'commit', sha }
   runLog: null, // { laneIndex } | null — bottom drawer; independent of changes
-  runLogStick: true, // auto-scroll to bottom unless user scrolled up
   branchFilter: '', // #69 panel filter across lanes, worktrees, local + remote
   filePane: null, // { sha, path, mode: 'diff'|'blame'|'history' } | null
   collapsedDirs: new Set(),
@@ -194,6 +194,7 @@ const state = {
   historyLimit: 120,
   editors: [],
   diffMergeTools: [],
+  shells: null, // { default, shells } from os.shells
   loadingOlder: false,
   /** Tab ids with a quiet board/branch refresh in flight (#47). */
   refreshingByTab: new Set(),
@@ -972,6 +973,12 @@ async function pasteIntoApp(clip) {
 
 const isEditable = (n) => Boolean(n?.matches?.('textarea, select, [contenteditable="true"], input:not([type=checkbox]):not([type=radio]):not([type=button])'));
 api?.onEdit((cmd, text) => {
+  // Menu ⌘C / ⌘V reach us here, not as keydown: route them to the lane terminal when it has focus.
+  if (laneTerm?.hasFocus()) {
+    if (cmd === 'copy') { const sel = laneTerm.selection(); if (sel) invoke('clipboard.write', sel).catch(() => {}); }
+    else if (cmd === 'paste' && text) laneTerm.paste(text);
+    return;
+  }
   const editable = isEditable(document.activeElement);
   if (cmd === 'undo') return editable ? api.invoke('edit.native', 'undo') : undoLast();
   if (cmd === 'copy') return editable || window.getSelection()?.toString() ? api.invoke('edit.native', 'copy') : copyFocused();
@@ -2787,7 +2794,7 @@ function laneRunHTML(l) {
   }
   const startBlocked = boardBisecting() || laneDetached(l);
   const runToggle = l.running
-    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop" aria-label="Stop">${iconHTML('stop')}</button>`
+    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop · ends the lane's terminal" aria-label="Stop">${iconHTML('stop')}</button>`
     : startBlocked
       ? `<button class="iconbtn" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}">${iconHTML('play')}</button>`
       : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
@@ -2796,7 +2803,7 @@ function laneRunHTML(l) {
     : 'Run tests';
   const services = `<button class="iconbtn" type="button" data-act="servicesMenu" aria-haspopup="menu" title="Open a service">${iconHTML('globe-simple')}${iconHTML('caret-down', 'sm')}</button>`;
   const logOpen = state.runLog?.laneIndex === l.index;
-  const logs = `<button class="iconbtn${logOpen ? ' log-open' : ''}" type="button" data-act="logs" title="Run log" aria-label="Run log" aria-pressed="${logOpen ? 'true' : 'false'}">${iconHTML('terminal-window')}</button>`;
+  const logs = `<button class="iconbtn${logOpen ? ' log-open' : ''}" type="button" data-act="logs" title="Terminal" aria-label="Terminal" aria-pressed="${logOpen ? 'true' : 'false'}">${iconHTML('terminal-window')}</button>`;
   const dataTitle = l.dataMode === 'snapshot'
     ? 'Snapshot data: seeds its own copy via services.*.snapshot before Start.'
     : 'Shared data: local throwaway DBs shared across lanes — not staging or production.';
@@ -3326,6 +3333,8 @@ async function runUp(lane, { force = false } = {}) {
     if (settleBoard(tabId, root, res)) {
       state.flashMarks.add(lane.index);
       toast(`Started ${lane.name}`, 'ok');
+      // Show its terminal, but leave focus on the board so the next keys don't land in the shell.
+      if (state.store.activeId === tabId) { openRunLog(lane.index); paint(); }
     }
   } finally {
     endOp(tabId, 'up');
@@ -4303,7 +4312,7 @@ function openLaneCtxMenu(x, y, lane) {
     addSep();
     if (lane.running) add('Stop', () => handleAction('down', lane), { icon: 'stop' });
     else add('Start', () => handleAction('up', lane), { icon: 'play' });
-    add('Run log', () => handleAction('logs', lane), { icon: 'terminal-window' });
+    add('Terminal', () => handleAction('logs', lane), { icon: 'terminal-window' });
   }
   if (!lane.isPrimary) {
     if (lane.prepared === false) {
@@ -4962,32 +4971,157 @@ function persistRunLogHeight(px) {
   return h;
 }
 
+/** Lane terminal: one xterm, attached to whichever lane the drawer shows. */
+let laneTerm = null;
+/** { root, laneIndex, owned, live, offset, pending: [] | null, logText } — what the xterm currently shows. */
+let termView = null;
+
+function ensureRunLogShell() {
+  if (el.runLog.querySelector('.run-term')) return;
+  el.runLog.innerHTML = `
+    <i class="run-log-resize" data-run-log-resize title="Drag to resize · double-click to reset" aria-hidden="true"></i>
+    <div class="run-log-head"></div>
+    <div class="run-term-wrap">
+      <div class="run-term"></div>
+      <div class="run-term-empty" hidden></div>
+    </div>`;
+  bindRunLogResize(el.runLog.querySelector('[data-run-log-resize]'));
+  laneTerm = createLaneTerm(el.runLog.querySelector('.run-term'), {
+    onInput: (data) => {
+      if (!termView?.owned || !termView.live) return;
+      invoke('term.write', termView.laneIndex, data, { __root: termView.root }).catch(() => {});
+    },
+    onResize: (cols, rows) => {
+      if (!termView?.owned || !termView.live) return;
+      invoke('term.resize', termView.laneIndex, cols, rows, { __root: termView.root }).catch(() => {});
+    },
+  });
+}
+
+function setTermEmpty(text) {
+  const n = el.runLog?.querySelector('.run-term-empty');
+  if (!n) return;
+  n.hidden = !text;
+  n.textContent = text || '';
+}
+
+/** Point the xterm at a lane: replay the app-owned terminal, or the log file for CLI/MCP-started lanes. */
+async function attachTerm(laneIndex) {
+  const root = state.board?.root;
+  if (!root || !laneTerm) return;
+  const view = { root, laneIndex: Number(laneIndex), owned: false, live: false, offset: 0, pending: [], logText: '' };
+  termView = view;
+  laneTerm.reset({ input: false });
+  setTermEmpty('Loading…');
+  let att;
+  try {
+    att = await invoke('term.attach', view.laneIndex, { __root: root });
+  } catch {
+    att = null;
+  }
+  if (termView !== view) return;
+  // Our terminal ended but the lane runs again from elsewhere (`plenum up`, MCP): show that run's log.
+  const ranElsewhere = att?.owned && !att.live
+    && !!(await invoke('lane.status', view.laneIndex, { __root: root }).catch(() => null))?.running;
+  if (termView !== view) return;
+  if (att?.owned && !ranElsewhere) {
+    view.owned = true;
+    view.live = att.live;
+    view.offset = att.offset;
+    laneTerm.reset({ input: att.live });
+    laneTerm.write(att.buffer);
+    for (const p of view.pending) if (p.offset > view.offset) { laneTerm.write(p.data); view.offset = p.offset; }
+    view.pending = null;
+    setTermEmpty(att.buffer ? '' : 'No output yet.');
+    laneTerm.refit();
+    if (att.live) {
+      const { cols, rows } = laneTerm.term;
+      invoke('term.resize', view.laneIndex, cols, rows, { __root: root }).catch(() => {});
+    }
+    return;
+  }
+  view.pending = null;
+  await tailLogIntoTerm(view);
+}
+
+/** Output-only view: append new log-file lines (lanes started by `plenum up` / MCP, or no PTY). */
+async function tailLogIntoTerm(view) {
+  let data;
+  try {
+    data = await invoke('lane.logs', view.laneIndex, { __root: view.root });
+  } catch {
+    if (termView === view) setTermEmpty('Couldn’t read the run log.');
+    return;
+  }
+  if (termView !== view || view.owned) return;
+  view.command = data?.command || '';
+  // Drop log-tee's HH:MM:SS prefix: the terminal shows output as the program printed it.
+  const text = (data?.lines || []).map((l) => String(l).replace(/^\d{2}:\d{2}:\d{2} /, '')).join('\r\n');
+  if (text === view.logText) {
+    if (!text) setTermEmpty('No output yet.\nStart the lane to open its terminal.');
+    return;
+  }
+  if (view.logText && text.startsWith(view.logText)) {
+    laneTerm.write(text.slice(view.logText.length));
+  } else {
+    laneTerm.reset({ input: false });
+    laneTerm.write(text);
+  }
+  view.logText = text;
+  setTermEmpty(text ? '' : 'No output yet.\nStart the lane to open its terminal.');
+}
+
+api?.onTerm?.((kind, p) => {
+  const v = termView;
+  if (!v || p?.root !== v.root || Number(p.laneIndex) !== v.laneIndex) {
+    if (kind === 'exit' && p?.root === state.board?.root) refresh().catch(() => {});
+    return;
+  }
+  if (kind === 'data') {
+    if (v.pending) { v.pending.push(p); return; }
+    if (!v.owned) { attachTerm(v.laneIndex).catch(() => {}); return; }
+    if (p.offset <= v.offset) return;
+    laneTerm.write(p.data);
+    v.offset = p.offset;
+    setTermEmpty('');
+    return;
+  }
+  if (kind === 'exit') {
+    v.live = false;
+    laneTerm.term.options.disableStdin = true;
+    refresh().catch(() => {});
+    paintRunLog().catch(() => {});
+  }
+});
+
 function closeRunLog() {
   state.runLog = null;
-  state.runLogStick = true;
   runLogPaintGen += 1;
   if (runLogTimer) {
     clearInterval(runLogTimer);
     runLogTimer = null;
   }
+  // Keep the xterm alive; only hide the drawer. Focus goes back to the board.
   if (el.runLog) {
+    if (el.runLog.contains(document.activeElement)) document.activeElement.blur();
     el.runLog.hidden = true;
-    el.runLog.innerHTML = '';
   }
   el.body?.classList.remove('with-run-log');
 }
 
 function openRunLog(laneIndex) {
   const idx = Number(laneIndex);
-  const retarget = state.runLog && state.runLog.laneIndex !== idx;
   state.runLog = { laneIndex: idx };
-  state.runLogStick = true;
   applyRunLogHeight();
   el.body.classList.add('with-run-log');
-  if (el.runLog) el.runLog.hidden = false;
+  if (!el.runLog) return;
+  el.runLog.hidden = false;
+  ensureRunLogShell();
+  if (!termView || termView.laneIndex !== idx || termView.root !== state.board?.root) attachTerm(idx).catch(() => {});
+  else requestAnimationFrame(() => laneTerm?.refit());
   if (runLogTimer) clearInterval(runLogTimer);
   runLogTimer = setInterval(() => { paintRunLog().catch(() => {}); }, 750);
-  paintRunLog({ loading: true, force: retarget || !el.runLog?.querySelector('.run-log-body') }).catch(() => {});
+  paintRunLog().catch(() => {});
 }
 
 function toggleRunLog(laneIndex) {
@@ -4996,11 +5130,6 @@ function toggleRunLog(laneIndex) {
     return;
   }
   openRunLog(laneIndex);
-}
-
-function runLogNearBottom(node, px = 24) {
-  if (!node) return true;
-  return node.scrollHeight - node.scrollTop - node.clientHeight < px;
 }
 
 function runLogLaneOptions(cur) {
@@ -5018,7 +5147,7 @@ function runLogActsHTML(l) {
   }
   const startBlocked = boardBisecting() || laneDetached(l);
   const runToggle = l.running
-    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop" aria-label="Stop">${iconHTML('stop')}</button>`
+    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop · ends the lane's terminal" aria-label="Stop">${iconHTML('stop')}</button>`
     : startBlocked
       ? `<button class="iconbtn" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}">${iconHTML('play')}</button>`
       : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
@@ -5077,153 +5206,79 @@ function bindRunLogResize(handle) {
   });
 }
 
-async function paintRunLog({ loading = false, force = false } = {}) {
+async function paintRunLog() {
   if (!state.runLog || !el.runLog) return;
+  ensureRunLogShell();
   const gen = ++runLogPaintGen;
   const laneIndex = state.runLog.laneIndex;
+  const view = termView;
 
-  const shell = (bodyHtml, metaHtml = '', actsHtml = '') => `
-    <i class="run-log-resize" data-run-log-resize title="Drag to resize · double-click to reset" aria-hidden="true"></i>
-    <div class="run-log-head">
-      <div class="title">Run log</div>
+  // A lane that just started from here: switch from the log tail to its live terminal.
+  let tstat = null;
+  let proc = null;
+  try {
+    [tstat, proc] = await Promise.all([invoke('term.status', ...pin(laneIndex)), invoke('lane.status', ...pin(laneIndex))]);
+  } catch { /* lane gone */ }
+  if (gen !== runLogPaintGen || !state.runLog || state.runLog.laneIndex !== laneIndex) return;
+  // The pid registry, not the board: `plenum up` from a shell doesn't trigger a board refresh.
+  const running = !!proc?.running;
+  const elsewhere = running && !tstat?.live;
+  // Switched to another repo tab with the drawer open: the view still points at the old repo.
+  const otherRepo = view && view.root !== state.board?.root;
+  if (view && !view.pending && (otherRepo || (view.laneIndex === laneIndex
+    && (!!tstat?.live !== (view.owned && view.live) || (elsewhere && view.owned))))) {
+    if (otherRepo || tstat?.live || view.owned) await attachTerm(laneIndex);
+  } else if (view && !view.pending && !view.owned && view.laneIndex === laneIndex) {
+    await tailLogIntoTerm(view);
+  }
+  if (gen !== runLogPaintGen || !state.runLog) return;
+
+  const boardLane = laneByIndex(laneIndex);
+  const owned = !!termView?.owned && termView.laneIndex === laneIndex;
+  const cmd = (owned ? tstat?.command : termView?.command) || '';
+  const status = running
+    ? (owned ? (tstat?.idle ? 'command ended · shell open' : 'running') : 'started outside Plenum · output only')
+    : (owned || termView?.logText ? 'stopped' : '');
+  const metaBits = [status, cmd].filter(Boolean);
+  const metaHtml = metaBits.length
+    ? `<span class="run-log-meta" title="${esc(metaBits.join(' · '))}"><span class="dot${running && !(owned && tstat?.idle) ? ' on' : ''}" aria-hidden="true"></span>${metaBits.map(esc).join(' · ')}</span>`
+    : '';
+  const head = `
+      <div class="title">Terminal</div>
       <label class="run-log-lane">
         <select class="select mono" data-run-log-lane aria-label="Lane">${runLogLaneOptions(laneIndex)}</select>
       </label>
       ${metaHtml}
       <span class="spacer"></span>
-      ${actsHtml}
-      <button class="btn" type="button" data-clear-run-log title="Clear log">Clear</button>
-      <button class="iconbtn" type="button" data-close-run-log title="Close" aria-label="Close">${iconHTML('x')}</button>
-    </div>
-    ${bodyHtml}`;
-
-  const bindChrome = () => {
-    bindRunLogResize(el.runLog.querySelector('[data-run-log-resize]'));
-    enhanceSelects(el.runLog);
-    bindRunLogActs();
-    el.runLog.querySelector('[data-close-run-log]')?.addEventListener('click', () => {
-      closeRunLog();
-      paint();
-    });
-    el.runLog.querySelector('[data-clear-run-log]')?.addEventListener('click', async () => {
-      try {
-        await invoke('lane.clearLogs', ...pin(state.runLog.laneIndex));
-        state.runLogStick = true;
-        await paintRunLog({ force: true });
-      } catch (err) {
-        toast(String(err?.message || err || 'Couldn’t clear log'), 'bad');
-      }
-    });
-    el.runLog.querySelector('[data-run-log-lane]')?.addEventListener('change', (e) => {
-      const next = Number(e.target.value);
-      if (!Number.isFinite(next) || next === state.runLog?.laneIndex) return;
-      openRunLog(next);
-      paint();
-    });
-  };
-
-  const lane = laneByIndex(laneIndex);
-  const actsHtml = () => runLogActsHTML(laneByIndex(state.runLog?.laneIndex) || lane);
-
-  if (loading || force) {
-    el.runLog.innerHTML = shell(`<div class="run-log-body is-empty">Loading…</div>`, '', actsHtml());
-    bindChrome();
-  }
-
-  let data;
-  try {
-    data = await invoke('lane.logs', ...pin(laneIndex));
-  } catch (err) {
-    if (gen !== runLogPaintGen || !state.runLog) return;
-    toast(String(err?.message || err || 'Couldn’t read log file'), 'bad');
-    el.runLog.innerHTML = shell(`<div class="run-log-body is-empty">Couldn’t read log file.</div>`, '', actsHtml());
-    bindChrome();
-    return;
-  }
-  if (gen !== runLogPaintGen || !state.runLog || state.runLog.laneIndex !== laneIndex) return;
-
-  const lines = data?.lines || [];
-  const boardLane = laneByIndex(laneIndex);
-  const running = !!(boardLane?.running ?? data?.running);
-  const truncated = !!data?.truncated;
-  const cmd = data?.command ? String(data.command) : '';
-  const pid = data?.pid != null ? `pid ${data.pid}` : '';
-  const status = running ? 'running' : (lines.length || cmd ? 'stopped' : '');
-  const metaBits = [
-    status || pid || cmd || truncated
-      ? `<span class="dot${running ? ' on' : ''}" aria-hidden="true"></span>`
-      : '',
-    status,
-    pid,
-    cmd,
-    truncated ? 'Last 500 lines' : '',
-  ].filter(Boolean);
-  const metaHtml = metaBits.length
-    ? `<span class="run-log-meta" title="${esc([pid, cmd].filter(Boolean).join(' · '))}">${metaBits.map((b, i) => (i === 0 ? b : esc(b))).join(' · ')}</span>`
-    : '';
-  const acts = runLogActsHTML(boardLane);
-
-  const body = el.runLog.querySelector('.run-log-body');
-  const stick = state.runLogStick || runLogNearBottom(body);
-  const jump = !stick && lines.length
-    ? `<button class="btn run-log-jump" type="button" data-jump-log>Jump to latest</button>`
-    : '';
-
-  const formatLogLine = (l) => {
-    const m = String(l).match(/^(\d{2}:\d{2}:\d{2}) (.*)$/s);
-    if (!m) return esc(l);
-    return `<span class="ts">${esc(m[1])}</span> ${esc(m[2])}`;
-  };
-  let bodyHtml;
-  if (!lines.length) {
-    bodyHtml = `<div class="run-log-body is-empty">No output yet.<br/>Start the lane to capture the run log.</div>${jump}`;
-  } else {
-    bodyHtml = `<div class="run-log-body">${lines.map(formatLogLine).join('\n')}</div>${jump}`;
-  }
-
-  const prev = body?.textContent || '';
-  const nextText = lines.length ? lines.join('\n') : 'No output yet.\nStart the lane to capture the run log.';
-  const needShell = !el.runLog.querySelector('.run-log-head');
-  const laneSel = el.runLog.querySelector('[data-run-log-lane]');
-  const laneSelOk = laneSel && Number(laneSel.value) === Number(laneIndex);
-  const actsNode = el.runLog.querySelector('.run-log-acts');
-  const wantDown = !!boardLane?.running;
-  const haveDown = !!el.runLog.querySelector('.run-log-acts [data-act="down"]');
-  const runToggleStale = !!acts && (!actsNode || wantDown !== haveDown);
-
-  if (needShell || !laneSelOk || prev !== nextText || !!el.runLog.querySelector('[data-jump-log]') !== !!jump || runToggleStale) {
-    el.runLog.innerHTML = shell(bodyHtml, metaHtml, acts);
-    const nextBody = el.runLog.querySelector('.run-log-body');
-    nextBody?.addEventListener('scroll', () => {
-      state.runLogStick = runLogNearBottom(nextBody);
-    }, { passive: true });
-    bindChrome();
-    el.runLog.querySelector('[data-jump-log]')?.addEventListener('click', () => {
-      state.runLogStick = true;
-      const b = el.runLog.querySelector('.run-log-body');
-      if (b) b.scrollTop = b.scrollHeight;
-      paintRunLog().catch(() => {});
-    });
-    if (stick && nextBody && !nextBody.classList.contains('is-empty')) {
-      nextBody.scrollTop = nextBody.scrollHeight;
-    } else if (!stick && body && nextBody && !nextBody.classList.contains('is-empty')) {
-      nextBody.scrollTop = body.scrollTop;
+      ${runLogActsHTML(boardLane)}
+      <button class="btn" type="button" data-clear-run-log title="Clear the terminal and the run log">Clear</button>
+      <button class="iconbtn" type="button" data-close-run-log title="Close" aria-label="Close">${iconHTML('x')}</button>`;
+  const headNode = el.runLog.querySelector('.run-log-head');
+  if (headNode.dataset.html === head) return;
+  // Header only — the terminal below survives every repaint.
+  headNode.dataset.html = head;
+  headNode.innerHTML = head;
+  enhanceSelects(headNode);
+  bindRunLogActs();
+  headNode.querySelector('[data-close-run-log]')?.addEventListener('click', () => {
+    closeRunLog();
+    paint();
+  });
+  headNode.querySelector('[data-clear-run-log]')?.addEventListener('click', async () => {
+    try {
+      await invoke('lane.clearLogs', ...pin(state.runLog.laneIndex));
+      laneTerm?.term.clear();
+      if (termView && !termView.owned) termView.logText = '';
+    } catch (err) {
+      toast(String(err?.message || err || 'Couldn’t clear the run log'), 'bad');
     }
-  } else {
-    const headMeta = el.runLog.querySelector('.run-log-meta');
-    const afterLane = el.runLog.querySelector('.run-log-lane');
-    if (metaHtml) {
-      if (headMeta) headMeta.outerHTML = metaHtml;
-      else afterLane?.insertAdjacentHTML('afterend', metaHtml);
-    } else if (headMeta) {
-      headMeta.remove();
-    }
-    if (actsNode) {
-      actsNode.outerHTML = acts;
-      bindRunLogActs();
-    }
-    if (stick && body) body.scrollTop = body.scrollHeight;
-  }
+  });
+  headNode.querySelector('[data-run-log-lane]')?.addEventListener('change', (e) => {
+    const next = Number(e.target.value);
+    if (!Number.isFinite(next) || next === state.runLog?.laneIndex) return;
+    openRunLog(next);
+    paint();
+  });
 }
 
 function jumpToCommitOnGraph(sha) {
@@ -6394,6 +6449,14 @@ const PREVIEW_HUNKS = [{
 const SETTINGS_PAGES = {
   general: () => {
     const p = state.prefs;
+    const shellName = (f) => String(f).split(/[\\/]/).pop();
+    const shellOptions = (cur) => {
+      const sys = state.shells?.default;
+      const opts = [['system', sys ? `System default (${shellName(sys)})` : 'System default']];
+      for (const f of state.shells?.shells || []) opts.push([f, f]);
+      if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
+      return opts;
+    };
     const custom = (key, ph) => `<input class="input mono" data-pref="${key}" value="${esc(p[key])}" placeholder="${ph}" aria-label="${ph}" />`;
     const editorOpts = (state.editors.length ? state.editors : [
       { id: 'cursor', label: 'Cursor', available: true },
@@ -6438,8 +6501,9 @@ const SETTINGS_PAGES = {
         ${settingsRow(savedEditorIcon(), 'Editor', '', editorDetail, selectHTML('editor', editorOpts, p.editor, 'Editor'), 'Used for Open in editor and after Create lane. Missing installs stay hidden; Open falls back to another installed editor.')}
         ${p.editor === 'custom' ? settingsRow('folder-simple', 'Editor path', '', 'Path to an .app or binary', custom('editorPath', '/Applications/Zed.app'), 'Full path Plenum launches when Editor is Other app.') : ''}
         ${settingsRow('tree-structure', 'Open new lanes in editor', '', 'Right after Create', switchHTML('openLaneInEditor', p.openLaneInEditor, 'Open new lanes in editor'), 'When on, Create also opens that worktree in your editor.')}
-        ${settingsRow('terminal-window', 'Terminal', '', 'Palette → Open in terminal', selectHTML('terminal', isWindows ? [['windows-terminal', 'Windows Terminal'], ['cmd', 'Command Prompt'], ['custom', 'Other app…']] : [['terminal', 'Terminal'], ['iterm', 'iTerm'], ['custom', 'Other app…']], isWindows && (p.terminal === 'terminal' || p.terminal === 'iterm') ? 'windows-terminal' : p.terminal, 'Terminal'), 'Which terminal opens a lane folder from the palette.')}
+        ${settingsRow('terminal-window', 'External terminal', '', 'Palette → Open in terminal', selectHTML('terminal', isWindows ? [['windows-terminal', 'Windows Terminal'], ['cmd', 'Command Prompt'], ['custom', 'Other app…']] : [['terminal', 'Terminal'], ['iterm', 'iTerm'], ['custom', 'Other app…']], isWindows && (p.terminal === 'terminal' || p.terminal === 'iterm') ? 'windows-terminal' : p.terminal, 'Terminal'), 'Which terminal opens a lane folder from the palette.')}
         ${p.terminal === 'custom' ? settingsRow('folder-simple', 'Terminal path', '', isWindows ? 'Path to an .exe' : 'Path to an .app or binary', custom('terminalPath', isWindows ? 'C:\\Windows\\System32\\cmd.exe' : '/Applications/Ghostty.app'), 'Full path Plenum launches when Terminal is Other app.') : ''}
+        ${settingsRow('terminal-window', 'Lane shell', '', 'Built-in terminal · applies on next Start', selectHTML('shellPath', shellOptions(p.shellPath), p.shellPath || 'system', 'Lane shell'), 'The shell the built-in lane terminal opens. System default is your login shell.')}
       </div>
       <div class="group-head">Diff and merge<span class="soon-tag">Coming soon</span><small>Compare changes and resolve conflicts in the tool you pick.</small></div>
       <div class="list">
@@ -8890,7 +8954,7 @@ function paletteCommands() {
     { id: 'conflicts', label: 'Resolve conflicts…', run: () => handleAction('conflicts', lane), when: !!lane },
     { id: 'up', label: 'Start lane', run: () => handleAction('up', lane), when: lane && lane.runnable && !lane.running && (lane.prepared !== false || lane.isPrimary) && !laneDetached(lane) && !boardBisecting() },
     { id: 'down', label: 'Stop lane', run: () => handleAction('down', lane), when: lane && lane.running },
-    { id: 'logs', label: 'Run log', run: () => handleAction('logs', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
+    { id: 'logs', label: 'Show terminal', run: () => handleAction('logs', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
     { id: 'test', label: 'Test lane', run: () => handleAction('test', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
     { id: 'repair', label: 'Repair lane', run: () => handleAction('repair', lane), when: lane && !lane.isPrimary && lane.runnable && lane.prepared === false },
     { id: 'reveal', label: REVEAL_LABEL, run: () => handleAction('reveal', lane), when: !!lane },
@@ -8990,6 +9054,8 @@ addEventListener('blur', dropRefPeek);
 document.documentElement.addEventListener('mouseleave', dropRefPeek);
 
 document.addEventListener('keydown', (e) => {
+  // The lane terminal owns plain and Ctrl keys (Ctrl-C, Ctrl-K, Esc…); ⌘ shortcuts stay with the app.
+  if (!e.metaKey && e.target?.closest?.('.run-term')) return;
   if ((e.metaKey || e.ctrlKey) && (e.key === 'p' || e.key === 'k')) {
     e.preventDefault();
     if (el.paletteLayer.hidden) openPalette();
@@ -10100,6 +10166,7 @@ async function boot() {
     try {
       state.diffMergeTools = await invoke('os.diffMergeTools');
     } catch { state.diffMergeTools = []; }
+    invoke('os.shells').then((r) => { state.shells = r; }).catch(() => {});
   }
   const store = api ? await invoke('tabs.list') : { tabs: [], activeId: null };
   applyStore(store);

@@ -17,6 +17,7 @@ const ALLOWED = new Set([
   'lane.conflictStage', 'lane.conflictContinue', 'lane.conflictAbort', 'lane.conflictSkip',
   'lane.stash', 'lane.stashPop', 'lane.stashApply', 'lane.stashDrop', 'lane.stashClear', 'lane.stashShow',
   'lane.up', 'lane.down', 'lane.test', 'lane.status', 'lane.logs', 'lane.clearLogs',
+  'term.attach', 'term.status', 'term.write', 'term.resize',
   'tag.create', 'tag.delete', 'tag.push', 'tag.signingAvailable',
   'remote.list', 'remote.add', 'remote.rename', 'remote.setUrl', 'remote.remove',
   'reflog.list', 'reflog.recover',
@@ -31,7 +32,7 @@ const ALLOWED = new Set([
   'github.star',
   'app.version', 'app.update.state', 'app.update.check', 'app.update.download',
   'app.update.install', 'app.update.act',
-  'os.editors', 'os.diffMergeTools',
+  'os.editors', 'os.diffMergeTools', 'os.shells',
   'agents.get', 'agents.setSettings', 'agents.preview', 'agents.add', 'agents.remove', 'agents.linkOnPath',
 ]);
 
@@ -58,6 +59,16 @@ contextBridge.exposeInMainWorld('plenum', {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('op.progress', handler);
     return () => ipcRenderer.removeListener('op.progress', handler);
+  },
+  onTerm: (cb) => {
+    const data = (_e, payload) => cb('data', payload);
+    const exit = (_e, payload) => cb('exit', payload);
+    ipcRenderer.on('term.data', data);
+    ipcRenderer.on('term.exit', exit);
+    return () => {
+      ipcRenderer.removeListener('term.data', data);
+      ipcRenderer.removeListener('term.exit', exit);
+    };
   },
   // Electron 32+ dropped File.path; a dropped folder needs this to become a path.
   pathForFile: (file) => webUtils.getPathForFile(file),

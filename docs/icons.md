@@ -49,7 +49,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Start | `play` | |
 | Stop | `stop` | |
 | Test | `flask` | |
-| Run log | `terminal-window` | |
+| Terminal (lane run) | `terminal-window` | |
 | Services menu | `globe-simple` (+ `caret-down`) | |
 | Open service URL | `arrow-square-out` | |
 | Lane setup / Repair / doctor | `gear-six` | |

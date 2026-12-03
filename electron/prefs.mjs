@@ -28,6 +28,7 @@ export function defaultPrefs() {
     openLaneInEditor: true,
     terminal: 'terminal',
     terminalPath: '',
+    shellPath: '', // lane terminal shell; '' = the user's login shell
     diffTool: 'internal',
     diffToolPath: '',
     mergeTool: 'internal',
@@ -90,7 +91,7 @@ const ENUMS = {
   forcePushMode: ['lease', 'force'],
   cloneProtocol: ['https', 'ssh'],
 };
-const ABS_PATHS = ['editorPath', 'terminalPath', 'cloneDefaultPath', 'lastCloneDir', 'diffToolPath', 'mergeToolPath'];
+const ABS_PATHS = ['editorPath', 'terminalPath', 'shellPath', 'cloneDefaultPath', 'lastCloneDir', 'diffToolPath', 'mergeToolPath'];
 const BOOLS = ['openLaneInEditor', 'reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts'];
 
 export function getPrefs(userDataDir) {
@@ -123,6 +124,7 @@ function sanitize(partial) {
   const out = {};
   for (const [k, v] of Object.entries(partial && typeof partial === 'object' ? partial : {})) {
     if (k in ENUMS) { if (ENUMS[k].includes(v)) out[k] = v; }
+    else if (k === 'shellPath' && v === 'system') out[k] = '';
     else if (ABS_PATHS.includes(k)) {
       if (typeof v === 'string' && (v === '' || v === '~' || v.startsWith('~/') || path.isAbsolute(v))) out[k] = v.trim();
     } else if (BOOLS.includes(k)) out[k] = Boolean(v);

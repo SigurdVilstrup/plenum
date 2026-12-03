@@ -1,0 +1,144 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as supervisor from './supervisor.mjs';
+import * as terminal from './terminal.mjs';
+
+const skip = process.platform === 'win32' || !terminal.loadPty()
+  ? `node-pty unavailable: ${terminal.ptyLoadError()?.message || process.platform}`
+  : false;
+const SH = { file: '/bin/sh', args: ['-i'] };
+
+function sh(args, cwd) {
+  execFileSync('git', args, { cwd, stdio: 'pipe' });
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function fixture(run) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-term-')));
+  const wt = path.join(path.dirname(root), `ovl-term-wt-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  sh(['init', '-b', 'main', root]);
+  sh(['config', 'user.email', 't@e.com'], root);
+  sh(['config', 'user.name', 'T'], root);
+  sh(['config', 'commit.gpgsign', 'false'], root);
+  fs.writeFileSync(path.join(root, 'README'), 'x\n');
+  sh(['add', 'README'], root);
+  sh(['commit', '-m', 'init'], root);
+  sh(['worktree', 'add', '-b', 'feat/one', wt], root);
+  fs.mkdirSync(path.join(root, '.plenum'));
+  fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), `version: 1\nrun: ${run}\n`);
+  return { root, wt };
+}
+
+async function until(fn, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const v = fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('timed out');
+}
+
+function cleanup({ root, wt }) {
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(wt, { recursive: true, force: true });
+}
+
+test('stripAnsi drops colour, OSC titles and control bytes', () => {
+  assert.equal(terminal.stripAnsi('\u001b[32mok\u001b[0m \u001b]0;title\u0007done\u0007'), 'ok done');
+});
+
+test('start runs the command in the lane worktree, tees plain text to the log, takes input', { skip }, async () => {
+  const fx = fixture(`printf '\\033[31mRED\\033[0m %s\\n' "$PWD"; sleep 60`);
+  const events = [];
+  terminal.setEmitter((ev, p) => events.push([ev, p]));
+  try {
+    const snap = await terminal.start(fx.root, 1, { shell: SH });
+    assert.ok(snap.pid);
+    assert.equal(supervisor.getProc(fx.root, 1)?.running, true);
+
+    const log = supervisor.logPathFor(fx.root, 1);
+    await until(() => fs.readFileSync(log, 'utf8').includes(`RED ${fx.wt}`));
+    assert.ok(!fs.readFileSync(log, 'utf8').includes('\u001b['), 'log has no escape codes');
+
+    // Ctrl-C the command, then type into the shell.
+    terminal.write(fx.root, 1, '\u0003');
+    terminal.write(fx.root, 1, 'echo typed-$((40+2))\r');
+    await until(() => terminal.attach(fx.root, 1).buffer.includes('typed-42'));
+    assert.equal(terminal.attach(fx.root, 1).owned, true);
+    assert.ok(events.some(([ev]) => ev === 'term.data'));
+
+    // Stop: the interactive shell ignores SIGTERM, so this must not hang for the SIGKILL fallback.
+    const t0 = Date.now();
+    await supervisor.down(fx.root, 1);
+    assert.ok(Date.now() - t0 < 4000, `stop took ${Date.now() - t0}ms`);
+    assert.ok(!alive(snap.pid));
+    await until(() => events.some(([ev]) => ev === 'term.exit'));
+    assert.equal(terminal.attach(fx.root, 1).live, false);
+    assert.equal(supervisor.getProc(fx.root, 1), null);
+  } finally {
+    await supervisor.down(fx.root, 1).catch(() => {});
+    terminal.setEmitter(null);
+    cleanup(fx);
+  }
+});
+
+test('exit in the shell ends the session and frees the lane', { skip }, async () => {
+  const fx = fixture('true');
+  const events = [];
+  terminal.setEmitter((ev, p) => events.push([ev, p]));
+  try {
+    await terminal.start(fx.root, 1, { shell: SH });
+    terminal.write(fx.root, 1, 'exit 3\r');
+    const ev = await until(() => events.find(([e]) => e === 'term.exit'));
+    assert.equal(ev[1].code, 3);
+    assert.equal(supervisor.getProc(fx.root, 1), null);
+  } finally {
+    terminal.setEmitter(null);
+    cleanup(fx);
+  }
+});
+
+test('the picked shell from settings is the one that runs', { skip }, async () => {
+  const fx = fixture('echo "shell=$0"; sleep 60');
+  terminal.setEmitter(null);
+  try {
+    await terminal.start(fx.root, 1, { shellPath: '/bin/bash' });
+    await until(() => /shell=\S*bash/.test(terminal.attach(fx.root, 1).buffer.replace(/\r/g, '')) || null, 10000)
+      .catch(() => assert.fail(`bash not used: ${terminal.attach(fx.root, 1).buffer.slice(-300)}`));
+    assert.ok(terminal.listShells().shells.includes('/bin/bash'));
+  } finally {
+    await supervisor.down(fx.root, 1).catch(() => {});
+    cleanup(fx);
+  }
+});
+
+test('two starts at once give one session that Stop can still end', { skip }, async () => {
+  const fx = fixture('sleep 60');
+  terminal.setEmitter(null);
+  try {
+    const [a, b] = await Promise.all([
+      terminal.start(fx.root, 1, { shell: SH }),
+      terminal.start(fx.root, 1, { shell: SH }),
+    ]);
+    assert.equal(a.pid, b.pid);
+    assert.equal(supervisor.getProc(fx.root, 1)?.pid, a.pid);
+    await supervisor.down(fx.root, 1);
+    assert.ok(!alive(a.pid));
+  } finally {
+    await supervisor.down(fx.root, 1).catch(() => {});
+    cleanup(fx);
+  }
+});

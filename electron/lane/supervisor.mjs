@@ -168,6 +168,7 @@ function getStored(root, laneIndex) {
       startedAt: raw.startedAt,
       urls: raw.urls ?? {},
       command: raw.command ?? '',
+      hup: !!raw.hup,
     },
   };
 }
@@ -179,13 +180,16 @@ function setStored(root, laneIndex, entry) {
     startedAt: entry.startedAt,
     urls: entry.urls ?? {},
     command: entry.command ?? '',
+    ...(entry.hup ? { hup: true } : {}),
   };
   writeReg(root, data);
 }
 
-function clearStored(root, laneIndex) {
+function clearStored(root, laneIndex, pid = null) {
   const data = readReg(root);
   if (!(String(laneIndex) in data.lanes)) return;
+  // A session that ended must not unregister a newer one started on the same lane.
+  if (pid != null && data.lanes[String(laneIndex)]?.pid !== pid) return;
   delete data.lanes[String(laneIndex)];
   writeReg(root, data);
 }
@@ -288,7 +292,7 @@ async function resolveLanes(root) {
   return { top, paths };
 }
 
-function killGroup(pid, signal) {
+export function killGroup(pid, signal, { hup = false } = {}) {
   if (!pid) return;
   if (process.platform === 'win32') {
     try {
@@ -321,6 +325,11 @@ function killGroup(pid, signal) {
         .filter((n) => Number.isFinite(n) && n > 0);
       for (const kid of kids) killGroup(kid, signal);
     } catch { /* no pgrep / no children */ }
+  }
+  // Interactive shells (app terminal sessions) ignore SIGTERM; a hangup ends them like closing a
+  // terminal window. Only the session's shell gets it — CLI runners and their children keep plain SIGTERM.
+  if (hup) {
+    try { process.kill(pid, 'SIGHUP'); } catch { /* already gone */ }
   }
   try {
     process.kill(-pid, signal);
@@ -372,10 +381,15 @@ async function runSnapshots(manifest, cwd, ctx, env) {
  * @param {number} laneIndex
  * @param {{ force?: boolean }} [opts]  `force: true` skips the drift gate ("start anyway")
  */
-export async function up(root, laneIndex, { force = false } = {}) {
-  const { top, cwd, manifest, urls, ctx, env } = await prepareLane(root, laneIndex);
+/**
+ * Everything before spawning a lane's run command: drift check, snapshots, rendered command.
+ * Returns `{ existing }` instead when the lane is already running.
+ */
+export async function prepareUp(root, laneIndex, { force = false } = {}) {
+  const prep = await prepareLane(root, laneIndex);
+  const { top, cwd, manifest, ctx, env } = prep;
   const existing = getProc(top, laneIndex);
-  if (existing?.running) return existing;
+  if (existing?.running) return { existing };
   if (!manifest?.run) throw new Error('lane.yaml has no run command');
 
   if (!force && manifest.data?.migrations && usesSharedData(manifest)) {
@@ -392,11 +406,53 @@ export async function up(root, laneIndex, { force = false } = {}) {
   // Windows lane recipes assume a POSIX shell — require Git Bash up front.
   if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
 
-  // Durable timestamped log via log-tee (survives CLI `up` exit). Truncate only on new spawn.
-  const command = renderTemplate(String(manifest.run), ctx);
+  return { ...prep, command: renderTemplate(String(manifest.run), ctx) };
+}
+
+/** Fresh (truncated) run log for a new session. */
+export function resetLog(top, laneIndex) {
   fs.mkdirSync(RUN_DIR, { recursive: true });
   const logFile = logPathFor(top, laneIndex);
   fs.writeFileSync(logFile, '');
+  return logFile;
+}
+
+/**
+ * Record a spawned run session in the shared pid registry (CLI, MCP and the app all read it).
+ * `child` is optional: PTY sessions pass none, so `down` falls back to polling the pid.
+ */
+export function register(top, laneIndex, { pid, command, urls, child = null, hup = false }) {
+  const key = procKey(top, laneIndex);
+  const startedAt = Date.now();
+  const local = {
+    child,
+    logs: { stdout: [], stderr: [] },
+    pid,
+    root: top,
+    laneIndex,
+    command,
+  };
+  children.set(key, local);
+  setStored(top, laneIndex, { pid, startedAt, urls, command, hup });
+  writeLogMeta(top, laneIndex, { pid, startedAt, command });
+  return {
+    local,
+    snapshot: snapshot({ root: top, laneIndex, pid, startedAt, urls, command }, local, { running: true }),
+    /** Call when the session ends on its own. */
+    exited() {
+      if (children.get(key) === local) children.delete(key);
+      clearStored(top, laneIndex, pid);
+    },
+  };
+}
+
+export async function up(root, laneIndex, opts = {}) {
+  const prep = await prepareUp(root, laneIndex, opts);
+  if (prep.existing) return prep.existing;
+  const { top, cwd, urls, env, command } = prep;
+
+  // Durable timestamped log via log-tee (survives CLI `up` exit). Truncate only on new spawn.
+  const logFile = resetLog(top, laneIndex);
   // In the app, execPath is Plenum itself: without RUN_AS_NODE it boots a second Plenum instead of log-tee.
   const child = spawn(process.execPath, [LOG_TEE, logFile, command], {
     shell: false,
@@ -424,31 +480,12 @@ export async function up(root, laneIndex, { force = false } = {}) {
 
   if (child.pid == null) throw new Error('spawn produced no pid');
 
-  const key = procKey(top, laneIndex);
-  const startedAt = Date.now();
-  const local = {
-    child,
-    logs: { stdout: [], stderr: [] },
-    pid: child.pid,
-    root: top,
-    laneIndex,
-    command,
-  };
-  child.on('error', () => {
-    if (children.get(key) === local) children.delete(key);
-    clearStored(top, laneIndex);
-  });
-  child.on('exit', () => {
-    if (children.get(key) === local) children.delete(key);
-    clearStored(top, laneIndex);
-  });
-
-  children.set(key, local);
-  setStored(top, laneIndex, { pid: child.pid, startedAt, urls, command });
-  writeLogMeta(top, laneIndex, { pid: child.pid, startedAt, command });
+  const reg = register(top, laneIndex, { pid: child.pid, command, urls, child });
+  child.on('error', reg.exited);
+  child.on('exit', reg.exited);
   // CLI must exit after up; unref so the child does not pin the event loop.
   child.unref();
-  return snapshot({ root: top, laneIndex, pid: child.pid, startedAt, urls, command }, local, { running: true });
+  return reg.snapshot;
 }
 
 /**
@@ -474,7 +511,7 @@ export async function down(root, laneIndex) {
     return snapshot(stored, local, { running: false });
   }
 
-  killGroup(pid, 'SIGTERM');
+  killGroup(pid, 'SIGTERM', { hup: stored.hup });
 
   await new Promise((resolve) => {
     const child = local?.child;
