@@ -109,6 +109,27 @@ const refPill = (r, { running = false, current = false, readonly = false } = {})
   return `<button type="button" class="${cls}" data-branch-name="${esc(r.name)}" title="${title}">${body}</button>`;
 };
 
+/**
+ * Graph column per row. WIP rows carry the board lane index in `lane`, so place them:
+ * on the parent's column when nothing above the parent uses it (work on top of a tip
+ * continues straight up), else the first column free from the top down to the parent.
+ */
+export function graphColumns(commits) {
+  const index = new Map(commits.map((c, i) => [c.id, i]));
+  // Edges run on the child's column, so a column is clear above row `to` iff no commit there sits on it.
+  const busy = (col, to) => commits.some((c, i) => !c.isWIP && i <= to && c.lane === col);
+  return commits.map((c) => {
+    if (!c.isWIP) return c.lane;
+    const p = index.get(c.parents[0]);
+    if (p == null) return c.lane;
+    const want = commits[p].lane;
+    if (!busy(want, p - 1)) return want;
+    let col = 0;
+    while (busy(col, p)) col++;
+    return col;
+  });
+}
+
 /** Uniform row centers - no day-divider gaps. */
 export function layoutGraphRows(commits) {
   const rows = commits.map((_, i) => ({ cy: i * ROW + ROW / 2 }));
@@ -138,6 +159,7 @@ export function renderGraph(root, {
   // Canvas matches column width; lane x stays absolute (wider = slack, never scale).
   const width = graphSvgWidth(root);
   const x = (lane) => COL_X0 + Math.min(lane, 4) * COL_W;
+  const gcol = graphColumns(commits);
   const { rows: layout, height } = layoutGraphRows(commits);
   const y = (i) => layout[i].cy;
   const tips = new Set(commits.filter((c) => (c.isTip || c.refs?.some((r) => !r.tag))).map((c) => c.id));
@@ -156,25 +178,27 @@ export function renderGraph(root, {
           const dim = c.lane !== selectedLane ? ' dim' : '';
           if (!historyHasMore) return;
           // Continue past the last painted tip so load-older doesn't look cut off.
-          edges += `<path class="edge${dim}" d="M${x(c.lane)} ${y(i)} V${svgH}" stroke="${laneColor(c.lane)}"/>`;
+          edges += `<path class="edge${dim}" d="M${x(gcol[i])} ${y(i)} V${svgH}" stroke="${laneColor(c.lane)}"/>`;
           return;
         }
         const parent = commits[p];
         const dim = c.lane !== selectedLane && parent.lane !== selectedLane ? ' dim' : '';
         const color = laneColor(c.lane === 0 && parent.lane !== 0 ? parent.lane : c.lane);
+        const cx = x(gcol[i]);
+        const px = x(gcol[p]);
         let d;
-        if (c.lane === parent.lane) {
-          d = `M${x(c.lane)} ${y(i)} V${y(p)}`;
+        if (cx === px) {
+          d = `M${cx} ${y(i)} V${y(p)}`;
         } else {
           const yTurn = y(p) - ROW;
-          d = `M${x(c.lane)} ${y(i)} V${yTurn} C${x(c.lane)} ${yTurn + ROW * 0.6}, ${x(parent.lane)} ${y(p) - ROW * 0.6}, ${x(parent.lane)} ${y(p)}`;
+          d = `M${cx} ${y(i)} V${yTurn} C${cx} ${yTurn + ROW * 0.6}, ${px} ${y(p) - ROW * 0.6}, ${px} ${y(p)}`;
         }
         edges += `<path class="edge${dim}" d="${d}" stroke="${color}"${dash}/>`;
       });
     });
 
     commits.forEach((c, i) => {
-      const cx = x(c.lane);
+      const cx = x(gcol[i]);
       const cy = y(i);
       const dim = c.lane !== selectedLane ? ' dim' : '';
       // #178 short stub from the labels column edge into the commit node when refs exist.

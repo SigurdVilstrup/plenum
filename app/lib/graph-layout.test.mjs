@@ -19,3 +19,14 @@ test('empty commits still report a row height', () => {
   const { height } = layoutGraphRows([]);
   assert.equal(height, ROW);
 });
+
+test('graphColumns: WIP on an up-to-date tip stays straight; diverged base moves it aside', async () => {
+  const { graphColumns } = await import('./graph-live.js');
+  const wip = { id: 'wip-1', lane: 1, isWIP: true, parents: ['a'] };
+  const a = { id: 'a', lane: 0, parents: ['b'] };
+  const b = { id: 'b', lane: 0, parents: [] };
+  assert.deepEqual(graphColumns([wip, a, b]), [0, 0, 0]);
+  // main advanced: m sits on column 0 above the WIP's parent.
+  const m = { id: 'm', lane: 0, parents: ['a'] };
+  assert.deepEqual(graphColumns([wip, m, a, b]), [1, 0, 0, 0]);
+});
