@@ -536,6 +536,7 @@ export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}
     child.stdout.on('data', (d) => pushLog(log, d, TEST_LOG_LINES));
     child.stderr.on('data', (d) => pushLog(log, d, TEST_LOG_LINES));
 
+    let timedOut = false;
     const code = await new Promise((resolve) => {
       let settled = false;
       const finish = (exitCode) => {
@@ -546,6 +547,7 @@ export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}
         resolve(exitCode);
       };
       const timer = setTimeout(() => {
+        timedOut = true;
         if (alive(child.pid)) killGroup(child.pid, 'SIGKILL');
       }, timeoutMs);
       // ponytail: if kill doesn't reap, don't hang forever
@@ -554,7 +556,13 @@ export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}
       child.once('error', () => finish(null));
     });
 
-    const result = { ok: code === 0, code, at: Date.now(), log: log.slice() };
+    // Timeout is always a failure — Linux shells sometimes exit 0 after SIGKILL of a detached group.
+    const result = {
+      ok: !timedOut && code === 0,
+      code: timedOut ? null : code,
+      at: Date.now(),
+      log: log.slice(),
+    };
     lastTests.set(procKey(top, laneIndex), result);
     return result;
   })();
