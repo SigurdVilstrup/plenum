@@ -2873,8 +2873,6 @@ button.ref.current:hover,
   border-color: var(--primary);
 }
 .ref.drift {
-  border-style: dashed;
-  border-color: var(--warning);
   color: var(--ink);
 }
 .ref.drift .ref-drift {
