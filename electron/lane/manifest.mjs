@@ -148,7 +148,7 @@ function normalizeEnvMap(obj) {
   return out;
 }
 
-/** Normalize `shared` from string or object `{ run, ready, env, timeout }`. */
+/** Normalize `shared` from string or object `{ run, ready, stop, env, timeout }`. */
 export function normalizeSharedField(raw) {
   if (raw == null || raw === '') return undefined;
   if (typeof raw === 'string') {
@@ -159,12 +159,14 @@ export function normalizeSharedField(raw) {
   const run = typeof raw.run === 'string' ? raw.run.trim() : '';
   const ready = normalizeReadyList(raw.ready);
   const env = normalizeEnvMap(raw.env);
+  const stop = typeof raw.stop === 'string' ? raw.stop.trim() : '';
   const timeoutRaw = raw.timeout != null && raw.timeout !== '' ? Number(raw.timeout) : undefined;
   const timeout = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : undefined;
   if (!run && !ready?.length) return undefined;
   return {
     run,
     ...(ready ? { ready } : {}),
+    ...(stop ? { stop } : {}),
     ...(Object.keys(env).length ? { env } : {}),
     ...(timeout ? { timeout } : {}),
   };
@@ -176,15 +178,16 @@ export function sharedConfig(manifest) {
   if (!s) return null;
   if (typeof s === 'string') {
     const run = s.trim();
-    return run ? { run, ready: [], env: {}, timeoutMs: 120_000, legacyString: true } : null;
+    return run ? { run, ready: [], env: {}, stop: '', timeoutMs: 120_000, legacyString: true } : null;
   }
   if (typeof s === 'object') {
     const run = String(s.run || '').trim();
     const ready = normalizeReadyList(s.ready) || [];
     const env = normalizeEnvMap(s.env);
+    const stop = String(s.stop || '').trim();
     const timeoutMs = Number.isFinite(Number(s.timeout)) && Number(s.timeout) > 0 ? Number(s.timeout) : 120_000;
     if (!run && !ready.length) return null;
-    return { run, ready, env, timeoutMs, legacyString: false };
+    return { run, ready, env, stop, timeoutMs, legacyString: false };
   }
   return null;
 }
@@ -345,6 +348,7 @@ export function dumpManifest(m) {
     if (Array.isArray(m.shared.ready) && m.shared.ready.length) {
       lines.push(`  ready: ${dumpInlineArray(m.shared.ready)}`);
     }
+    if (m.shared.stop) lines.push(`  stop: ${yamlScalar(m.shared.stop)}`);
     if (m.shared.timeout) lines.push(`  timeout: ${Number(m.shared.timeout)}`);
     const shEnv = m.shared.env && typeof m.shared.env === 'object' ? m.shared.env : {};
     if (Object.keys(shEnv).length) {

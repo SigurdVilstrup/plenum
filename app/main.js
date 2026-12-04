@@ -2110,6 +2110,17 @@ function sharedStartLabel(sh) {
   return sh?.state === 'ready' && !sh.running ? 'Run shared command again' : 'Start shared service';
 }
 
+/** Plenum-owned process, or anything `shared.stop` can tear down (detached containers, external). */
+function sharedCanStop(sh) {
+  return Boolean(sh?.running || (sh?.stopCommand && (sh.external || sh.state === 'ready')));
+}
+
+function sharedToggleBtnHTML(sh) {
+  if (sharedCanStop(sh)) return `<button class="iconbtn danger" type="button" data-shared-act="down" title="Stop shared service" aria-label="Stop shared">${iconHTML('stop')}</button>`;
+  if (sh.external) return `<button class="iconbtn" type="button" disabled title="Started outside Plenum — set shared.stop to stop it from here" aria-label="Shared running externally">${iconHTML('stop')}</button>`;
+  return sharedStartBtnHTML(sh);
+}
+
 function sharedStartBtnHTML(sh) {
   const label = sharedStartLabel(sh);
   return `<button class="iconbtn primary" type="button" data-shared-act="up" title="${label}" aria-label="${label}">${iconHTML('play')}</button>`;
@@ -2124,11 +2135,7 @@ function sharedRowHTML(b, q) {
   const title = sh.external
     ? 'Shared service is running outside Plenum (ready probes answered).'
     : (sh.error ? `Shared failed: ${sh.error}` : `Shared: ${sh.command || 'configured'}`);
-  const toggleBtn = sh.external
-    ? `<button class="iconbtn" type="button" disabled title="Started outside Plenum — manage externally" aria-label="Shared running externally">${iconHTML('stop')}</button>`
-    : sh.running
-      ? `<button class="iconbtn danger" type="button" data-shared-act="down" title="Stop shared service" aria-label="Stop shared">${iconHTML('stop')}</button>`
-      : sharedStartBtnHTML(sh);
+  const toggleBtn = sharedToggleBtnHTML(sh);
   const logOpen = state.runLog?.laneIndex === 'shared';
   const termBtn = `<button class="iconbtn${logOpen ? ' log-open' : ''}" type="button" data-shared-act="logs" title="Shared terminal" aria-label="Shared terminal" aria-pressed="${logOpen ? 'true' : 'false'}">${iconHTML('terminal-window')}</button>`;
   return `<div class="lane-row static shared-row" data-shared-row title="${esc(title)}">
@@ -3393,7 +3400,7 @@ async function handleSharedAction(act) {
     return;
   }
   const sh = state.board?.shared;
-  if (sh?.external && (act === 'up' || act === 'down' || act === 'restart')) {
+  if (sh?.external && !(act === 'down' && sharedCanStop(sh)) && (act === 'up' || act === 'down' || act === 'restart')) {
     toast('Started outside Plenum — manage externally', 'warn');
     return;
   }
@@ -3421,14 +3428,10 @@ function openSharedCtxMenu(x, y) {
   const sh = state.board?.shared;
   if (!sh?.configured) return;
   const { add, addSep } = ctxMenuAt(x, y);
-  if (sh.external) {
-    add('Started outside Plenum', () => {}, { icon: 'database', disabled: true });
-  } else if (sh.running) {
-    add('Stop shared service', () => handleSharedAction('down'), { icon: 'stop' });
-    add('Restart shared service', () => handleSharedAction('restart'), { icon: 'arrows-clockwise' });
-  } else {
-    add(sharedStartLabel(sh), () => handleSharedAction('up'), { icon: 'play' });
-  }
+  if (sh.external) add('Started outside Plenum', () => {}, { icon: 'database', disabled: true });
+  if (sharedCanStop(sh)) add('Stop shared service', () => handleSharedAction('down'), { icon: 'stop' });
+  if (sh.running) add('Restart shared service', () => handleSharedAction('restart'), { icon: 'arrows-clockwise' });
+  else if (!sh.external) add(sharedStartLabel(sh), () => handleSharedAction('up'), { icon: 'play' });
   addSep();
   add('Open Shared terminal', () => { openRunLog('shared'); paint(); }, { icon: 'terminal-window' });
 }
@@ -5611,11 +5614,7 @@ function runLogLaneOptions(cur) {
 
 function runLogSharedActsHTML(sh) {
   if (!sh?.configured) return '';
-  const toggleBtn = sh.external
-    ? `<button class="iconbtn" type="button" disabled title="Started outside Plenum — manage externally" aria-label="Shared running externally">${iconHTML('stop')}</button>`
-    : sh.running
-      ? `<button class="iconbtn danger" type="button" data-shared-act="down" title="Stop shared service" aria-label="Stop shared">${iconHTML('stop')}</button>`
-      : sharedStartBtnHTML(sh);
+  const toggleBtn = sharedToggleBtnHTML(sh);
   const restartBtn = sh.external
     ? ''
     : `<button class="iconbtn" type="button" data-shared-act="restart" title="Restart shared service" aria-label="Restart shared">${iconHTML('arrows-clockwise')}</button>`;
@@ -7363,15 +7362,16 @@ function manifestToDraft(m) {
   const services = m?.services && typeof m.services === 'object' ? m.services : {};
   const shRaw = m?.shared;
   const shared = typeof shRaw === 'string'
-    ? { run: shRaw, readyText: '', env: {}, timeout: null }
+    ? { run: shRaw, readyText: '', stop: '', env: {}, timeout: null }
     : (shRaw && typeof shRaw === 'object')
       ? {
         run: shRaw.run || '',
         readyText: Array.isArray(shRaw.ready) ? shRaw.ready.join(', ') : (shRaw.ready != null ? String(shRaw.ready) : ''),
+        stop: shRaw.stop || '',
         env: { ...(shRaw.env || {}) },
         timeout: shRaw.timeout ?? null,
       }
-      : { run: '', readyText: '', env: {}, timeout: null };
+      : { run: '', readyText: '', stop: '', env: {}, timeout: null };
   const expose = {};
   for (const [k, v] of Object.entries(m?.ports?.expose || {})) {
     if (v != null && typeof v === 'object') {
@@ -7429,14 +7429,16 @@ function draftToWritePayload(d) {
     Object.entries(d.shared?.env || {}).filter(([k]) => String(k || '').trim()),
   );
   const shTimeout = d.shared?.timeout ? Number(d.shared.timeout) : undefined;
+  const shStop = String(d.shared?.stop || '').trim();
   let shared;
   if (shRun || shReady?.length || Object.keys(shEnv).length) {
-    if (!shReady?.length && !Object.keys(shEnv).length && !shTimeout) {
+    if (!shReady?.length && !Object.keys(shEnv).length && !shTimeout && !shStop) {
       shared = shRun;
     } else {
       shared = {
         ...(shRun ? { run: shRun } : {}),
         ...(shReady?.length ? { ready: shReady } : {}),
+        ...(shStop ? { stop: shStop } : {}),
         ...(Object.keys(shEnv).length ? { env: shEnv } : {}),
         ...(shTimeout ? { timeout: shTimeout } : {}),
       };
@@ -7623,14 +7625,15 @@ function lanePageHTML() {
     <div class="group-head">Commands</div>
     <div class="list">
       ${settingsRow('play', 'run', 'Required — Start', '', `<input class="input mono" data-lane-field="run" value="${esc(d.run || '')}" placeholder="npm run dev -- --port {port.web}" aria-label="run" />`, 'What Plenum runs when you press Start. Use {port.web} for the lane port.')}
-      ${settingsRow('check-circle', 'ready', 'Optional — Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="readyText" value="${esc(d.readyText || '')}" placeholder="{port.web} or http://127.0.0.1:{port.web}/health" aria-label="Lane ready probes" />`, 'Comma-separated ports/URLs or a shell probe. Marks lane Starting… until ready.')}
+      ${settingsRow('check-circle', 'ready', 'Optional — Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="readyText" value="${esc(d.readyText || '')}" placeholder="http://127.0.0.1:{port.web}/health" aria-label="Lane ready probes" />`, 'Comma-separated ports/URLs or a shell probe. Marks lane Starting… until ready.')}
       ${settingsRow('check-circle', 'test', 'Optional', '', `<input class="input mono" data-lane-field="test" value="${esc(d.test || '')}" placeholder="npm test" aria-label="test" />`, 'Lane Test button / lane.test.')}
       ${settingsRow('gear-six', 'setup', 'On create / Open as lane', '', `<input class="input mono" data-lane-field="setup" value="${esc(d.setup || '')}" placeholder="npm install" aria-label="setup" />`, 'Runs once when preparing a worktree.')}
     </div>
     <div class="group-head">Shared service<small>Supervised once in Protected; survives lane Stop and skips when ready externally.</small></div>
     <div class="list">
-      ${settingsRow('database', 'shared.run', 'Optional — Supervised daemon or setup', '', `<input class="input mono" data-lane-field="sharedRun" value="${esc(d.shared?.run || '')}" placeholder="pnpm nx run aspire-apphost:start --profile=db" aria-label="shared run" />`, 'Runs in Protected with its own clean environment and log. Survives stopping individual lanes.')}
-      ${settingsRow('check-circle', 'shared.ready', 'Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="sharedReady" value="${esc(d.shared?.readyText || '')}" placeholder="1338, 1433, 5432, 10000" aria-label="shared ready" />`, 'Comma-separated ports/URLs (or command). Skips starting shared when already answering.')}
+      ${settingsRow('database', 'shared.run', 'Optional — Supervised daemon or setup', '', `<input class="input mono" data-lane-field="sharedRun" value="${esc(d.shared?.run || '')}" placeholder="docker compose up db redis" aria-label="shared run" />`, 'Runs in Protected with its own clean environment and log. Survives stopping individual lanes.')}
+      ${settingsRow('check-circle', 'shared.ready', 'Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="sharedReady" value="${esc(d.shared?.readyText || '')}" placeholder="5432, 6379" aria-label="shared ready" />`, 'Comma-separated ports/URLs (or command). Skips starting shared when already answering.')}
+      ${settingsRow('stop', 'shared.stop', 'Optional — Teardown on Stop', '', `<input class="input mono" data-lane-field="sharedStop" value="${esc(d.shared?.stop || '')}" placeholder="docker compose down" aria-label="shared stop" />`, 'Runs after Plenum stops the shared process. Needed when the service outlives it (detached containers) or was started outside Plenum.')}
     </div>
     <div class="col-head">shared.env</div>
     <div class="setup-ports">${shEnvRows}</div>
@@ -7671,6 +7674,7 @@ function syncLaneDraftFromDom(root) {
   if (field('readyText')) d.readyText = field('readyText').value;
   if (field('sharedRun')) d.shared.run = field('sharedRun').value;
   if (field('sharedReady')) d.shared.readyText = field('sharedReady').value;
+  if (field('sharedStop')) d.shared.stop = field('sharedStop').value;
   if (field('test')) d.test = field('test').value;
   if (field('setup')) d.setup = field('setup').value;
   if (field('offset')) d.ports.offset = Number(field('offset').value) || 0;

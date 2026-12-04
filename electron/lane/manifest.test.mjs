@@ -166,6 +166,7 @@ test('manifest round-trips object shared, ready, port schemes, link:false, and d
         'shared:',
         '  run: "pnpm nx run aspire-apphost:start --profile=db"',
         '  ready: [1338, 1433, "http://127.0.0.1:10000/health,v1"]',
+        '  stop: docker compose down',
         '  timeout: 45000',
         '  env:',
         '    DB_HOST: localhost',
@@ -192,6 +193,7 @@ test('manifest round-trips object shared, ready, port schemes, link:false, and d
     assert.equal(cfg.run, 'pnpm nx run aspire-apphost:start --profile=db');
     assert.deepEqual(cfg.ready, [1338, 1433, 'http://127.0.0.1:10000/health,v1']);
     assert.equal(cfg.timeoutMs, 45000);
+    assert.equal(cfg.stop, 'docker compose down');
     assert.deepEqual(cfg.env, { DB_HOST: 'localhost' });
     assert.deepEqual(loaded.ready, [5001, 'https://127.0.0.1:{port.dash}']);
     assert.deepEqual(resolvePorts(loaded, 2), { web: 5201, dash: 19088, otlp: 19089 });

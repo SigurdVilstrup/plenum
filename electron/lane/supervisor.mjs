@@ -982,6 +982,7 @@ export async function sharedStatus(root, manifest = null, { probeExternal = fals
       startedAt: raw.startedAt || null,
       command: raw.command || cfg.run,
       readyProbes: cfg.ready,
+      stopCommand: cfg.stop,
     };
   }
 
@@ -995,6 +996,7 @@ export async function sharedStatus(root, manifest = null, { probeExternal = fals
       command: cfg.run,
       error: raw.error || '',
       readyProbes: cfg.ready,
+      stopCommand: cfg.stop,
     };
   }
 
@@ -1017,6 +1019,7 @@ export async function sharedStatus(root, manifest = null, { probeExternal = fals
         state: 'external',
         command: cfg.run,
         readyProbes: cfg.ready,
+      stopCommand: cfg.stop,
       };
     }
   }
@@ -1030,6 +1033,7 @@ export async function sharedStatus(root, manifest = null, { probeExternal = fals
       state: 'ready',
       command: cfg.run,
       readyProbes: cfg.ready,
+      stopCommand: cfg.stop,
     };
   }
 
@@ -1041,6 +1045,7 @@ export async function sharedStatus(root, manifest = null, { probeExternal = fals
     state: 'stopped',
     command: cfg.run,
     readyProbes: cfg.ready,
+      stopCommand: cfg.stop,
   };
 }
 
@@ -1306,7 +1311,6 @@ export async function sharedUp(root, { restart = false, wait = true } = {}) {
 export async function sharedDown(root) {
   const top = absRoot(root);
   const key = procKey(top, 'shared');
-  const local = children.get(key);
   const stored = readReg(top).shared;
   if (stored?.pid) {
     await stopPidTree(stored.pid);
@@ -1318,6 +1322,20 @@ export async function sharedDown(root) {
     data.shared = null;
     writeReg(top, data);
   });
+  // `shared.stop` tears down what outlives the process (detached containers, external daemons).
+  const manifest = await loadManifest(manifestPath(top)).catch(() => null);
+  const cfg = sharedConfig(manifest);
+  if (cfg?.stop) {
+    const ports = resolvePorts(manifest, 0);
+    const cmd = renderTemplate(cfg.stop, { offset: 0, lane: 0, slot: 0, port: ports, ports });
+    try {
+      await runOnce(cmd, top, buildCleanSharedEnv(cfg, manifest), 'shared.stop');
+    } finally {
+      externalSharedCache.delete(top);
+      notifyStatus(top, 'shared');
+    }
+    return sharedStatus(top, manifest);
+  }
   notifyStatus(top, 'shared');
   return sharedStatus(top);
 }

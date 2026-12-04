@@ -669,6 +669,7 @@ test('supervised shared skips spawn when ready ports already answer externally',
         'shared:',
         `  run: node -e "require('fs').writeFileSync(${JSON.stringify(ranMarker)}, '1')"`,
         `  ready: [${extPort}]`,
+        `  stop: node -e "require('fs').writeFileSync('stopped.txt', '1')"`,
         'run: node -e "setInterval(()=>{}, 1000)"',
         '',
       ].join('\n'),
@@ -678,6 +679,10 @@ test('supervised shared skips spawn when ready ports already answer externally',
     const st = await supervisor.sharedStatus(root, null, { probeExternal: true });
     assert.equal(st.external, true);
     assert.equal(st.state, 'external');
+    assert.ok(st.stopCommand);
+    // shared.stop lets Plenum tear down a service it didn't spawn.
+    await supervisor.sharedDown(root);
+    assert.equal(fs.existsSync(path.join(root, 'stopped.txt')), true);
   } finally {
     await supervisor.down(root, 1).catch(() => {});
     await new Promise((r) => srv.close(r));
