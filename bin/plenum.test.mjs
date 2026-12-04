@@ -71,7 +71,7 @@ test('plenum up exits within 3s while run child stays alive', async () => {
     fs.mkdirSync(path.join(root, '.plenum'));
     fs.writeFileSync(
       path.join(root, '.plenum', 'lane.yaml'),
-      'version: 1\nrun: node -e "setInterval(()=>{}, 1000)"\ntest: node -e "process.exit(0)"\nports:\n  offset: 100\n  expose:\n    web: 5001\n',
+      'version: 1\nrun: node -e "setInterval(()=>{}, 1000)"\ntest: node -e "process.exit(0)"\nports:\n  offset: 100\n  expose:\n    web:\n      port: 5001\n',
     );
 
     const started = Date.now();
@@ -115,7 +115,7 @@ test('registry file roundtrip: up writes, getProc reads, down clears', async () 
     fs.mkdirSync(path.join(root, '.plenum'));
     fs.writeFileSync(
       path.join(root, '.plenum', 'lane.yaml'),
-      'version: 1\nrun: node -e "setInterval(()=>{}, 1000)"\ntest: node -e "process.exit(0)"\nports:\n  offset: 100\n  expose:\n    web: 5001\n',
+      'version: 1\nrun: node -e "setInterval(()=>{}, 1000)"\ntest: node -e "process.exit(0)"\nports:\n  offset: 100\n  expose:\n    web:\n      port: 5001\n',
     );
 
     const status = await supervisor.up(root, 1);
@@ -125,7 +125,7 @@ test('registry file roundtrip: up writes, getProc reads, down clears', async () 
     const wtKey = fs.realpathSync.native(wt);
     assert.equal(raw.lanes[wtKey].pid, status.pid);
     assert.ok(raw.lanes[wtKey].startedAt);
-    assert.equal(raw.lanes[wtKey].urls.web, 'http://127.0.0.1:5101');
+    assert.equal(raw.lanes[wtKey].urls.web, 'http://localhost:5101');
     assert.equal(raw.slots[wtKey], 1);
     assert.equal(supervisor.getProc(root, 1)?.pid, status.pid);
 
@@ -163,7 +163,7 @@ test('plenum test does not pass ELECTRON_RUN_AS_NODE to the lane command', () =>
     fs.mkdirSync(path.join(root, '.plenum'));
     fs.writeFileSync(
       path.join(root, '.plenum', 'lane.yaml'),
-      'version: 1\nrun: node -e "setInterval(()=>{}, 1000)"\ntest: node -e "process.exit(process.env.ELECTRON_RUN_AS_NODE ? 1 : 0)"\nports:\n  offset: 100\n  expose:\n    web: 5001\n',
+      'version: 1\nrun: node -e "setInterval(()=>{}, 1000)"\ntest: node -e "process.exit(process.env.ELECTRON_RUN_AS_NODE ? 1 : 0)"\nports:\n  offset: 100\n  expose:\n    web:\n      port: 5001\n',
     );
 
     const result = spawnSync(process.execPath, [CLI, 'test', '1', '--json', root], {

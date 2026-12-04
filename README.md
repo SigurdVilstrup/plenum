@@ -172,14 +172,29 @@ test: node -e "process.exit(0)"
 ports:
   offset: 100
   expose:
-    web: 8000
+    web:
+      port: 8000
+      kind: frontend
 ```
 
 Protected is lane 0 and keeps the base ports (`8000`). Lane 1 gets `web` on `8100`, lane 2 on `8200`, and so on, so every checkout can run at once.
 
-- **Create / Open as lane** copies `env.copy` and runs `setup` when present.
-- **Drift** gates Start when shared migrations are pending.
-- **`plenum doctor`** finds hard-coded localhost ports and hands back an `agentPrompt`, so an agent can wire your app to lane ports while keeping defaults for non-Plenum starts. Writing the recipe alone isn't enough; the app has to read the ports.
+The Services menu lists `ports.expose` in file order. Each port can also set where its link points and what it is:
+
+```yaml
+ports:
+  expose:
+    web:
+      port: 5173
+      host: web.localhost   # default localhost, hostname only
+      kind: frontend        # frontend | backend | hidden
+    api:
+      port: 3001
+      kind: backend
+    db: 5432                # a bare number is hidden
+```
+
+`kind` adds a small icon in the menu. `hidden` keeps the port allocated for `{port.*}` but leaves it out of the menu, and a bare number is shorthand for it. A port with an object and no `kind` is listed without an icon. Settings → Lane edits the same fields, and the up and down buttons set the order. Names made only of digits can't be ordered, so avoid them.
 
 ## Agents & MCP
 

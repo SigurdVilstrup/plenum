@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { laneStatus } from './status.mjs';
 
 const base = {
-  ports: { offset: 100, expose: { web: 5001 } },
+  ports: { offset: 100, expose: { web: { port: 5001 } } },
 };
 
 test('dataMode is snapshot when any service is snapshot', () => {
@@ -33,14 +33,14 @@ test('missing manifest is not runnable', () => {
 test('laneStatus uses portSlot and prefers proc.urls while running', () => {
   const s = laneStatus(base, 3, {
     running: true,
-    urls: { web: 'http://127.0.0.1:5101' },
+    urls: { web: 'http://localhost:5101' },
   }, null, { portSlot: 2 });
   assert.equal(s.ports.web, 5101);
-  assert.equal(s.urls.web, 'http://127.0.0.1:5101');
+  assert.equal(s.urls.web, 'http://localhost:5101');
 
   const stopped = laneStatus(base, 3, null, null, { portSlot: 2 });
   assert.equal(stopped.ports.web, 5201);
-  assert.equal(stopped.urls.web, 'http://127.0.0.1:5201');
+  assert.equal(stopped.urls.web, 'http://localhost:5201');
 });
 
 test('laneStatus handles null portSlot without coercing to 0, respects scheme/link, and reports starting state', () => {
@@ -61,7 +61,17 @@ test('laneStatus handles null portSlot without coercing to 0, respects scheme/li
   };
   const starting = laneStatus(rich, 2, { running: true, ready: false, state: 'starting' }, null, { portSlot: 2 });
   assert.deepEqual(starting.ports, { dash: 19088, otlp: 19089 });
-  assert.deepEqual(starting.urls, { dash: 'https://127.0.0.1:19088' });
+  assert.deepEqual(starting.urls, { dash: 'https://localhost:19088' });
   assert.equal(starting.state, 'starting');
   assert.equal(starting.ready, false);
+});
+
+test('urls follow manifest order and kinds ride along; stale running urls are dropped', () => {
+  const manifest = { ports: { offset: 100, expose: { web: { port: 5001, kind: 'frontend' }, api: { port: 3001, kind: 'backend', host: 'localhost' }, db: { port: 5432, kind: 'hidden' } } } };
+  const stopped = laneStatus(manifest, 1);
+  assert.deepEqual(Object.keys(stopped.urls), ['web', 'api']);
+  assert.equal(stopped.urls.api, 'http://localhost:3101');
+  assert.deepEqual(stopped.urlKinds, { web: 'frontend', api: 'backend' });
+  const running = laneStatus(manifest, 1, { running: true, urls: { gone: 'http://localhost:1', api: 'http://localhost:3199' } });
+  assert.deepEqual(running.urls, { web: 'http://localhost:5101', api: 'http://localhost:3199' });
 });

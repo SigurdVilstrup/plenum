@@ -56,6 +56,8 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Terminal (lane run) | `terminal-window` | |
 | Services menu | `globe-simple` (+ `caret-down`) | |
 | Open service URL | `arrow-square-out` | |
+| Service kind: frontend / backend | `browser` / `hard-drives` | Leading mark in the Services menu |
+| Reorder expose row | `arrow-up` / `arrow-down` | Settings → Lane |
 | Lane setup / Repair / doctor | `gear-six` | |
 | Remove lane | `x` | Safe remove; use `warning-circle` when the control is the unsafe “Remove !” affordance |
 | Data mode (shared/snapshot) | `database` | Fact mark, not an action |

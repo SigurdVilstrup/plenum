@@ -1,4 +1,4 @@
-import { resolvePorts, resolveUrls } from './manifest.mjs';
+import { resolvePorts, resolveUrlKinds, resolveUrls } from './manifest.mjs';
 
 /**
  * Pure UI fields for a board lane from manifest + index (+ optional process / lastTest).
@@ -28,8 +28,11 @@ export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { 
   const computedPorts = hasSlot ? resolvePorts(manifest, slot) : {};
   const computedUrls = hasSlot ? resolveUrls(manifest, slot) : {};
   // While running, prefer the actual URLs/ports the process was started with.
+  // Computed keys set the order (file order) and drop ports removed or hidden since the run started.
   const urls = proc?.running && proc?.urls && Object.keys(proc.urls).length
-    ? { ...computedUrls, ...proc.urls }
+    ? (hasSlot
+      ? Object.fromEntries(Object.entries(computedUrls).map(([name, url]) => [name, proc.urls[name] ?? url]))
+      : { ...proc.urls })
     : computedUrls;
   const ports = { ...computedPorts };
   if (proc?.running && proc?.urls) {
@@ -59,6 +62,7 @@ export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { 
     hasPorts,
     ports,
     urls,
+    urlKinds: hasSlot ? resolveUrlKinds(manifest, slot) : {},
     dataMode,
     running,
     ready,

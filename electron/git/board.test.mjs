@@ -233,12 +233,12 @@ test('loadBoard: feature lane runnable from .plenum/lane.yaml', async () => {
     const primary = board.lanes[0];
     assert.equal(primary.runnable, true);
     assert.equal(primary.running, false);
-    assert.deepEqual(primary.urls, { web: 'http://127.0.0.1:5001' });
+    assert.deepEqual(primary.urls, { web: 'http://localhost:5001' });
 
     const lane = board.lanes[1];
     assert.equal(lane.runnable, true);
     assert.equal(lane.offset, 100);
-    assert.deepEqual(lane.urls, { web: 'http://127.0.0.1:5101' });
+    assert.deepEqual(lane.urls, { web: 'http://localhost:5101' });
     assert.equal(lane.dataMode, 'shared');
     assert.equal(lane.running, false);
   } finally {
@@ -667,7 +667,7 @@ test('loadBoard: unprepared plain worktrees do not consume port slots for prepar
     fs.mkdirSync(plenum);
     fs.writeFileSync(
       path.join(plenum, 'lane.yaml'),
-      'version: 1\nsetup: echo ok\nrun: echo run\nports:\n  offset: 100\n  expose:\n    web: 5001\n',
+      'version: 1\nsetup: echo ok\nrun: echo run\nports:\n  offset: 100\n  expose:\n    web:\n      port: 5001\n',
     );
     fs.mkdirSync(path.join(wtPrepared, '.plenum'), { recursive: true });
     fs.writeFileSync(path.join(wtPrepared, '.plenum', 'prepared'), 'now\n');
@@ -682,14 +682,14 @@ test('loadBoard: unprepared plain worktrees do not consume port slots for prepar
     assert.equal(lane.prepared, true);
     assert.equal(lane.portSlot, 1);
     // Unprepared worktree is skipped, so the first prepared lane gets slot 1 (+100), not slot 2 (+200).
-    assert.deepEqual(lane.urls, { web: 'http://127.0.0.1:5101' });
+    assert.deepEqual(lane.urls, { web: 'http://localhost:5101' });
 
     // Removing the unprepared worktree does not shift the prepared lane's stored slot.
     git(['worktree', 'remove', '--force', wtUnprepared], root);
     const board2 = await loadBoard(root, { tier: 'local' });
     const laneAfter = board2.lanes.find((l) => l.branch === 'feat/lane');
     assert.equal(laneAfter.portSlot, 1);
-    assert.deepEqual(laneAfter.urls, { web: 'http://127.0.0.1:5101' });
+    assert.deepEqual(laneAfter.urls, { web: 'http://localhost:5101' });
   } finally {
     fs.rmSync(wtUnprepared, { recursive: true, force: true });
     fs.rmSync(wtPrepared, { recursive: true, force: true });

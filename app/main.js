@@ -3052,6 +3052,7 @@ function paintHeader() {
 
 function openServicesMenu(anchor, lane) {
   const entries = Object.entries(lane.urls || {});
+  const kinds = lane.urlKinds || {};
   const rect = anchor.getBoundingClientRect();
   dismissCtxMenus();
   const menu = document.createElement('div');
@@ -3081,12 +3082,18 @@ function openServicesMenu(anchor, lane) {
   } else {
     for (const [name, url] of entries) {
       let port = '';
-      try { port = new URL(url).port; } catch { /* ignore */ }
+      let host = '';
+      try { const u = new URL(url); port = u.port; host = u.hostname; } catch { /* ignore */ }
+      const kind = kinds[name];
+      const kindIcon = kind === 'frontend' ? 'browser' : kind === 'backend' ? 'hard-drives' : '';
+      const kindLabel = kind === 'frontend' ? 'Frontend' : kind === 'backend' ? 'Backend' : '';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.setAttribute('role', 'menuitem');
       btn.title = url;
-      btn.innerHTML = `<span class="service-name">${esc(name)}</span><span class="mono">:${esc(port)}</span>${iconHTML('arrow-square-out', 'sm')}`;
+      // A host other than the default is shown, so the row says where the link goes.
+      const hostLabel = host && host !== 'localhost' ? host : '';
+      btn.innerHTML = `<span class="service-kind"${kindLabel ? ` title="${kindLabel}"` : ''}>${kindIcon ? iconHTML(kindIcon, 'sm') : ''}</span><span class="service-name">${esc(name)}</span><span class="mono">${esc(hostLabel)}:${esc(port)}</span>${iconHTML('arrow-square-out', 'sm')}`;
       btn.addEventListener('click', () => {
         menu.remove();
         invoke('os.openExternal', url).catch(() => {});
@@ -7437,10 +7444,12 @@ function manifestToDraft(m) {
   for (const [k, v] of Object.entries(m?.ports?.expose || {})) {
     if (v != null && typeof v === 'object') {
       // link:false wins: scheme only shapes the link, so an unlinked https port is the same as 'none'.
-      const scheme = (v.scheme === 'none' || v.link === false) ? 'none' : (v.scheme === 'https' ? 'https' : 'http');
-      expose[k] = { port: Number(v.port), scheme };
+      // kind: hidden already means "no link", so it keeps its own scheme.
+      const kind = v.kind || '';
+      const scheme = (v.scheme === 'none' || (v.link === false && kind !== 'hidden')) ? 'none' : (v.scheme === 'https' ? 'https' : 'http');
+      expose[k] = { port: Number(v.port), scheme, host: v.host || '', kind };
     } else if (v != null && v !== '') {
-      expose[k] = { port: Number(v), scheme: 'http' };
+      expose[k] = { port: Number(v), scheme: 'http', host: '', kind: 'hidden' }; // bare number = hidden
     }
   }
   const readyText = Array.isArray(m?.ready) ? m.ready.join(', ') : (m?.ready != null ? String(m.ready) : '');
@@ -7512,8 +7521,10 @@ function draftToWritePayload(d) {
     const port = Number(typeof v === 'object' ? v.port : v);
     if (!Number.isFinite(port) || port <= 0) continue;
     const scheme = typeof v === 'object' ? (v.scheme || 'http') : 'http';
-    if (scheme === 'http') expose[name] = port;
-    else expose[name] = { port, scheme, link: scheme !== 'none' };
+    const host = typeof v === 'object' ? String(v.host || '').trim() : '';
+    const kind = typeof v === 'object' ? (v.kind || '') : '';
+    if (scheme === 'http' && !host && kind === 'hidden') expose[name] = port;
+    else expose[name] = { port, scheme, link: scheme !== 'none' && kind !== 'hidden', ...(host ? { host } : {}), ...(kind ? { kind } : {}) };
   }
   return {
     version: 1,
@@ -7652,11 +7663,18 @@ function lanePageHTML() {
     ? settingsRow('arrows-clockwise', 'File changed on disk', '', 'Your form has unsaved edits. Reload drops them and takes the file.', '<button class="btn" type="button" data-lane-reload>Reload</button>', 'Someone (or Edit file) changed .plenum/lane.yaml while this form was open.')
     : '';
   const exposeEntries = Object.entries(d.ports.expose || {});
-  const exposeRows = (exposeEntries.length ? exposeEntries : [['', { port: '', scheme: 'http' }]]).map(([name, spec], i) => {
-    const port = spec != null && typeof spec === 'object' ? (spec.port ?? '') : (spec ?? '');
-    const scheme = spec != null && typeof spec === 'object' ? (spec.scheme || 'http') : 'http';
-    const schemeSel = `<select class="select" data-lane-expose-scheme="${i}" aria-label="Scheme ${i + 1}">${[['http', 'http'], ['https', 'https'], ['none', 'no link']].map(([v, t]) => `<option value="${v}"${scheme === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
-    return `<div class="setup-port-row port"><input class="input mono" data-lane-expose-name="${i}" value="${esc(name)}" placeholder="web" aria-label="Port name ${i + 1}" /><input class="input mono" data-lane-expose-port="${i}" value="${esc(port)}" placeholder="5173" aria-label="Base port ${i + 1}" />${schemeSel}<button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></div>`;
+  const exposeRows = (exposeEntries.length ? exposeEntries : [['', { port: '', scheme: 'http', host: '', kind: '' }]]).map(([name, spec], i, all) => {
+    const obj = spec != null && typeof spec === 'object';
+    const port = obj ? (spec.port ?? '') : (spec ?? '');
+    const scheme = obj ? (spec.scheme || 'http') : 'http';
+    const host = obj ? (spec.host || '') : '';
+    const kind = obj ? (spec.kind || '') : '';
+    const opts = (list, cur) => list.map(([v, t]) => `<option value="${v}"${cur === v ? ' selected' : ''}>${t}</option>`).join('');
+    const schemeSel = `<select class="select" data-lane-expose-scheme="${i}" aria-label="Scheme ${i + 1}">${opts([['http', 'http'], ['https', 'https'], ['none', 'no link']], scheme)}</select>`;
+    const kindSel = `<select class="select" data-lane-expose-kind="${i}" aria-label="Kind ${i + 1}">${opts([['', 'No kind'], ['frontend', 'Frontend'], ['backend', 'Backend'], ['hidden', 'Hidden']], kind)}</select>`;
+    const label = name || `row ${i + 1}`;
+    const move = (dir, icon, off) => `<button class="iconbtn" type="button" data-lane-expose-move="${dir}" data-lane-expose-at="${i}" title="Move ${dir}" aria-label="Move ${esc(label)} ${dir}"${off ? ' disabled' : ''}>${iconHTML(icon, 'sm')}</button>`;
+    return `<div class="setup-port-row port"><input class="input mono" data-lane-expose-name="${i}" value="${esc(name)}" placeholder="web" aria-label="Port name ${i + 1}" /><input class="input mono" data-lane-expose-port="${i}" value="${esc(port)}" placeholder="5173" aria-label="Base port ${i + 1}" />${schemeSel}<span class="row-actions">${move('up', 'arrow-up', i === 0)}${move('down', 'arrow-down', i === all.length - 1)}<button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></span><input class="input mono" data-lane-expose-host="${i}" value="${esc(host)}" placeholder="localhost" aria-label="Host ${i + 1}" />${kindSel}</div>`;
   }).join('');
   const copyList = (d.env.copy || []).length
     ? (d.env.copy || []).map((p, i) =>
@@ -7756,8 +7774,10 @@ function syncLaneDraftFromDom(root) {
     const i = n.dataset.laneExposeName;
     const port = root.querySelector(`[data-lane-expose-port="${i}"]`)?.value;
     const scheme = root.querySelector(`[data-lane-expose-scheme="${i}"]`)?.value || 'http';
+    const host = root.querySelector(`[data-lane-expose-host="${i}"]`)?.value.trim() || '';
+    const kind = root.querySelector(`[data-lane-expose-kind="${i}"]`)?.value || '';
     const name = n.value.trim();
-    if (name && port !== '' && port != null) expose[name] = { port: Number(port), scheme };
+    if (name && port !== '' && port != null) expose[name] = { port: Number(port), scheme, host, kind };
   });
   d.ports.expose = expose;
   const copy = [];
@@ -7825,6 +7845,16 @@ function bindLane(root) {
       toast('Needs a run command', 'warn');
       return;
     }
+    const badHost = Object.entries(d.ports.expose).find(([, v]) => v.host && (v.host.includes('..') || !/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(v.host)));
+    if (badHost) {
+      toast(`Host for ${badHost[0]} must be a hostname like localhost, no scheme or port`, 'warn');
+      return;
+    }
+    const digitName = Object.keys(d.ports.expose).find((k) => /^\d+$/.test(k));
+    if (digitName) {
+      toast(`Port name ${digitName} can't be all digits, it would lose its place in the order`, 'warn');
+      return;
+    }
     const saveBtn = root.querySelector('[data-lane-save]');
     if (saveBtn?.classList.contains('busy')) return;
     const setSaveBusy = (on) => {
@@ -7869,7 +7899,7 @@ function bindLane(root) {
     const expose = state.lane.draft.ports.expose;
     let n = 1;
     while (expose[`port${n}`]) n += 1;
-    expose[`port${n}`] = { port: 3000, scheme: 'http' };
+    expose[`port${n}`] = { port: 3000, scheme: 'http', host: '', kind: '' };
     rerender();
   });
   root.querySelector('[data-lane-add-sh-env]')?.addEventListener('click', () => {
@@ -7895,6 +7925,20 @@ function bindLane(root) {
     syncLaneDraftFromDom(root);
     state.lane.draft.env.copy.splice(Number(b.dataset.laneCopyRemove), 1);
     rerender();
+  }));
+  root.querySelectorAll('[data-lane-expose-move]').forEach((b) => b.addEventListener('click', () => {
+    // Swap the rows in the DOM, then let sync rebuild the draft: same as remove, and blank rows can't skew the index.
+    const dir = b.dataset.laneExposeMove;
+    const row = b.closest('.setup-port-row');
+    const other = dir === 'up' ? row.previousElementSibling : row.nextElementSibling;
+    if (!other) return;
+    if (dir === 'up') other.before(row); else other.after(row);
+    const name = row.querySelector('[data-lane-expose-name]')?.value.trim();
+    syncLaneDraftFromDom(root);
+    rerender();
+    // Keep the keyboard on the row that moved; at either end the disabled button hands focus to its twin.
+    const moved = [...el.settingsBody.querySelectorAll('[data-lane-expose-name]')].find((n) => n.value.trim() === name)?.closest('.setup-port-row');
+    (moved?.querySelector(`[data-lane-expose-move="${dir}"]:not(:disabled)`) || moved?.querySelector('[data-lane-expose-move]:not(:disabled)'))?.focus();
   }));
   root.querySelectorAll('[data-lane-row-remove]').forEach((b) => b.addEventListener('click', () => {
     b.closest('.setup-port-row').remove(); // sync rebuilds expose / env.set from the rows left in the DOM

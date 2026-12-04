@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadManifest, resolvePorts, resolveUrls, resolvePortSpecs, renderTemplate, sharedConfig, dumpManifest, normalizeManifestInput, getManifest } from './manifest.mjs';
+import { loadManifest, resolvePorts, resolveUrls, resolveUrlKinds, resolvePortSpecs, renderTemplate, sharedConfig, dumpManifest, normalizeManifestInput, getManifest } from './manifest.mjs';
 import { writeManifest } from './doctor.mjs';
 import { writeManifestDir } from '../paths.mjs';
 
@@ -175,7 +175,8 @@ test('manifest round-trips object shared, ready, port schemes, link:false, and d
         'ports:',
         '  offset: 100',
         '  expose:',
-        '    web: 5001',
+        '    web:',
+        '      port: 5001',
         '    dash:',
         '      port: 18888',
         '      scheme: https',
@@ -198,8 +199,8 @@ test('manifest round-trips object shared, ready, port schemes, link:false, and d
     assert.deepEqual(loaded.ready, [5001, 'https://127.0.0.1:{port.dash}']);
     assert.deepEqual(resolvePorts(loaded, 2), { web: 5201, dash: 19088, otlp: 19089 });
     assert.deepEqual(resolveUrls(loaded, 2), {
-      web: 'http://127.0.0.1:5201',
-      dash: 'https://127.0.0.1:19088',
+      web: 'http://localhost:5201',
+      dash: 'https://localhost:19088',
     });
     assert.equal(resolvePortSpecs(loaded, 2).otlp.link, false);
     assert.equal(loaded.data.pending, 'dotnet ef migrations list --pending');
@@ -213,4 +214,71 @@ test('manifest round-trips object shared, ready, port schemes, link:false, and d
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('expose host, kind, and file order drive the services URLs', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-expose-'));
+  try {
+    const file = path.join(root, 'lane.yaml');
+    fs.writeFileSync(file, [
+      'version: 1',
+      'run: npm start',
+      'ports:',
+      '  offset: 100',
+      '  expose:',
+      '    web:',
+      '      port: 5173',
+      '      host: web.localhost',
+      '      kind: frontend',
+      '    api:',
+      '      port: 3001',
+      '      kind: backend',
+      '    plain:',
+      '      port: 3003',
+      '    jobs:',
+      '      port: 3002',
+      '      kind: hidden',
+      '    db: 5432',
+      '    odd:',
+      '      port: 4000',
+      '      host: "evil.com/x"',
+      '      kind: sideways',
+      '',
+    ].join('\n'));
+    const m = await loadManifest(file);
+    // File order; bare numbers and kind: hidden are not links.
+    assert.deepEqual(Object.keys(resolveUrls(m, 1)), ['web', 'api', 'plain', 'odd']);
+    assert.equal(resolveUrls(m, 1).web, 'http://web.localhost:5273');
+    assert.equal(resolveUrls(m, 1).api, 'http://localhost:3101'); // default host
+    assert.equal(resolveUrls(m, 1).odd, 'http://localhost:4100'); // bad host and kind fall back
+    assert.deepEqual(resolveUrlKinds(m, 1), { web: 'frontend', api: 'backend' });
+    assert.equal(m.ports.expose.db, 5432); // a bare number stays bare
+    assert.equal(m.ports.expose.jobs, 3002); // hidden with defaults collapses to the bare form
+    assert.equal(resolvePortSpecs(m, 1).db.link, false);
+    assert.equal(resolvePortSpecs(m, 1).db.kind, 'hidden');
+    assert.equal(resolvePortSpecs(m, 1).plain.link, true);
+    assert.equal(resolvePorts(m, 1).db, 5532); // hidden ports still get their lane port
+
+    const dumped = dumpManifest(m);
+    assert.match(dumped, /jobs: 3002/);
+    assert.doesNotMatch(dumped, /link: false/);
+    assert.deepEqual(Object.keys(m.ports.expose), ['web', 'api', 'plain', 'jobs', 'db', 'odd']);
+    fs.writeFileSync(file, dumped);
+    assert.deepEqual(await loadManifest(file), m);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a default host or hidden kind with defaults keeps the bare-number form', () => {
+  const norm = (entry) => normalizeManifestInput({ run: 'x', ports: { offset: 100, expose: { p: entry } } }).ports.expose.p;
+  assert.equal(norm({ port: 5173, kind: 'hidden', host: 'localhost' }), 5173);
+  assert.equal(norm(5173), 5173);
+  assert.deepEqual(norm({ port: 5173 }), { port: 5173, scheme: 'http', link: true }); // visible, so object form
+  assert.equal(norm({ port: 5173, kind: 'hidden', host: '127.0.0.1' }).host, '127.0.0.1'); // explicit non-default host
+});
+
+test('a hidden port round-trips from the form payload without a scheme line', () => {
+  const m = normalizeManifestInput({ run: 'x', ports: { offset: 100, expose: { jobs: { port: 8002, scheme: 'http', link: false, kind: 'hidden' } } } });
+  assert.doesNotMatch(dumpManifest(m), /scheme/);
 });

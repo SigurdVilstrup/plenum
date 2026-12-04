@@ -46,7 +46,8 @@ async function fixture({
       'ports:',
       '  offset: 100',
       '  expose:',
-      '    web: 5001',
+      '    web:',
+      '      port: 5001',
       '',
     ].join('\n'),
   );
@@ -77,7 +78,7 @@ test('primary checkout can start when a manifest exists', async () => {
     const status = await supervisor.up(root, 0);
     assert.ok(status.pid);
     assert.equal(status.running, true);
-    assert.equal(status.urls?.web, 'http://127.0.0.1:5001');
+    assert.equal(status.urls?.web, 'http://localhost:5001');
     await supervisor.down(root, 0);
   } finally {
     try { await supervisor.down(root, 0); } catch { /* already down */ }
@@ -439,7 +440,8 @@ test('new up truncates prior run log; idempotent up does not', async () => {
         'ports:',
         '  offset: 100',
         '  expose:',
-        '    web: 5001',
+        '    web:',
+      '      port: 5001',
         '',
       ].join('\n'),
     );
@@ -495,7 +497,8 @@ test('shared command runs only for the first running lane in primary checkout', 
         'ports:',
         '  offset: 100',
         '  expose:',
-        '    web: 5001',
+        '    web:',
+      '      port: 5001',
         '',
       ].join('\n'),
     );

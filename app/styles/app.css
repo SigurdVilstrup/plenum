@@ -1571,6 +1571,14 @@ button.env-link {
   color: var(--ink-tertiary);
   margin-left: auto;
 }
+.services-menu .service-kind {
+  display: inline-flex;
+  width: 14px;
+  flex: none;
+}
+.services-menu .service-kind .icon {
+  margin-left: 0;
+}
 .services-menu button:hover .icon {
   color: var(--primary-hover);
 }

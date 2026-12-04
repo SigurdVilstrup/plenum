@@ -4000,7 +4000,12 @@ a.navitem {
 .settings-body.lane .list-row > .input[type="number"] { width: 120px; justify-self: end; }
 .settings-body.lane .setup-port-row { grid-template-columns: 1fr auto; align-items: center; }
 .settings-body.lane .setup-port-row .input { min-width: 0; }
-.settings-body.lane .setup-port-row.port { grid-template-columns: 1fr 100px 104px auto; }
+.settings-body.lane .setup-port-row.port { grid-template-columns: 1fr 100px 140px auto; }
+/* Second line: host and kind sit under the port and scheme columns. */
+.settings-body.lane .setup-port-row.port > [data-lane-expose-host] { grid-column: 1 / 3; }
+.settings-body.lane .setup-port-row.port > [data-lane-expose-kind] { grid-column: 3 / 5; }
+.settings-body.lane .setup-port-row.port > .row-actions { display: inline-flex; gap: 2px; }
+.settings-body.lane .setup-port-row.port > .row-actions .iconbtn:disabled { opacity: 0.3; cursor: default; }
 .settings-body.lane .setup-port-row.pair { grid-template-columns: 1fr 2fr auto; }
 .settings-body.lane .col-head { margin-top: 18px; }
 .settings-body.lane .group-head + .col-head { margin-top: 0; }

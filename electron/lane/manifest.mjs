@@ -192,15 +192,37 @@ export function sharedConfig(manifest) {
   return null;
 }
 
+export const DEFAULT_EXPOSE_HOST = 'localhost';
+export const EXPOSE_KINDS = ['frontend', 'backend', 'hidden'];
+// Hostname only: no scheme, port, path, or leading/trailing dot or dash.
+const HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
+
+/** Valid hostname, or '' (callers treat '' as "use the default"). */
+export function cleanExposeHost(raw) {
+  const h = String(raw ?? '').trim().toLowerCase();
+  return HOST_RE.test(h) && !h.includes('..') ? h : '';
+}
+
+function cleanExposeKind(raw) {
+  const k = String(raw ?? '').trim().toLowerCase();
+  return EXPOSE_KINDS.includes(k) ? k : '';
+}
+
 function normalizeExposeEntry(val) {
   if (val != null && typeof val === 'object' && !Array.isArray(val)) {
     const port = Number(val.port);
     if (!Number.isFinite(port) || port <= 0) return null;
     const rawScheme = String(val.scheme || '').trim().toLowerCase();
-    const scheme = rawScheme === 'https' ? 'https' : (rawScheme === 'none' || val.link === false ? 'none' : 'http');
-    const link = val.link !== false && scheme !== 'none';
-    if (scheme === 'http' && link) return port;
-    return { port, scheme, link };
+    const kind = cleanExposeKind(val.kind);
+    // A hidden kind carries link: false itself, so it must not also rewrite the scheme.
+    const scheme = rawScheme === 'https' ? 'https' : (rawScheme === 'none' || (val.link === false && kind !== 'hidden') ? 'none' : 'http');
+    // kind: hidden is the same as link: false; it is written back as kind only.
+    const link = val.link !== false && scheme !== 'none' && kind !== 'hidden';
+    let host = cleanExposeHost(val.host);
+    if (host === DEFAULT_EXPOSE_HOST) host = '';
+    // Bare number is the hidden shorthand; a visible port, even a plain one, keeps its object form.
+    if (kind === 'hidden' && scheme === 'http' && !host) return port;
+    return { port, scheme, link, ...(host ? { host } : {}), ...(kind ? { kind } : {}) };
   }
   const port = Number(val);
   if (!Number.isFinite(port) || port <= 0) return null;
@@ -276,7 +298,7 @@ function normalizeServices(services) {
   return out;
 }
 
-/** `{ name: { port, scheme, link } }` for each `ports.expose` entry at `laneIndex`. */
+/** `{ name: { port, scheme, link, host, kind } }` for each `ports.expose` entry at `laneIndex`. */
 export function resolvePortSpecs(manifest, laneIndex) {
   const offset = manifest?.ports?.offset ?? 0;
   const expose = manifest?.ports?.expose ?? {};
@@ -286,10 +308,12 @@ export function resolvePortSpecs(manifest, laneIndex) {
     if (entry != null && typeof entry === 'object') {
       const base = Number(entry.port);
       const scheme = entry.scheme === 'https' ? 'https' : (entry.scheme === 'none' || entry.link === false ? 'none' : 'http');
-      const link = entry.link !== false && scheme !== 'none';
-      out[name] = { port: base + offset * slot, scheme, link };
+      const kind = cleanExposeKind(entry.kind);
+      const link = entry.link !== false && scheme !== 'none' && kind !== 'hidden';
+      out[name] = { port: base + offset * slot, scheme, link, host: cleanExposeHost(entry.host) || DEFAULT_EXPOSE_HOST, kind };
     } else {
-      out[name] = { port: Number(entry) + offset * slot, scheme: 'http', link: true };
+      // A bare number is hidden: allocated and available as {port.*}, but not listed as a link.
+      out[name] = { port: Number(entry) + offset * slot, scheme: 'http', link: false, host: DEFAULT_EXPOSE_HOST, kind: 'hidden' };
     }
   }
   return out;
@@ -305,13 +329,22 @@ export function resolvePorts(manifest, laneIndex) {
   return out;
 }
 
-/** `{ name: "${scheme}://127.0.0.1:${port}" }` for browsable `ports.expose` entries only. */
+/** `{ name: "${scheme}://${host}:${port}" }` for browsable `ports.expose` entries only, in file order. */
 export function resolveUrls(manifest, laneIndex) {
   const specs = resolvePortSpecs(manifest, laneIndex);
   const out = {};
   for (const [name, spec] of Object.entries(specs)) {
     if (!spec.link || spec.scheme === 'none') continue;
-    out[name] = `${spec.scheme}://127.0.0.1:${spec.port}`;
+    out[name] = `${spec.scheme}://${spec.host}:${spec.port}`;
+  }
+  return out;
+}
+
+/** `{ name: 'frontend' | 'backend' }` for browsable entries that set a kind. */
+export function resolveUrlKinds(manifest, laneIndex) {
+  const out = {};
+  for (const [name, spec] of Object.entries(resolvePortSpecs(manifest, laneIndex))) {
+    if (spec.link && (spec.kind === 'frontend' || spec.kind === 'backend')) out[name] = spec.kind;
   }
   return out;
 }
@@ -383,8 +416,10 @@ export function dumpManifest(m) {
     if (v != null && typeof v === 'object') {
       lines.push(`    ${k}:`);
       lines.push(`      port: ${Number(v.port)}`);
+      if (v.host && v.host !== DEFAULT_EXPOSE_HOST) lines.push(`      host: ${yamlScalar(v.host)}`);
+      if (v.kind) lines.push(`      kind: ${v.kind}`);
       if (v.scheme && v.scheme !== 'http') lines.push(`      scheme: ${yamlScalar(v.scheme)}`);
-      if (v.link === false) lines.push('      link: false');
+      if (v.link === false && v.kind !== 'hidden') lines.push('      link: false');
     } else {
       lines.push(`    ${k}: ${v}`);
     }
