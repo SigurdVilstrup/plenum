@@ -6,7 +6,6 @@ import { git, gitOk } from './run.mjs';
 import { loadManifest } from '../lane/manifest.mjs';
 import { laneStatus } from '../lane/status.mjs';
 import { getProc, getLastTest, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
-import { runningAgents, agentsInLane } from '../lane/agents.mjs';
 import { assignColumns } from './graph-columns.mjs';
 import { BASELINE_KEY, LEGACY_TEAM_BRANCH_KEY, TEAM_BRANCH_KEY, manifestPath } from '../paths.mjs';
 import { probeOrigin, originSummaryFromUrl } from './remote-health.mjs';
@@ -959,11 +958,10 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
   }
 
   const hasHeadSha = trees.some((t) => t.head && /^[0-9a-f]{7,64}$/i.test(t.head) && !/^0+$/.test(t.head));
-  const [refSnap, hasCommit, manifest, agents, stashRaw, localCfg] = await Promise.all([
+  const [refSnap, hasCommit, manifest, stashRaw, localCfg] = await Promise.all([
     readRefSnapshot(top),
     hasHeadSha ? Promise.resolve(true) : gitOk(['rev-parse', '--verify', '--quiet', 'HEAD'], top),
     loadManifest(manifestPath(trees[0].path)).catch(() => null),
-    runningAgents(),
     git(['stash', 'list', '--format=%gd%x1f%cr%x1f%s'], top).catch(() => ''),
     readLocalConfig(top),
   ]);
@@ -1003,7 +1001,6 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     extraBaselines.push({ name, ref: refSnap.remotes.has(name) ? `origin/${name}` : name });
   }
 
-  const treePaths = trees.map((t) => t.path);
   const contentCounts = tierName === 'full' || tierName === 'local';
   const wantCherry = tierName === 'full' || tierName === 'local';
   const wantHistory = tierName !== 'light';
@@ -1126,7 +1123,6 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       readiness = merged ? 'safe' : 'unmerged';
       readinessCache.set(branch, readiness);
     }
-    const alert = index === 0 && (!onTeam || ahead > 0);
     const detached = !branch;
     return {
       index,
@@ -1148,8 +1144,6 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       tool: tip?.tool ?? null,
       authorName: tip?.name ?? '',
       head: tree.head,
-      alert,
-      agents: agentsInLane(tree.path, agents, treePaths),
       prepared: isLanePrepared(manifest, tree.path, index === 0),
       ...laneStatus(manifest, index, getProc(top, tree.path), getLastTest(top, tree.path), {
         portSlot: (() => {

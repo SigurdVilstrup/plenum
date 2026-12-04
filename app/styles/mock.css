@@ -1673,13 +1673,15 @@ a.iconbtn,
 .lane-run .env-link {
   margin-left: 0;
 }
-.lane-run .iconbtn[data-act="servicesMenu"] {
+.lane-run .iconbtn[data-act="servicesMenu"],
+.lane-run .iconbtn[data-shared-act="details"] {
   width: auto;
   min-width: 26px;
   padding: 0 4px;
   gap: 0;
 }
-.lane-run .iconbtn[data-act="servicesMenu"] .icon.sm {
+.lane-run .iconbtn[data-act="servicesMenu"] .icon.sm,
+.lane-run .iconbtn[data-shared-act="details"] .icon.sm {
   width: 10px;
   height: 10px;
   opacity: 0.7;
@@ -3276,9 +3278,6 @@ a.navitem {
 /* Native select chrome is replaced by .pl-select; keep .select for legacy class hooks */
 
 /* Bad-day states and the remove sheet */
-.mark.protected.alert {
-  color: var(--danger);
-}
 
 .fact.ok,
 .fact.ok strong {
@@ -3584,74 +3583,60 @@ a.navitem {
 
 /* Runnable lanes: running ring, env strip + services fold-out, data badge, drift, Run sheet, setup sheet */
 
-/* A lane that is running gets a ring around its readiness mark. Readiness stays the dot. */
-.mark.running {
+/* Run state on every Lanes row: a knock-out badge on the mark. Stopped = no badge. */
+.mark {
   position: relative;
 }
-.mark.running::before {
+.run-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--badge-ring, var(--surface-1));
+  pointer-events: none;
+}
+.run-badge.running { background: var(--success); }
+.run-badge.starting { background: var(--warning); animation: pulse 1.6s ease-in-out infinite; }
+.run-badge.failed { background: var(--danger); }
+.lane-row:hover { --badge-ring: var(--surface-2); }
+.lane-row.selected, .lane-block.selected { --badge-ring: var(--surface-3); }
+
+/* Selected lane while Infra holds the strip: still the header's lane, no fill. */
+.lane-row.current { color: var(--ink); }
+.lane-row.current .name { font-weight: 600; }
+
+/* Infra: one-line root of the Lanes tree (`shared:` in lane.yaml). */
+.lane-block.infra-root,
+.lane-block.infra-kid {
+  position: relative;
+}
+.infra-row .mark { color: var(--ink-subtle); }
+/* Tree: trunk from the Infra mark, an elbow into each lane mark. Runs through open strips. */
+.lane-block.infra-root.has-kids::after,
+.lane-block.infra-kid::before,
+.lane-block.infra-kid:not(.last)::after {
   content: '';
   position: absolute;
-  inset: -1px;
-  border-radius: 50%;
-  border: 1.5px solid var(--success);
-  opacity: 0.9;
+  left: var(--tree-x, 18px);
+  border-left: 1px solid var(--hairline-strong);
+  pointer-events: none;
 }
-.mark.running.starting::before {
-  border-color: var(--warning);
+.lane-block.infra-root.has-kids::after {
+  top: var(--tree-root-bottom, 24px);
+  bottom: 0;
 }
-.mark.protected.running:not(.alert) {
-  color: var(--success);
+.lane-block.infra-kid::before {
+  top: 0;
+  height: var(--tree-elbow-y, 17px);
+  width: 10px;
+  border-bottom: 1px solid var(--hairline-strong);
+  border-bottom-left-radius: 5px;
 }
-.mark.protected.running.starting:not(.alert) {
-  color: var(--warning);
-}
-.mark.protected.running::before {
-  content: none;
-}
-
-.shared-row {
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  cursor: default;
-}
-.shared-row:hover {
-  background: transparent;
-}
-.shared-row .mark {
-  color: var(--ink-tertiary);
-}
-.shared-row .mark.ready,
-.shared-row .mark.external {
-  color: var(--success);
-}
-.shared-row .mark.starting {
-  color: var(--warning);
-}
-.shared-row .mark.failed {
-  color: var(--danger);
-}
-.shared-row .shared-state {
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--ink-tertiary);
-}
-.shared-row .shared-state.ready,
-.shared-row .shared-state.external {
-  color: var(--success);
-}
-.shared-row .shared-state.starting {
-  color: var(--warning);
-}
-.shared-row .shared-state.failed {
-  color: var(--danger);
-}
-.shared-row .shared-acts {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-.shared-row .shared-acts .iconbtn {
-  width: 24px;
-  height: 24px;
+.lane-block.infra-kid:not(.last)::after {
+  top: var(--tree-elbow-y, 17px);
+  bottom: 0;
 }
 
 /* Environment strip under the lane header */

@@ -63,7 +63,7 @@ import {
   resolveCleanupCandidate,
   orderCleanupActions,
 } from './lib/cleanup.js';
-import { protectedRowSubtitle } from './lib/protected-row.js';
+import { protectedRowSubtitle, laneRunState, infraRunState } from './lib/protected-row.js';
 import {
   createBoardSeqGuard,
   createWipQueueManager,
@@ -2073,41 +2073,66 @@ function laneWipHTML(l) {
   return n ? `<span class="lane-wip" title="${n} uncommitted file${n === 1 ? '' : 's'}">${iconHTML('pencil-simple', 'sm')}<span class="mono">${n}</span></span>` : '';
 }
 
-function laneRowHTML(l, b, selected) {
+function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '' } = {}) {
   const enter = state.enteringLanes.has(l.index) ? ' enter' : '';
   const flash = state.flashMarks.has(l.index) ? ' flash' : '';
-  const run = l.running ? (l.state === 'starting' ? ' running starting' : ' running') : '';
-  const runTitle = l.running ? (l.state === 'starting' ? ' Starting…' : ' Running.') : '';
+  const rs = laneRunState(l);
   let mark;
-  if (l.readiness === 'working') mark = `<span class="mark working${flash}${run}" title="Working: uncommitted changes.${runTitle}"><i></i></span>`;
-  else if (l.readiness === 'safe') mark = `<span class="mark safe${flash}${run}" title="Safe to remove: merged, tree clean.${runTitle}">${iconHTML('check-circle')}</span>`;
-  else mark = `<span class="mark unmerged${flash}${run}" title="Not merged yet.${runTitle}"><i></i></span>`;
-  const meta = l.readiness === 'safe'
-    ? `<span class="meta ok">merged</span>`
-    : `<span class="meta"></span>`;
+  if (l.readiness === 'working') mark = `<span class="mark working${flash}" title="Working: uncommitted changes.${runStateTitle(rs)}"><i></i>${runBadgeHTML(rs)}</span>`;
+  else if (l.readiness === 'safe') mark = `<span class="mark safe${flash}" title="Safe to remove: merged, tree clean.${runStateTitle(rs)}">${iconHTML('check-circle')}${runBadgeHTML(rs)}</span>`;
+  else mark = `<span class="mark unmerged${flash}" title="Not merged yet.${runStateTitle(rs)}"><i></i>${runBadgeHTML(rs)}</span>`;
+  const meta = rs === 'failed'
+    ? `<span class="meta bad" title="Last run failed · open the terminal for output">failed</span>`
+    : (l.readiness === 'safe' ? `<span class="meta ok">merged</span>` : `<span class="meta"></span>`);
   const folder = l.folder ? `<span class="folder">${esc(l.folder)}</span>` : '';
   const isSelected = l.index === selected;
+  const hasStrip = isSelected && !infraOn;
+  const rowCls = hasStrip ? ' selected' : (isSelected ? ' current' : '');
   // #185: one strip under the selected lane inside Lanes — section height stays put when switching.
-  return `<div class="lane-block${isSelected ? ' selected' : ''}">
-    <button class="lane-row${enter}${isSelected ? ' selected' : ''}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)}">
-      ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneWipHTML(l)}${laneAgentsHTML(l)}</span>${folder}
+  return `<div class="lane-block${hasStrip ? ' selected' : ''}${treeCls}">
+    <button class="lane-row${enter}${rowCls}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)}">
+      ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneWipHTML(l)}</span>${folder}
     </button>
-    ${isSelected ? laneRunHTML(l) : ''}
+    ${hasStrip ? laneRunHTML(l) : ''}
   </div>`;
+}
+
+const RUN_STATE_LABEL = { running: 'Running', starting: 'Starting…', failed: 'Failed', stopped: 'Stopped' };
+
+/** Small knock-out badge on a row mark: running / starting / failed. Stopped stays calm (no badge). */
+function runBadgeHTML(rs) {
+  if (!rs || rs === 'stopped') return '';
+  return `<b class="run-badge ${rs}" role="img" aria-label="${RUN_STATE_LABEL[rs]}"></b>`;
+}
+
+function runStateTitle(rs) {
+  return rs && rs !== 'stopped' ? ` ${RUN_STATE_LABEL[rs]}.` : '';
+}
+
+/** Infra holds the panel strip only while the user stays on the lane they targeted it from. */
+function infraTargeted(b = state.board) {
+  return Boolean(b?.shared?.configured) && state.infraFor === `${b.root}#${state.selectedLane}`;
+}
+
+function targetInfra() {
+  state.branchFilter = '';
+  state.infraFor = `${state.board?.root}#${state.selectedLane}`;
+  paint();
 }
 
 function sharedStateLabel(sh) {
   if (!sh?.configured) return '';
   if (sh.state === 'starting') return 'Starting…';
-  if (sh.state === 'external') return 'External';
-  if (sh.state === 'ready') return 'Ready';
+  if (sh.state === 'external') return 'Running';
+  // A one-shot `docker compose up -d` that exited 0 is Ready, not Running.
+  if (sh.state === 'ready') return sh.running ? 'Running' : 'Ready';
   if (sh.state === 'failed') return 'Failed';
   return 'Stopped';
 }
 
 /** A one-shot `shared` (e.g. `docker compose up -d`) that already ran reads Ready while not running. */
 function sharedStartLabel(sh) {
-  return sh?.state === 'ready' && !sh.running ? 'Run shared command again' : 'Start shared service';
+  return sh?.state === 'ready' && !sh.running ? 'Run infrastructure command again' : 'Start infrastructure';
 }
 
 /** Plenum-owned process, or anything `shared.stop` can tear down (detached containers, external). */
@@ -2116,8 +2141,8 @@ function sharedCanStop(sh) {
 }
 
 function sharedToggleBtnHTML(sh) {
-  if (sharedCanStop(sh)) return `<button class="iconbtn danger" type="button" data-shared-act="down" title="Stop shared service" aria-label="Stop shared">${iconHTML('stop')}</button>`;
-  if (sh.external) return `<button class="iconbtn" type="button" disabled title="Started outside Plenum — set shared.stop to stop it from here" aria-label="Shared running externally">${iconHTML('stop')}</button>`;
+  if (sharedCanStop(sh)) return `<button class="iconbtn danger" type="button" data-shared-act="down" title="Stop infrastructure" aria-label="Stop infrastructure">${iconHTML('stop')}</button>`;
+  if (sh.external) return `<button class="iconbtn" type="button" disabled title="Started outside Plenum — set shared.stop in lane.yaml to stop it from here" aria-label="Infrastructure running outside Plenum">${iconHTML('stop')}</button>`;
   return sharedStartBtnHTML(sh);
 }
 
@@ -2126,23 +2151,58 @@ function sharedStartBtnHTML(sh) {
   return `<button class="iconbtn primary" type="button" data-shared-act="up" title="${label}" aria-label="${label}">${iconHTML('play')}</button>`;
 }
 
-function sharedRowHTML(b, q) {
-  const sh = b?.shared;
-  if (!sh?.configured) return '';
-  if (q && !'shared'.includes(q) && !String(sh.command || '').toLowerCase().includes(q)) return '';
-  const stateCls = esc(sh.state || 'stopped');
-  const label = sharedStateLabel(sh);
-  const title = sh.external
-    ? 'Shared service is running outside Plenum (ready probes answered).'
-    : (sh.error ? `Shared failed: ${sh.error}` : `Shared: ${sh.command || 'configured'}`);
-  const toggleBtn = sharedToggleBtnHTML(sh);
-  const logOpen = state.runLog?.laneIndex === 'shared';
-  const termBtn = `<button class="iconbtn${logOpen ? ' log-open' : ''}" type="button" data-shared-act="logs" title="Shared terminal" aria-label="Shared terminal" aria-pressed="${logOpen ? 'true' : 'false'}">${iconHTML('terminal-window')}</button>`;
-  return `<div class="lane-row static shared-row" data-shared-row title="${esc(title)}">
-    <span class="mark ${stateCls}">${iconHTML('database')}</span>
-    <span class="lane-main"><span class="name">Shared</span><span class="shared-state ${stateCls}">${esc(label)}</span></span>
-    <span class="shared-acts">${toggleBtn}${termBtn}</span>
+function infraTitle(sh) {
+  const lines = [`Infrastructure · ${sharedStateLabel(sh)}${sh.external ? ' outside Plenum' : ''}`];
+  if (sh.command) lines.push(`Runs: ${sh.command}`);
+  if (sh.error) lines.push(`Error: ${String(sh.error).split('\n')[0]}`);
+  return lines.join('\n');
+}
+
+/** Root of the Lanes tree: the repo's `shared:` infra. One line; its strip matches a lane strip. */
+function infraRowHTML(sh, on, hasKids) {
+  const rs = infraRunState(sh);
+  return `<div class="lane-block infra-root${hasKids ? ' has-kids' : ''}${on ? ' selected' : ''}" data-shared-row>
+    <button class="lane-row infra-row${on ? ' selected' : ''}" type="button" data-infra aria-pressed="${on}" title="${esc(infraTitle(sh))}">
+      <span class="mark infra ${rs}">${iconHTML('plugs-connected')}${runBadgeHTML(rs)}</span>
+      <span class="lane-main"><span class="name">Infrastructure</span><span class="meta ${{ running: 'ok', starting: 'warn', failed: 'bad' }[rs] || ''}">${esc(sharedStateLabel(sh))}</span></span>
+    </button>
+    ${on ? infraRunHTML(sh) : ''}
   </div>`;
+}
+
+function infraRunHTML(sh) {
+  const logOpen = state.runLog?.laneIndex === 'shared';
+  return `<div class="lane-run">
+    ${sharedToggleBtnHTML(sh)}
+    <button class="iconbtn${logOpen ? ' log-open' : ''}" type="button" data-shared-act="logs" title="Infrastructure terminal" aria-label="Infrastructure terminal" aria-pressed="${logOpen ? 'true' : 'false'}">${iconHTML('terminal-window')}</button>
+    <button class="iconbtn" type="button" data-shared-act="details" aria-haspopup="menu" title="Infrastructure details" aria-label="Infrastructure details">${iconHTML('list')}${iconHTML('caret-down', 'sm')}</button>
+  </div>`;
+}
+
+const clip44 = (t) => (String(t).length > 44 ? `${String(t).slice(0, 43)}…` : String(t));
+
+/** We can't know how many services `shared.run` starts — list what Plenum actually checks and runs. */
+function openInfraDetailsMenu(anchor) {
+  const sh = state.board?.shared;
+  if (!sh?.configured) return;
+  const r = anchor.getBoundingClientRect();
+  const { menu, add, addSep } = ctxMenuAt(Math.max(8, r.left), r.bottom + 4);
+  add(`${sharedStateLabel(sh)}${sh.external ? ' · started outside Plenum' : ''}`, () => {}, { icon: 'plugs-connected', disabled: true });
+  if (sh.state === 'failed') add('Show error…', () => openSharedErrorSheet(sh.error), { icon: 'warning-circle', danger: true });
+  const probes = sh.readyProbes || [];
+  if (probes.length) {
+    addSep();
+    for (const p of probes) add(typeof p === 'number' ? `Ready check · port ${p}` : `Ready check · ${clip44(p)}`, () => {}, { icon: 'circle-dashed', disabled: true });
+  }
+  if (sh.command || sh.stopCommand) addSep();
+  if (sh.command) add(`Runs: ${clip44(sh.command)}`, () => {}, { icon: 'play', disabled: true });
+  if (sh.stopCommand) add(`Stops: ${clip44(sh.stopCommand)}`, () => {}, { icon: 'stop', disabled: true });
+  addSep();
+  if (sh.running) add('Restart', () => handleSharedAction('restart'), { icon: 'arrows-clockwise' });
+  else if (!sh.external) add(sharedStartLabel(sh), () => handleSharedAction('up'), { icon: 'play' });
+  add('Open terminal', () => { openRunLog('shared'); paint(); }, { icon: 'terminal-window' });
+  add('Edit in Settings…', () => openSettings('lane'), { icon: 'gear-six' });
+  attachCtxMenu(menu);
 }
 
 function paintPanel() {
@@ -2156,9 +2216,7 @@ function paintPanel() {
   const worktrees = hasManifest
     ? rest.filter((l) => !l.prepared)
     : rest;
-  const markPrimary = primary.alert
-    ? `${iconHTML('warning-circle')}`
-    : `${iconHTML('shield-check')}`;
+  const markPrimary = iconHTML('shield-check');
   const primarySelected = selected === 0;
   const q = state.branchFilter.trim().toLowerCase();
   const matchLane = (l) => !q
@@ -2183,29 +2241,36 @@ function paintPanel() {
       ? ''
       : `<button class="env-link" type="button" data-act="doctor">${iconHTML('gear-six', 'sm')}Set up lane runner</button>`);
   const primarySub = protectedRowSubtitle(primary);
-  const primaryStarting = primary.running && primary.state === 'starting' ? ' starting' : '';
-  const primaryMarkCls = `mark protected${primary.alert ? ' alert' : ''}${primarySub.running ? ' running' : ''}${primaryStarting}`;
+  const primaryRs = laneRunState(primary);
+  const sh = b.shared;
+  const infraVisible = Boolean(sh?.configured) && (!q || 'infrastructure'.includes(q) || 'shared'.includes(q) || String(sh.command || '').toLowerCase().includes(q));
+  const infraOn = infraVisible && infraTargeted(b);
+  const kids = [...(primaryVisible ? [0] : []), ...visibleLanes.map((l) => l.index)];
+  const treeCls = (idx) => (infraVisible ? ` infra-kid${idx === kids.at(-1) ? ' last' : ''}` : '');
+  const primaryStrip = primarySelected && !infraOn;
+  const primaryRowCls = primaryStrip ? ' selected' : (primarySelected ? ' current' : '');
+  const primaryMarkCls = 'mark protected';
   const primaryBlock = primaryVisible
-    ? `<div class="lane-block${primarySelected ? ' selected' : ''}">
-      <button class="lane-row lane-row-two-line${primarySelected ? ' selected' : ''}" type="button" data-lane="0" aria-pressed="${primarySelected}" title="Protected · Root workspace. You still commit and push here; Start works when a lane runner is configured.">
-        <span class="${primaryMarkCls}">${markPrimary}</span>
+    ? `<div class="lane-block${primaryStrip ? ' selected' : ''}${treeCls(0)}">
+      <button class="lane-row lane-row-two-line${primaryRowCls}" type="button" data-lane="0" aria-pressed="${primarySelected}" title="Protected · Root workspace. You still commit and push here; Start works when a lane runner is configured.">
+        <span class="${primaryMarkCls}">${markPrimary}${runBadgeHTML(primaryRs)}</span>
         <span class="lane-stack">
-          <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span>${laneWipHTML(primary)}${laneAgentsHTML(primary)}</span>
+          <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span>${laneWipHTML(primary)}</span>
           <span class="protected-sub" title="${esc(primarySub.title)}">${esc(primarySub.text)}</span>
         </span>
       </button>
-      ${primarySelected ? laneRunHTML(primary) : ''}
+      ${primaryStrip ? laneRunHTML(primary) : ''}
     </div>`
     : '';
-  const sharedRow = sharedRowHTML(b, q);
-  const stripInLanes = (primaryVisible && primarySelected)
+  const sharedRow = infraVisible ? infraRowHTML(sh, infraOn, kids.length > 0) : '';
+  const stripInLanes = infraOn || (primaryVisible && primarySelected)
     || visibleLanes.some((l) => l.index === selected);
   // Keep a reserved empty strip when selection is under Worktrees so Local/Remote stay put.
   const lanesReserve = (primaryBlock || visibleLanes.length) && !stripInLanes
     ? '<div class="lane-run" aria-hidden="true"></div>'
     : '';
   const lanesBody = (primaryBlock || sharedRow || visibleLanes.length)
-    ? `${primaryBlock}${sharedRow}${visibleLanes.map((l) => laneRowHTML(l, b, selected)).join('')}${lanesReserve}`
+    ? `${sharedRow}${primaryBlock}${visibleLanes.map((l) => laneRowHTML(l, b, selected, { infraOn, treeCls: treeCls(l.index) })).join('')}${lanesReserve}`
     : emptyNote(lanesEmpty);
   const laneCount = (primaryVisible ? 1 : 0) + visibleLanes.length;
   const sectionResize = (key) =>
@@ -2228,7 +2293,7 @@ function paintPanel() {
   const worktreesBody = visibleWorktrees.length
     ? visibleWorktrees.map((l) => {
       const isSelected = l.index === selected;
-      return `<button class="lane-row branch-row${isSelected ? ' selected' : ''}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)} · Open as lane via header or right-click">
+      return `<button class="lane-row branch-row${isSelected ? (infraOn ? ' current' : ' selected') : ''}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)} · Open as lane via header or right-click">
         <span class="mark">${iconHTML('git-branch')}</span>
         <span class="lane-main"><span class="name">${esc(l.name)}</span></span>
         ${l.folder ? `<span class="folder">${esc(l.folder)}</span>` : ''}
@@ -2312,6 +2377,7 @@ function paintPanel() {
   el.panel.querySelectorAll('[data-lane]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.selectedLane = Number(btn.dataset.lane);
+      state.infraFor = null;
       paint();
     });
     btn.addEventListener('contextmenu', (e) => {
@@ -2322,11 +2388,13 @@ function paintPanel() {
       if (lane) openLaneCtxMenu(e.clientX, e.clientY, lane);
     });
   });
+  el.panel.querySelector('[data-infra]')?.addEventListener('click', () => targetInfra());
   el.panel.querySelectorAll('[data-shared-act]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      handleSharedAction(btn.dataset.sharedAct);
+      if (btn.dataset.sharedAct === 'details') openInfraDetailsMenu(btn);
+      else handleSharedAction(btn.dataset.sharedAct);
     });
   });
   el.panel.querySelector('[data-shared-row]')?.addEventListener('contextmenu', (e) => {
@@ -2847,15 +2915,6 @@ function editorBtnHTML() {
   return `<button class="iconbtn framed primary" type="button" data-act="editor" title="${esc(tip)}" aria-label="${esc(tip)}">${iconHTML(editorIcon())}</button>`;
 }
 
-/** #89 agent CLIs with a session open in this lane (from board.lanes[].agents). */
-function laneAgentsHTML(l) {
-  const names = l.agents || [];
-  if (!names.length) return '';
-  const who = names.join(', ');
-  const icons = names.map((n) => aiToolPillIconHTML(n) || iconHTML('robot', 'sm')).join('');
-  return `<span class="lane-agents" title="${esc(who)} ${names.length > 1 ? 'are' : 'is'} open in this lane">${icons}</span>`;
-}
-
 /** Run controls on the selected lane in the panel: play/stop · Test · services · logs (and data icon on worktree lanes). */
 function laneRunHTML(l) {
   if (!l.runnable) {
@@ -2907,7 +2966,7 @@ function paintHeader() {
     // #153 dirty pull auto-stashes — no longer block the fact row.
     html = `<div class="head-row">
       <div class="title" title="Primary checkout · ${esc(l.displayPath || l.path)}">
-        ${iconHTML(l.alert ? 'warning-circle' : 'shield-check')}
+        ${iconHTML('shield-check')}
         <h1 title="${esc(l.name)}">${esc(l.name)}</h1>
       </div>
       <div class="facts">
@@ -3412,12 +3471,12 @@ async function handleSharedAction(act) {
     const channel = act === 'down' ? 'shared.down' : (act === 'restart' ? 'shared.restart' : 'shared.up');
     const res = await invoke(channel, { __root: root });
     if (res?.sharedError) {
-      if (state.store.activeId === tabId) openSharedErrorSheet(res.message || 'Shared service failed');
+      if (state.store.activeId === tabId) openSharedErrorSheet(res.message || 'Infrastructure failed');
       refresh().catch(() => {});
       return;
     }
     if (settleBoard(tabId, root, res)) {
-      toast(act === 'down' ? 'Stopped shared service' : (act === 'restart' ? 'Restarted shared service' : 'Shared service ready'), 'ok');
+      toast(act === 'down' ? 'Stopped infrastructure' : (act === 'restart' ? 'Restarted infrastructure' : 'Infrastructure ready'), 'ok');
     }
   } finally {
     endOp(tabId, `shared.${act}`);
@@ -3427,13 +3486,14 @@ async function handleSharedAction(act) {
 function openSharedCtxMenu(x, y) {
   const sh = state.board?.shared;
   if (!sh?.configured) return;
-  const { add, addSep } = ctxMenuAt(x, y);
-  if (sh.external) add('Started outside Plenum', () => {}, { icon: 'database', disabled: true });
-  if (sharedCanStop(sh)) add('Stop shared service', () => handleSharedAction('down'), { icon: 'stop' });
-  if (sh.running) add('Restart shared service', () => handleSharedAction('restart'), { icon: 'arrows-clockwise' });
+  const { menu, add, addSep } = ctxMenuAt(x, y);
+  if (sh.external) add('Started outside Plenum', () => {}, { icon: 'plugs-connected', disabled: true });
+  if (sharedCanStop(sh)) add('Stop infrastructure', () => handleSharedAction('down'), { icon: 'stop' });
+  if (sh.running) add('Restart infrastructure', () => handleSharedAction('restart'), { icon: 'arrows-clockwise' });
   else if (!sh.external) add(sharedStartLabel(sh), () => handleSharedAction('up'), { icon: 'play' });
   addSep();
-  add('Open Shared terminal', () => { openRunLog('shared'); paint(); }, { icon: 'terminal-window' });
+  add('Open infrastructure terminal', () => { openRunLog('shared'); paint(); }, { icon: 'terminal-window' });
+  attachCtxMenu(menu);
 }
 
 function openTextErrorSheet(title, message, eyebrow = 'Lane') {
@@ -3451,12 +3511,12 @@ function openTextErrorSheet(title, message, eyebrow = 'Lane') {
 function openSharedErrorSheet(message) {
   openSheet(`
     <div class="modal" role="dialog" aria-labelledby="shared-err-title">
-      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Shared service</div>
-      <h1 id="shared-err-title">Shared service failed</h1>
-      <pre class="mono" style="max-height:240px;overflow:auto;margin:8px 0 0;padding:8px 10px;background:var(--surface-2);border-radius:var(--radius-sm);white-space:pre-wrap">${esc(message || 'Shared service exited before becoming ready')}</pre>
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Infrastructure</div>
+      <h1 id="shared-err-title">Infrastructure failed</h1>
+      <pre class="mono" style="max-height:240px;overflow:auto;margin:8px 0 0;padding:8px 10px;background:var(--surface-2);border-radius:var(--radius-sm);white-space:pre-wrap">${esc(message || 'Infrastructure exited before becoming ready')}</pre>
       <div class="row-end" style="margin-top:14px">
         <button class="btn" type="button" data-close>Close</button>
-        <button class="btn primary" type="button" data-open-shared-term>${iconHTML('terminal-window', 'sm')}Open Shared terminal</button>
+        <button class="btn primary" type="button" data-open-shared-term>${iconHTML('terminal-window', 'sm')}Open infrastructure terminal</button>
       </div>
     </div>`);
   el.sheetLayer.querySelector('[data-open-shared-term]')?.addEventListener('click', () => {
@@ -3541,7 +3601,7 @@ async function runUp(lane, { force = false } = {}) {
     }
     if (res?.sharedError) {
       refresh().catch(() => {});
-      if (state.store.activeId === tabId) openSharedErrorSheet(res.message || 'Shared service failed');
+      if (state.store.activeId === tabId) openSharedErrorSheet(res.message || 'Infrastructure failed');
       return;
     }
     if (res?.driftError) {
@@ -4549,6 +4609,7 @@ function ctxMenuAt(x, y) {
     const btn = document.createElement('button');
     btn.type = 'button';
     if (danger) btn.className = 'danger';
+    if (dangerOrOpts?.disabled) btn.disabled = true;
     if (iconName) btn.appendChild(icon(iconName));
     else {
       const slot = document.createElement('span');
@@ -5473,8 +5534,8 @@ async function tailLogIntoTerm(view) {
   view.command = data?.command || '';
   const emptyShared = () => {
     const sh = state.board?.shared;
-    if (sh?.external) return 'Shared service is running outside Plenum.\nNo Plenum log output.';
-    return 'No output yet.\nStart Shared or a lane to stream logs here.';
+    if (sh?.external) return 'Infrastructure is running outside Plenum.\nNo Plenum log output.';
+    return 'No output yet.\nStart Infrastructure or a lane to stream logs here.';
   };
   const emptyText = view.laneIndex === 'shared'
     ? emptyShared()
@@ -5604,7 +5665,7 @@ function runLogLaneOptions(cur) {
   const opts = list.map((l) =>
     `<option value="${l.index}"${cur !== 'shared' && Number(l.index) === Number(cur) ? ' selected' : ''}>${esc(l.name)}</option>`);
   if (hasShared) {
-    opts.unshift(`<option value="shared"${cur === 'shared' ? ' selected' : ''}>Shared</option>`);
+    opts.unshift(`<option value="shared"${cur === 'shared' ? ' selected' : ''}>Infrastructure</option>`);
   }
   if (!hasCur && state.runLog?.setupLabel) {
     opts.unshift(`<option value="${cur}" selected>${esc(state.runLog.setupLabel)}</option>`);
@@ -5617,7 +5678,7 @@ function runLogSharedActsHTML(sh) {
   const toggleBtn = sharedToggleBtnHTML(sh);
   const restartBtn = sh.external
     ? ''
-    : `<button class="iconbtn" type="button" data-shared-act="restart" title="Restart shared service" aria-label="Restart shared">${iconHTML('arrows-clockwise')}</button>`;
+    : `<button class="iconbtn" type="button" data-shared-act="restart" title="Restart infrastructure" aria-label="Restart infrastructure">${iconHTML('arrows-clockwise')}</button>`;
   return `<div class="run-log-acts lane-run">${toggleBtn}${restartBtn}</div>`;
 }
 
@@ -7607,7 +7668,7 @@ function lanePageHTML() {
   const shEnvEntries = Object.entries(d.shared?.env || {});
   const shEnvRows = shEnvEntries.length
     ? shEnvEntries.map(([k, v], i) =>
-      `<div class="setup-port-row pair"><input class="input mono" data-lane-sh-env-key="${i}" value="${esc(k)}" placeholder="DB_PORT" aria-label="Shared env key ${i + 1}" /><input class="input mono" data-lane-sh-env-val="${i}" value="${esc(v)}" placeholder="5432" aria-label="Shared env value ${i + 1}" /><button class="iconbtn" type="button" data-lane-sh-env-remove title="Remove" aria-label="Remove shared env ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('')
+      `<div class="setup-port-row pair"><input class="input mono" data-lane-sh-env-key="${i}" value="${esc(k)}" placeholder="DB_PORT" aria-label="Infrastructure env key ${i + 1}" /><input class="input mono" data-lane-sh-env-val="${i}" value="${esc(v)}" placeholder="5432" aria-label="Infrastructure env value ${i + 1}" /><button class="iconbtn" type="button" data-lane-sh-env-remove title="Remove" aria-label="Remove infrastructure env ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('')
     : `<div class="lane-empty">None — shared always runs with a clean environment (never lane env.set).</div>`;
   const svcRows = (d.services || []).map((svc, i) => {
     const mode = svc.mode || 'shared';
@@ -7629,15 +7690,15 @@ function lanePageHTML() {
       ${settingsRow('check-circle', 'test', 'Optional', '', `<input class="input mono" data-lane-field="test" value="${esc(d.test || '')}" placeholder="npm test" aria-label="test" />`, 'Lane Test button / lane.test.')}
       ${settingsRow('gear-six', 'setup', 'On create / Open as lane', '', `<input class="input mono" data-lane-field="setup" value="${esc(d.setup || '')}" placeholder="npm install" aria-label="setup" />`, 'Runs once when preparing a worktree.')}
     </div>
-    <div class="group-head">Shared service<small>Supervised once in Protected; survives lane Stop and skips when ready externally.</small></div>
+    <div class="group-head">Infrastructure<small><span class="mono">shared:</span> in lane.yaml · supervised once in Protected; survives lane Stop and skips when ready externally.</small></div>
     <div class="list">
-      ${settingsRow('database', 'shared.run', 'Optional — Supervised daemon or setup', '', `<input class="input mono" data-lane-field="sharedRun" value="${esc(d.shared?.run || '')}" placeholder="docker compose up db redis" aria-label="shared run" />`, 'Runs in Protected with its own clean environment and log. Survives stopping individual lanes.')}
-      ${settingsRow('check-circle', 'shared.ready', 'Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="sharedReady" value="${esc(d.shared?.readyText || '')}" placeholder="5432, 6379" aria-label="shared ready" />`, 'Comma-separated ports/URLs (or command). Skips starting shared when already answering.')}
-      ${settingsRow('stop', 'shared.stop', 'Optional — Teardown on Stop', '', `<input class="input mono" data-lane-field="sharedStop" value="${esc(d.shared?.stop || '')}" placeholder="docker compose down" aria-label="shared stop" />`, 'Runs after Plenum stops the shared process. Needed when the service outlives it (detached containers) or was started outside Plenum.')}
+      ${settingsRow('plugs-connected', 'shared.run', 'Optional — Supervised daemon or setup', '', `<input class="input mono" data-lane-field="sharedRun" value="${esc(d.shared?.run || '')}" placeholder="docker compose up db redis" aria-label="Infrastructure run command" />`, 'Runs in Protected with its own clean environment and log. Survives stopping individual lanes.')}
+      ${settingsRow('check-circle', 'shared.ready', 'Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="sharedReady" value="${esc(d.shared?.readyText || '')}" placeholder="5432, 6379" aria-label="Infrastructure ready checks" />`, 'Comma-separated ports/URLs (or command). Skips starting infrastructure when already answering.')}
+      ${settingsRow('stop', 'shared.stop', 'Optional — Teardown on Stop', '', `<input class="input mono" data-lane-field="sharedStop" value="${esc(d.shared?.stop || '')}" placeholder="docker compose down" aria-label="Infrastructure stop command" />`, 'Runs after Plenum stops the infrastructure process. Needed when the service outlives it (detached containers) or was started outside Plenum.')}
     </div>
     <div class="col-head">shared.env</div>
     <div class="setup-ports">${shEnvRows}</div>
-    <button class="btn" type="button" data-lane-add-sh-env>${iconHTML('plus', 'sm')}Add shared variable</button>
+    <button class="btn" type="button" data-lane-add-sh-env>${iconHTML('plus', 'sm')}Add infrastructure variable</button>
     <div class="group-head">Ports<small>Base + offset × stored slot. Protected is always slot 0.</small></div>
     <div class="list">
       ${settingsRow('plugs-connected', 'Offset', '', '', `<input class="input mono" data-lane-field="offset" type="number" min="0" value="${esc(d.ports.offset ?? 100)}" aria-label="Port offset" />`, 'Each prepared lane gets a stored slot so adding or removing worktrees never shifts ports.')}
@@ -9674,10 +9735,11 @@ function paletteCommands() {
     { id: 'up', label: 'Start lane', run: () => handleAction('up', lane), when: lane && lane.runnable && !lane.running && (lane.prepared !== false || lane.isPrimary) && !laneDetached(lane) && !boardBisecting() },
     { id: 'down', label: 'Stop lane', run: () => handleAction('down', lane), when: lane && lane.running },
     { id: 'logs', label: 'Show terminal', run: () => handleAction('logs', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
-    { id: 'shared-up', label: 'Shared: Start', run: () => { closePalette(); handleSharedAction('up'); }, when: Boolean(state.board?.shared?.configured && !state.board.shared.running && !state.board.shared.external) },
-    { id: 'shared-down', label: 'Shared: Stop', run: () => { closePalette(); handleSharedAction('down'); }, when: Boolean(state.board?.shared?.configured && state.board.shared.running && !state.board.shared.external) },
-    { id: 'shared-restart', label: 'Shared: Restart', run: () => { closePalette(); handleSharedAction('restart'); }, when: Boolean(state.board?.shared?.configured && !state.board.shared.external) },
-    { id: 'shared-logs', label: 'Shared: Show terminal', run: () => { closePalette(); openRunLog('shared'); paint(); }, when: Boolean(state.board?.shared?.configured) },
+    { id: 'shared-up', label: 'Infrastructure: Start', run: () => { closePalette(); handleSharedAction('up'); }, when: Boolean(state.board?.shared?.configured && !state.board.shared.running && !state.board.shared.external) },
+    { id: 'shared-down', label: 'Infrastructure: Stop', run: () => { closePalette(); handleSharedAction('down'); }, when: Boolean(state.board?.shared?.configured && state.board.shared.running && !state.board.shared.external) },
+    { id: 'shared-restart', label: 'Infrastructure: Restart', run: () => { closePalette(); handleSharedAction('restart'); }, when: Boolean(state.board?.shared?.configured && !state.board.shared.external) },
+    { id: 'shared-go', label: 'Go to Infrastructure', run: () => { closePalette(); targetInfra(); }, when: Boolean(state.board?.shared?.configured) },
+    { id: 'shared-logs', label: 'Infrastructure: Show terminal', run: () => { closePalette(); openRunLog('shared'); paint(); }, when: Boolean(state.board?.shared?.configured) },
     { id: 'test', label: 'Test lane', run: () => handleAction('test', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
     { id: 'repair', label: 'Repair lane', run: () => handleAction('repair', lane), when: lane && !lane.isPrimary && lane.runnable && lane.prepared === false },
     { id: 'reveal', label: REVEAL_LABEL, run: () => handleAction('reveal', lane), when: !!lane },

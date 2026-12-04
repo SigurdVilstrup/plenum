@@ -34,9 +34,11 @@ export function protectedRowSubtitle(lane) {
 
   const modeKey = lane.dataMode && DATA_MODE_COPY[lane.dataMode] ? lane.dataMode : 'shared';
   const mode = DATA_MODE_COPY[modeKey];
-  const running = Boolean(lane.running);
+  const rs = laneRunState(lane);
+  const running = rs === 'running' || rs === 'starting';
   const parts = ['Protected'];
-  if (running) parts.push(lane.state === 'starting' ? 'Starting' : 'Running');
+  // rs is never null here: the !runnable branch returned above.
+  if (rs !== 'stopped') parts.push({ running: 'Running', starting: 'Starting', failed: 'Failed' }[rs]);
   if (mode.label) parts.push(mode.label);
 
   return {
@@ -44,4 +46,24 @@ export function protectedRowSubtitle(lane) {
     title: mode.title,
     running,
   };
+}
+
+/**
+ * Run state shown on every lane row. A process that is alive but failed its
+ * ready check is `failed`, not running — failed always wins.
+ * @returns {'running' | 'starting' | 'failed' | 'stopped' | null} null when the lane can't run.
+ */
+export function laneRunState(lane) {
+  if (!lane?.runnable) return null;
+  if (lane.state === 'failed') return 'failed';
+  if (!lane.running) return 'stopped';
+  return lane.state === 'starting' ? 'starting' : 'running';
+}
+
+/** Infrastructure (`shared:` status) → the same row run states. Ready one-shots and outside-Plenum count as running. */
+export function infraRunState(sh) {
+  if (sh?.state === 'failed') return 'failed';
+  if (sh?.state === 'starting') return 'starting';
+  if (sh?.state === 'ready' || sh?.state === 'external') return 'running';
+  return 'stopped';
 }

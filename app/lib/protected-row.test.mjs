@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { protectedRowSubtitle } from './protected-row.js';
+import { protectedRowSubtitle, laneRunState, infraRunState } from './protected-row.js';
 
 test('without lane.yaml shows calm Git only copy even if running is stale', () => {
   const sub = protectedRowSubtitle({ runnable: false, running: true, dataMode: 'shared' });
@@ -45,4 +45,28 @@ test('omits isolated data label while reserved', () => {
   const active = protectedRowSubtitle({ runnable: true, running: true, dataMode: 'isolated' });
   assert.equal(active.text, 'Protected · Running');
   assert.equal(active.running, true);
+});
+
+test('failed wins over a still-alive process', () => {
+  const lane = { runnable: true, running: true, state: 'failed', dataMode: 'shared' };
+  assert.equal(laneRunState(lane), 'failed');
+  const sub = protectedRowSubtitle(lane);
+  assert.equal(sub.text, 'Protected · Failed · Shared data');
+  assert.equal(sub.running, false);
+});
+
+test('laneRunState covers every row state', () => {
+  assert.equal(laneRunState({ runnable: false, running: true }), null);
+  assert.equal(laneRunState({ runnable: true, running: false, state: 'stopped' }), 'stopped');
+  assert.equal(laneRunState({ runnable: true, running: false, state: 'failed' }), 'failed');
+  assert.equal(laneRunState({ runnable: true, running: true, state: 'starting' }), 'starting');
+  assert.equal(laneRunState({ runnable: true, running: true, state: 'ready' }), 'running');
+});
+
+test('infraRunState maps shared status to row states', () => {
+  assert.equal(infraRunState({ state: 'failed' }), 'failed');
+  assert.equal(infraRunState({ state: 'starting' }), 'starting');
+  assert.equal(infraRunState({ state: 'ready' }), 'running');
+  assert.equal(infraRunState({ state: 'external' }), 'running');
+  assert.equal(infraRunState({ state: 'stopped' }), 'stopped');
 });
