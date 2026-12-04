@@ -11665,7 +11665,7 @@ function openResetSheet(sha, subject, opts = {}) {
           <label class="check"><input type="radio" name="mode" value="keep" /> <span><strong>Keep</strong> — abort if WIP overlaps</span></label>
         </details>
       </div>
-      <div class="list" data-reset-risks></div>
+      <div class="reset-risks" data-reset-risks></div>
       <label class="check" data-hard-unlock hidden><input type="checkbox" name="ack" /> I get it. Hard-reset and discard WIP.</label>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
@@ -11691,7 +11691,7 @@ function openResetSheet(sha, subject, opts = {}) {
     if (lane.isPrimary && (mode === 'soft' || mode === 'mixed' || mode === 'hard')) {
       rows.push('Protected · published soft/mixed/hard may be refused');
     }
-    risks.innerHTML = rows.map((r) => `<div class="list-row compact">${esc(r)}</div>`).join('');
+    risks.innerHTML = rows.map((r) => `<p class="reset-risk">${iconHTML('warning-circle', 'sm')}<span>${esc(r)}</span></p>`).join('');
   };
   form.querySelectorAll('[name=mode], [name=ack]').forEach((n) => n.addEventListener('change', sync));
   sync();

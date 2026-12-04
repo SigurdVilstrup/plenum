@@ -3316,6 +3316,38 @@ a.navitem {
   margin: 4px 0 0;
 }
 
+.reset-risks:empty { display: none; }
+
+.reset-risk {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-muted, var(--ink-subtle));
+}
+
+.reset-risk .icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--warning, var(--ink-subtle));
+}
+
+[data-reset-modes] details {
+  margin-top: 8px;
+}
+
+[data-reset-modes] details > summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+  color: var(--ink-subtle);
+}
+
+[data-reset-modes] details > .check + .check {
+  margin-top: 8px;
+}
+
 .list-row.compact {
   grid-template-columns: 20px 1fr auto;
   min-height: 44px;
