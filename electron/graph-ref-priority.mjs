@@ -55,7 +55,7 @@ export function refPriorityKind(r, ctx = {}) {
   const ahead = Number(ctx.upstreamAhead) || 0;
   const behind = Number(ctx.upstreamBehind) || 0;
   const drifted = ahead > 0 || behind > 0;
-  if (current && r.name === current) return 'current';
+  if (current && !r.remote && r.name === current) return 'current';
   if (r.remote && drifted && upstream && r.name === upstream) return 'driftedRemote';
   if (r.remote) return 'remote';
   if (r.primary) return 'primary';

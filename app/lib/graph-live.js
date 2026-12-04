@@ -268,7 +268,7 @@ export function renderGraph(root, {
       : [];
     const pillOpts = (r) => ({
       running: r.worktree && !r.primary && runningLanes.has(c.lane),
-      current: !!currentBranch && r.name === currentBranch,
+      current: !!currentBranch && !r.tag && !r.remote && r.name === currentBranch,
     });
     const overflowHTML = overflow
       ? `<span class="ref-more">
@@ -334,6 +334,7 @@ export function renderLinearHistory(root, {
   selectedCommit = null,
   currentBranch = null,
   runningLanes = new Set(),
+  refPriority = null,
   gravatar = true,
   columns = null,
 } = {}) {
@@ -376,13 +377,13 @@ export function renderLinearHistory(root, {
     const list = c.refs || [];
     const { shown, overflow, ranked } = visibleRefs(list, {
       currentBranch,
-      priority: defaultGraphRefPriority(),
+      priority: refPriority || defaultGraphRefPriority(),
       max: 3,
     });
     const hidden = overflow ? ranked.filter((r) => !shown.includes(r)) : [];
     const pillOpts = (r) => ({
       running: r.worktree && !r.primary && runningLanes.has(c.lane),
-      current: !!currentBranch && r.name === currentBranch,
+      current: !!currentBranch && !r.tag && !r.remote && r.name === currentBranch,
       readonly: true,
     });
     const overflowHTML = overflow

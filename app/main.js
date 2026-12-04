@@ -8230,6 +8230,7 @@ function bindOverviewList(root = el.branchOverviewBody) {
       selectedCommit: ov.selectedSha,
       currentBranch: laneByIndex(state.selectedLane)?.branch || null,
       runningLanes: new Set((board?.lanes || []).filter((l) => l.running).map((l) => l.index)),
+      refPriority: state.prefs.graphRefPriority,
       gravatar: state.prefs.gravatar !== false,
       columns: graphColumnPrefs(),
     });

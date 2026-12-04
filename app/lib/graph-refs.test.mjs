@@ -28,20 +28,53 @@ test('moveGraphRefPriority swaps neighbors', () => {
   assert.deepEqual(moveGraphRefPriority(cur, 'tag', -1), cur);
 });
 
-test('pins current and fills remaining by priority (tags before locals)', () => {
+test('pins current into visible set while honoring priority display order', () => {
   const refs = [
     { name: 'a', tag: false },
     { name: 'v1', tag: true },
     { name: 'c', tag: false },
   ];
-  const { shown, overflow } = visibleRefs(refs, {
+  const tagsFirst = visibleRefs(refs, {
     max: 2,
     currentBranch: 'c',
     priority: defaultGraphRefPriority(),
   });
-  assert.equal(shown[0].name, 'c');
-  assert.equal(shown[1].name, 'v1');
-  assert.equal(overflow, 1);
+  assert.deepEqual(tagsFirst.shown.map((r) => r.name), ['v1', 'c']);
+  assert.equal(tagsFirst.overflow, 1);
+
+  const currentFirst = visibleRefs(refs, {
+    max: 2,
+    currentBranch: 'c',
+    priority: ['current', 'tag', 'driftedRemote', 'primary', 'worktree', 'local', 'remote'],
+  });
+  assert.deepEqual(currentFirst.shown.map((r) => r.name), ['c', 'v1']);
+  assert.equal(currentFirst.overflow, 1);
+
+  const tight = visibleRefs(refs, {
+    max: 1,
+    currentBranch: 'c',
+    priority: defaultGraphRefPriority(),
+  });
+  assert.deepEqual(tight.shown.map((r) => r.name), ['c']);
+  assert.equal(tight.overflow, 2);
+});
+
+test('does not confuse a tag or remote with the current branch of the same name', () => {
+  const refs = [
+    { name: 'main', tag: true },
+    { name: 'main', tag: false },
+  ];
+  const { shown } = visibleRefs(refs, {
+    max: 2,
+    currentBranch: 'main',
+    upstream: 'origin/main',
+    upstreamAhead: 1,
+    priority: defaultGraphRefPriority(),
+  });
+  assert.equal(shown[0].tag, true);
+  assert.equal(shown[0].driftAhead || 0, 0);
+  assert.equal(shown[1].tag, false);
+  assert.equal(shown[1].driftAhead, 1);
 });
 
 test('puts drift on current tip and never invents a remote pill there', () => {

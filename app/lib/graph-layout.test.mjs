@@ -30,3 +30,61 @@ test('graphColumns: WIP on an up-to-date tip stays straight; diverged base moves
   const m = { id: 'm', lane: 0, parents: ['a'] };
   assert.deepEqual(graphColumns([wip, m, a, b]), [1, 0, 0, 0]);
 });
+
+test('renderGraph and renderLinearHistory order pills by refPriority', async () => {
+  const { renderGraph, renderLinearHistory } = await import('./graph-live.js');
+  const makeRoot = () => {
+    const rowsEl = { innerHTML: '', scrollTop: 0, querySelectorAll: () => [] };
+    return { rowsEl, root: { querySelector: () => rowsEl } };
+  };
+  const commits = [
+    {
+      id: 'abc1234',
+      parents: [],
+      lane: 0,
+      subject: 'Release',
+      author: 'Ada',
+      email: 'ada@example.com',
+      when: '1m',
+      refs: [
+        { name: 'main', primary: true },
+        { name: 'v0.4.15', tag: true },
+      ],
+    },
+  ];
+  const pillNames = (html) => [...html.matchAll(/<span class="ref-name">([^<]+)<\/span>/g)].map((m) => m[1]);
+
+  const g1 = makeRoot();
+  renderGraph(g1.root, {
+    commits,
+    currentBranch: 'main',
+    refPriority: ['tag', 'current', 'driftedRemote', 'primary', 'worktree', 'local', 'remote'],
+    labelsWidth: 240,
+  });
+  assert.deepEqual(pillNames(g1.rowsEl.innerHTML), ['v0.4.15', 'main']);
+
+  const g2 = makeRoot();
+  renderGraph(g2.root, {
+    commits,
+    currentBranch: 'main',
+    refPriority: ['current', 'tag', 'driftedRemote', 'primary', 'worktree', 'local', 'remote'],
+    labelsWidth: 240,
+  });
+  assert.deepEqual(pillNames(g2.rowsEl.innerHTML), ['main', 'v0.4.15']);
+
+  const l1 = makeRoot();
+  renderLinearHistory(l1.root, {
+    commits,
+    currentBranch: 'main',
+    refPriority: ['tag', 'current', 'driftedRemote', 'primary', 'worktree', 'local', 'remote'],
+  });
+  assert.deepEqual(pillNames(l1.rowsEl.innerHTML), ['v0.4.15', 'main']);
+
+  const l2 = makeRoot();
+  renderLinearHistory(l2.root, {
+    commits,
+    currentBranch: 'main',
+    refPriority: ['current', 'tag', 'driftedRemote', 'primary', 'worktree', 'local', 'remote'],
+  });
+  assert.deepEqual(pillNames(l2.rowsEl.innerHTML), ['main', 'v0.4.15']);
+});

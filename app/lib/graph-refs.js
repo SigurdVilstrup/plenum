@@ -56,7 +56,7 @@ export function visibleRefs(refs, opts = {}) {
 
   let list = [...(refs || [])];
   // Lane-level ahead/behind only belongs on the tip that carries the current branch.
-  const onCurrentTip = !!(currentBranch && list.some((r) => !r.tag && r.name === currentBranch));
+  const onCurrentTip = !!(currentBranch && list.some((r) => !r.tag && !r.remote && r.name === currentBranch));
 
   // Hard rule: never show a separate tracking-remote pill when tips match.
   // board.pills already drops same-tip origin/X; also strip sync upstream if present.
@@ -67,7 +67,7 @@ export function visibleRefs(refs, opts = {}) {
   // When drifted, leave origin/X on the commit git put it on (the remote tip).
   // Put ↑↓ on the current branch pill — never fake-glue the remote onto the local tip.
   if (onCurrentTip && drifted && currentBranch) {
-    list = list.map((r) => (r.name === currentBranch
+    list = list.map((r) => (!r.tag && !r.remote && r.name === currentBranch
       ? { ...r, driftAhead: ahead, driftBehind: behind }
       : r));
   } else {
@@ -88,8 +88,9 @@ export function visibleRefs(refs, opts = {}) {
     return String(a.name).localeCompare(String(b.name));
   });
 
-  // Force current + bisect marks into the visible set (facts beat overflow).
-  const cur = currentBranch ? ranked.find((r) => r.name === currentBranch) : null;
+  // Force current + bisect marks into the visible set (facts beat overflow),
+  // while keeping display order governed by `ranked` (Settings → Graph priority).
+  const cur = currentBranch ? ranked.find((r) => !r.tag && !r.remote && r.name === currentBranch) : null;
   const bisects = ranked.filter((r) => r.bisect);
   const pinned = [];
   if (cur) pinned.push(cur);
@@ -98,7 +99,8 @@ export function visibleRefs(refs, opts = {}) {
   }
   const rest = ranked.filter((r) => !pinned.includes(r));
   const room = Math.max(1, Math.round(Number(max) || 1));
-  const shown = [...pinned, ...rest.slice(0, Math.max(0, room - pinned.length))];
+  const keep = new Set([...pinned, ...rest.slice(0, Math.max(0, room - pinned.length))]);
+  const shown = ranked.filter((r) => keep.has(r));
   const overflow = Math.max(0, ranked.length - shown.length);
   return { shown, overflow, ranked };
 }
