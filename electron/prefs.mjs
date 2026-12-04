@@ -25,7 +25,6 @@ export function defaultPrefs() {
     fontPack: 'system',
     editor: 'cursor',
     editorPath: '',
-    openLaneInEditor: true,
     terminal: 'terminal',
     terminalPath: '',
     shellPath: '', // lane terminal shell; '' = the user's login shell
@@ -92,15 +91,16 @@ const ENUMS = {
   cloneProtocol: ['https', 'ssh'],
 };
 const ABS_PATHS = ['editorPath', 'terminalPath', 'shellPath', 'cloneDefaultPath', 'lastCloneDir', 'diffToolPath', 'mergeToolPath'];
-const BOOLS = ['openLaneInEditor', 'reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts'];
+const BOOLS = ['reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts'];
 
 export function getPrefs(userDataDir) {
   const raw = read(userDataDir);
   if (!raw || typeof raw !== 'object') return defaultPrefs();
   const merged = { ...defaultPrefs(), ...raw, warmTabTtlMs: clampTtl(raw.warmTabTtlMs ?? 120_000) };
-  // Drop retired Appearance keys (accent picker / cool-vs-neutral light).
+  // Drop retired keys.
   delete merged.accent;
   delete merged.lightPalette;
+  delete merged.openLaneInEditor;
   if (!ENUMS.chroma.includes(merged.chroma)) merged.chroma = 'muted';
   if (!ENUMS.forcePushMode.includes(merged.forcePushMode)) merged.forcePushMode = 'lease';
   merged.statsFameCategories = normalizeFameCategories(merged.statsFameCategories);

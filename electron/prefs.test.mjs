@@ -33,12 +33,13 @@ test('setPrefs accepts chroma', () => {
   for (const look of ['arcade', 'fairytale', 'studio', 'retro', 'bricks']) assert.equal(setPrefs({ chroma: look }, dir).chroma, look);
 });
 
-test('getPrefs strips retired accent and lightPalette', () => {
+test('getPrefs strips retired accent, lightPalette, and openLaneInEditor', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({
     version: 1,
     accent: 'teal',
     lightPalette: 'neutral',
+    openLaneInEditor: true,
     theme: 'light',
   }));
   const p = getPrefs(dir);
@@ -46,6 +47,7 @@ test('getPrefs strips retired accent and lightPalette', () => {
   assert.equal(p.chroma, 'muted');
   assert.equal('accent' in p, false);
   assert.equal('lightPalette' in p, false);
+  assert.equal('openLaneInEditor' in p, false);
 });
 
 test('setPrefs toggles gravatar', () => {

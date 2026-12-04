@@ -404,7 +404,7 @@ async function setPref(partial, render = true) {
   if ('gravatar' in partial || 'graphColumns' in partial || 'graphRefPriority' in partial) paint();
   // Editor chrome lives on the board / file pane — refresh even while Settings is open
   // so closing Settings (or a later paint) never keeps a stale Cursor/VS Code glyph.
-  if ('editor' in partial || 'editorPath' in partial || 'openLaneInEditor' in partial) {
+  if ('editor' in partial || 'editorPath' in partial) {
     if (!state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
       if (state.board) paintHeader();
       if (state.filePane) paintFilePane(state.filePane);
@@ -4498,6 +4498,10 @@ function openRebaseOntoSheet(lane) {
   });
 }
 
+function openLaneInEditorCheckHTML() {
+  return `<label class="check"><input type="checkbox" name="openInEditor" /> Also open in ${esc(editorName())}</label>`;
+}
+
 async function openLaneFromBranch(branch) {
   const name = String(branch || '').trim();
   if (!name) return;
@@ -4514,13 +4518,16 @@ async function openLaneFromBranch(branch) {
         ${iconHTML('database')}
         <div><strong>Shared data.</strong> Lanes share one local throwaway database by default — not staging or production.</div>
       </div>
+      ${openLaneInEditorCheckHTML()}
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn primary" type="submit">${iconHTML('play', 'sm')}Open as lane</button>
       </div>
     </form>`);
-  el.sheetLayer.querySelector('form').addEventListener('submit', async (e) => {
+  const form = el.sheetLayer.querySelector('form');
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const openInEditor = Boolean(form.querySelector('[name=openInEditor]')?.checked);
     const tabId = beginOp('create', name);
     if (!tabId) { toast('Wait for the current operation to finish'); return; }
     closeSheet();
@@ -4532,7 +4539,7 @@ async function openLaneFromBranch(branch) {
       pushCreateLaneUndo(tabId, created, { newBranch: false });
       if (settleBoard(tabId, root, board, { selectLane: created?.index, enterLane: created?.index })) {
         toast(`Lane ${created?.name || name} opened`, 'ok', { undo: Boolean(created) });
-        if (created && state.prefs.openLaneInEditor !== false) invoke('os.openEditor', created.path).catch(() => {});
+        if (created && openInEditor) invoke('os.openEditor', created.path).catch(() => {});
       }
     } catch { /* toasted */ }
     finally { endOp(tabId, 'create'); }
@@ -4560,9 +4567,10 @@ function openCreateLane(opts = {}) {
         <div><strong>Team step.</strong> Base is <span class="mono">${esc(baseLabel)}</span>${fromHead ? ' (current tip)' : ''}. When that tip moves, this lane shows as behind.</div>
       </div>
       <p class="lede" style="margin:0">Already have a branch? Right-click it → <strong>Checkout branch</strong> or <strong>Open as lane</strong>.</p>
+      ${openLaneInEditorCheckHTML()}
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
-        <button class="btn primary" type="submit">${iconHTML(state.prefs.openLaneInEditor === false ? 'tree-structure' : editorIcon(), 'sm')}${state.prefs.openLaneInEditor === false ? 'Create' : `Create and open in ${editorName()}`}</button>
+        <button class="btn primary" type="submit">${iconHTML('tree-structure', 'sm')}Create</button>
       </div>
     </form>`);
   const form = el.sheetLayer.querySelector('form');
@@ -4579,6 +4587,7 @@ function openCreateLane(opts = {}) {
     e.preventDefault();
     const name = nameInput.value.trim();
     const branch = branchInput.value.trim();
+    const openInEditor = Boolean(form.querySelector('[name=openInEditor]')?.checked);
     const tabId = beginOp('create', name || branch);
     if (!tabId) { toast('Wait for the current operation to finish'); return; }
     const submitBtn = form.querySelector('[type=submit]');
@@ -4593,7 +4602,7 @@ function openCreateLane(opts = {}) {
       pushCreateLaneUndo(tabId, created, { newBranch: true });
       if (settleBoard(tabId, root, board, { selectLane: created?.index, enterLane: created?.index })) {
         toast(`Lane ${created?.name || name} created`, 'ok', { undo: Boolean(created) });
-        if (created && state.prefs.openLaneInEditor !== false) invoke('os.openEditor', created.path).catch(() => {});
+        if (created && openInEditor) invoke('os.openEditor', created.path).catch(() => {});
       }
     } catch { /* toasted */ }
     finally { endOp(tabId, 'create'); }
@@ -6498,9 +6507,8 @@ const SETTINGS_PAGES = {
       </div>
       <div class="group-head">Open with</div>
       <div class="list">
-        ${settingsRow(savedEditorIcon(), 'Editor', '', editorDetail, selectHTML('editor', editorOpts, p.editor, 'Editor'), 'Used for Open in editor and after Create lane. Missing installs stay hidden; Open falls back to another installed editor.')}
+        ${settingsRow(savedEditorIcon(), 'Editor', '', editorDetail, selectHTML('editor', editorOpts, p.editor, 'Editor'), 'Used for Open in editor and “Also open in …” when creating a lane. Missing installs stay hidden; Open falls back to another installed editor.')}
         ${p.editor === 'custom' ? settingsRow('folder-simple', 'Editor path', '', 'Path to an .app or binary', custom('editorPath', '/Applications/Zed.app'), 'Full path Plenum launches when Editor is Other app.') : ''}
-        ${settingsRow('tree-structure', 'Open new lanes in editor', '', 'Right after Create', switchHTML('openLaneInEditor', p.openLaneInEditor, 'Open new lanes in editor'), 'When on, Create also opens that worktree in your editor.')}
         ${settingsRow('terminal-window', 'External terminal', '', 'Palette → Open in terminal', selectHTML('terminal', isWindows ? [['windows-terminal', 'Windows Terminal'], ['cmd', 'Command Prompt'], ['custom', 'Other app…']] : [['terminal', 'Terminal'], ['iterm', 'iTerm'], ['custom', 'Other app…']], isWindows && (p.terminal === 'terminal' || p.terminal === 'iterm') ? 'windows-terminal' : p.terminal, 'Terminal'), 'Which terminal opens a lane folder from the palette.')}
         ${p.terminal === 'custom' ? settingsRow('folder-simple', 'Terminal path', '', isWindows ? 'Path to an .exe' : 'Path to an .app or binary', custom('terminalPath', isWindows ? 'C:\\Windows\\System32\\cmd.exe' : '/Applications/Ghostty.app'), 'Full path Plenum launches when Terminal is Other app.') : ''}
         ${settingsRow('terminal-window', 'Lane shell', '', 'Built-in terminal · applies on next Start', selectHTML('shellPath', shellOptions(p.shellPath), p.shellPath || 'system', 'Lane shell'), 'The shell the built-in lane terminal opens. System default is your login shell.')}
