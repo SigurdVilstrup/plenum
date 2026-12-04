@@ -49,6 +49,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | --- | --- | --- |
 | Start | `play` | |
 | Stop | `stop` | |
+| Restart shared service | `arrows-clockwise` | Context menu + Shared terminal header |
 | Test | `flask` | |
 | Terminal (lane run) | `terminal-window` | |
 | Services menu | `globe-simple` (+ `caret-down`) | |

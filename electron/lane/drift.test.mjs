@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listPendingMigrations, usesSharedData } from './drift.mjs';
+import { applyMigrations, listPendingMigrations, usesSharedData } from './drift.mjs';
 
 function tmpRoot(migrations = ['20260101_a.sql', '20260102_b.sql'], applied = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-drift-'));
@@ -135,5 +135,38 @@ test('listPendingMigrations: scans laneRoot, marker from markerRoot', async () =
   } finally {
     fs.rmSync(primary, { recursive: true, force: true });
     fs.rmSync(lane, { recursive: true, force: true });
+  }
+});
+
+test('listPendingMigrations: data.pending command hook lists stdout lines and surfaces errors', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-drift-cmd-'));
+  try {
+    const clean = await listPendingMigrations({
+      laneRoot: root,
+      manifest: { data: { pending: 'node -e "process.exit(0)"' } },
+    });
+    assert.deepEqual(clean, []);
+
+    const pending = await listPendingMigrations({
+      laneRoot: root,
+      manifest: { data: { pending: 'node -e "console.log(\'20260201_Init\\n20260202_Users\')"' } },
+    });
+    assert.deepEqual(pending, ['20260201_Init', '20260202_Users']);
+
+    await assert.rejects(
+      () => listPendingMigrations({
+        laneRoot: root,
+        manifest: { data: { pending: 'node -e "console.error(\'ef failed\\nline2\'); process.exit(1)"' } },
+      }),
+      (err) => err.code === 'DRIFT_ERROR' && /ef failed/.test(err.message),
+    );
+
+    const applied = await applyMigrations({
+      laneRoot: root,
+      manifest: { data: { apply: 'node -e "console.log(\'applied\')"' } },
+    });
+    assert.equal(applied.ok, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

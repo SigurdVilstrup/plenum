@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import { manifestPath } from '../paths.mjs';
 
-/** Tiny YAML subset: maps, string lists, scalars, `#` comments. Enough for lane.yaml. */
+/** Tiny YAML subset: maps, string/scalar lists, inline arrays, `#` comments. Enough for lane.yaml. */
 function parseYaml(text) {
   const root = {};
   const stack = [{ indent: -1, obj: root }];
@@ -57,15 +57,163 @@ function commentStart(line) {
   return -1;
 }
 
+function splitTopLevelCommas(inner) {
+  const items = [];
+  let cur = '';
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (escaped) {
+      cur += c;
+      escaped = false;
+      continue;
+    }
+    if (c === '\\' && inDouble) {
+      cur += c;
+      escaped = true;
+      continue;
+    }
+    if (c === "'" && !inDouble) {
+      inSingle = !inSingle;
+      cur += c;
+      continue;
+    }
+    if (c === '"' && !inSingle) {
+      inDouble = !inDouble;
+      cur += c;
+      continue;
+    }
+    if (c === ',' && !inSingle && !inDouble) {
+      if (cur.trim() !== '') items.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim() !== '') items.push(cur.trim());
+  return items;
+}
+
 function parseScalar(s) {
   if (s === 'true') return true;
   if (s === 'false') return false;
   if (s === 'null' || s === '~') return null;
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
-    return s.slice(1, -1);
+  if (s.startsWith('[') && s.endsWith(']')) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return [];
+    return splitTopLevelCommas(inner).map((item) => parseScalar(item));
+  }
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    try { return JSON.parse(s); } catch { return s.slice(1, -1); }
+  }
+  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
+    return s.slice(1, -1).replace(/''/g, "'");
   }
   if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
   return s;
+}
+
+export function normalizeReadyList(raw) {
+  if (raw == null || raw === '') return undefined;
+  const arr = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? (raw.includes(',') && !/[;&|]/.test(raw) ? splitTopLevelCommas(raw) : [raw])
+      : [raw];
+  const out = [];
+  for (const item of arr) {
+    if (item == null) continue;
+    if (typeof item === 'number' && Number.isFinite(item)) {
+      out.push(item);
+      continue;
+    }
+    const s = String(item).trim();
+    if (!s) continue;
+    if (/^\d{1,5}$/.test(s)) out.push(Number(s));
+    else out.push(s);
+  }
+  return out.length ? out : undefined;
+}
+
+function normalizeEnvMap(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const key = String(k || '').trim();
+    if (!key || v == null) continue;
+    out[key] = String(v);
+  }
+  return out;
+}
+
+/** Normalize `shared` from string or object `{ run, ready, env, timeout }`. */
+export function normalizeSharedField(raw) {
+  if (raw == null || raw === '') return undefined;
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    return s || undefined;
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const run = typeof raw.run === 'string' ? raw.run.trim() : '';
+  const ready = normalizeReadyList(raw.ready);
+  const env = normalizeEnvMap(raw.env);
+  const timeoutRaw = raw.timeout != null && raw.timeout !== '' ? Number(raw.timeout) : undefined;
+  const timeout = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : undefined;
+  if (!run && !ready?.length) return undefined;
+  return {
+    run,
+    ...(ready ? { ready } : {}),
+    ...(Object.keys(env).length ? { env } : {}),
+    ...(timeout ? { timeout } : {}),
+  };
+}
+
+/** Canonical runtime view of `manifest.shared`, or null when unconfigured. */
+export function sharedConfig(manifest) {
+  const s = manifest?.shared;
+  if (!s) return null;
+  if (typeof s === 'string') {
+    const run = s.trim();
+    return run ? { run, ready: [], env: {}, timeoutMs: 120_000, legacyString: true } : null;
+  }
+  if (typeof s === 'object') {
+    const run = String(s.run || '').trim();
+    const ready = normalizeReadyList(s.ready) || [];
+    const env = normalizeEnvMap(s.env);
+    const timeoutMs = Number.isFinite(Number(s.timeout)) && Number(s.timeout) > 0 ? Number(s.timeout) : 120_000;
+    if (!run && !ready.length) return null;
+    return { run, ready, env, timeoutMs, legacyString: false };
+  }
+  return null;
+}
+
+function normalizeExposeEntry(val) {
+  if (val != null && typeof val === 'object' && !Array.isArray(val)) {
+    const port = Number(val.port);
+    if (!Number.isFinite(port) || port <= 0) return null;
+    const rawScheme = String(val.scheme || '').trim().toLowerCase();
+    const scheme = rawScheme === 'https' ? 'https' : (rawScheme === 'none' || val.link === false ? 'none' : 'http');
+    const link = val.link !== false && scheme !== 'none';
+    if (scheme === 'http' && link) return port;
+    return { port, scheme, link };
+  }
+  const port = Number(val);
+  if (!Number.isFinite(port) || port <= 0) return null;
+  return port;
+}
+
+function normalizeExposeMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim();
+    if (!key) continue;
+    const norm = normalizeExposeEntry(v);
+    if (norm != null) out[key] = norm;
+  }
+  return out;
 }
 
 /**
@@ -89,8 +237,9 @@ export async function loadManifest(filePath) {
   return {
     version: 1,
     setup: raw.setup ?? undefined,
-    shared: raw.shared ?? undefined,
+    shared: normalizeSharedField(raw.shared),
     run: raw.run ?? undefined,
+    ready: normalizeReadyList(raw.ready),
     test: raw.test ?? undefined,
     env: {
       copy: Array.isArray(raw.env?.copy) ? raw.env.copy : [],
@@ -98,13 +247,13 @@ export async function loadManifest(filePath) {
     },
     ports: {
       offset: Number(raw.ports?.offset ?? 0),
-      expose: raw.ports?.expose && typeof raw.ports.expose === 'object' && !Array.isArray(raw.ports.expose)
-        ? raw.ports.expose
-        : {},
+      expose: normalizeExposeMap(raw.ports?.expose),
     },
     services: normalizeServices(raw.services),
     data: {
       migrations: raw.data?.migrations ?? undefined,
+      pending: raw.data?.pending ?? undefined,
+      apply: raw.data?.apply ?? undefined,
       snapshot: raw.data?.snapshot ?? undefined,
     },
   };
@@ -124,24 +273,59 @@ function normalizeServices(services) {
   return out;
 }
 
-/** `{ name: base + offset * laneIndex }` for each ports.expose entry. */
-export function resolvePorts(manifest, laneIndex) {
-  const offset = manifest.ports?.offset ?? 0;
-  const expose = manifest.ports?.expose ?? {};
+/** `{ name: { port, scheme, link } }` for each `ports.expose` entry at `laneIndex`. */
+export function resolvePortSpecs(manifest, laneIndex) {
+  const offset = manifest?.ports?.offset ?? 0;
+  const expose = manifest?.ports?.expose ?? {};
+  const slot = Number(laneIndex) || 0;
   const out = {};
-  for (const [name, base] of Object.entries(expose)) {
-    out[name] = Number(base) + offset * laneIndex;
+  for (const [name, entry] of Object.entries(expose)) {
+    if (entry != null && typeof entry === 'object') {
+      const base = Number(entry.port);
+      const scheme = entry.scheme === 'https' ? 'https' : (entry.scheme === 'none' || entry.link === false ? 'none' : 'http');
+      const link = entry.link !== false && scheme !== 'none';
+      out[name] = { port: base + offset * slot, scheme, link };
+    } else {
+      out[name] = { port: Number(entry) + offset * slot, scheme: 'http', link: true };
+    }
   }
   return out;
 }
 
-/** Stub: replace `{offset}`, `{port.<name>}`, `{lane}` in env.set values. */
+/** `{ name: base + offset * laneIndex }` for each ports.expose entry. */
+export function resolvePorts(manifest, laneIndex) {
+  const specs = resolvePortSpecs(manifest, laneIndex);
+  const out = {};
+  for (const [name, spec] of Object.entries(specs)) {
+    out[name] = spec.port;
+  }
+  return out;
+}
+
+/** `{ name: "${scheme}://127.0.0.1:${port}" }` for browsable `ports.expose` entries only. */
+export function resolveUrls(manifest, laneIndex) {
+  const specs = resolvePortSpecs(manifest, laneIndex);
+  const out = {};
+  for (const [name, spec] of Object.entries(specs)) {
+    if (!spec.link || spec.scheme === 'none') continue;
+    out[name] = `${spec.scheme}://127.0.0.1:${spec.port}`;
+  }
+  return out;
+}
+
+/** Replace `{offset}`, `{port.<name>}`, `{lane}`, `{slot}` in command/env templates. */
 export function renderTemplate(str, ctx) {
   if (typeof str !== 'string') return str;
   return str
     .replaceAll('{offset}', String(ctx.offset ?? ''))
     .replaceAll('{lane}', String(ctx.lane ?? ''))
-    .replace(/\{port\.([^}]+)\}/g, (_, name) => String(ctx.port?.[name] ?? ctx.ports?.[name] ?? ''));
+    .replaceAll('{slot}', String(ctx.slot ?? ctx.lane ?? ''))
+    .replace(/\{port\.([^}]+)\}/g, (_, name) => String(ctx.port?.[name] ?? ctx.ports?.[name] ?? ''))
+    .replace(/\{ports\.([^}]+)\}/g, (_, name) => String(ctx.ports?.[name] ?? ctx.port?.[name] ?? ''));
+}
+
+function dumpInlineArray(arr) {
+  return `[${arr.map((v) => (typeof v === 'number' ? String(v) : yamlScalar(v))).join(', ')}]`;
 }
 
 /**
@@ -153,8 +337,27 @@ export function renderTemplate(str, ctx) {
 export function dumpManifest(m) {
   const lines = [`version: ${m.version ?? 1}`];
   if (m.setup) lines.push(`setup: ${yamlScalar(m.setup)}`);
-  if (m.shared) lines.push(`shared: ${yamlScalar(m.shared)}`);
+  if (typeof m.shared === 'string' && m.shared) {
+    lines.push(`shared: ${yamlScalar(m.shared)}`);
+  } else if (m.shared && typeof m.shared === 'object') {
+    lines.push('shared:');
+    if (m.shared.run) lines.push(`  run: ${yamlScalar(m.shared.run)}`);
+    if (Array.isArray(m.shared.ready) && m.shared.ready.length) {
+      lines.push(`  ready: ${dumpInlineArray(m.shared.ready)}`);
+    }
+    if (m.shared.timeout) lines.push(`  timeout: ${Number(m.shared.timeout)}`);
+    const shEnv = m.shared.env && typeof m.shared.env === 'object' ? m.shared.env : {};
+    if (Object.keys(shEnv).length) {
+      lines.push('  env:');
+      for (const [k, v] of Object.entries(shEnv)) {
+        lines.push(`    ${k}: ${yamlScalar(v)}`);
+      }
+    }
+  }
   if (m.run) lines.push(`run: ${yamlScalar(m.run)}`);
+  if (Array.isArray(m.ready) && m.ready.length) {
+    lines.push(`ready: ${dumpInlineArray(m.ready)}`);
+  }
   if (m.test) lines.push(`test: ${yamlScalar(m.test)}`);
   const copy = m.env?.copy || [];
   const set = m.env?.set && typeof m.env.set === 'object' && !Array.isArray(m.env.set) ? m.env.set : {};
@@ -173,7 +376,14 @@ export function dumpManifest(m) {
   lines.push(`  offset: ${m.ports?.offset ?? 100}`);
   lines.push('  expose:');
   for (const [k, v] of Object.entries(m.ports?.expose || {})) {
-    lines.push(`    ${k}: ${v}`);
+    if (v != null && typeof v === 'object') {
+      lines.push(`    ${k}:`);
+      lines.push(`      port: ${Number(v.port)}`);
+      if (v.scheme && v.scheme !== 'http') lines.push(`      scheme: ${yamlScalar(v.scheme)}`);
+      if (v.link === false) lines.push('      link: false');
+    } else {
+      lines.push(`    ${k}: ${v}`);
+    }
   }
   const services = m.services && typeof m.services === 'object' ? m.services : {};
   const svcNames = Object.keys(services);
@@ -188,10 +398,14 @@ export function dumpManifest(m) {
     }
   }
   const migrations = m.data?.migrations;
+  const pending = m.data?.pending;
+  const apply = m.data?.apply;
   const dataSnap = m.data?.snapshot;
-  if (migrations || dataSnap) {
+  if (migrations || pending || apply || dataSnap) {
     lines.push('data:');
     if (migrations) lines.push(`  migrations: ${yamlScalar(migrations)}`);
+    if (pending) lines.push(`  pending: ${yamlScalar(pending)}`);
+    if (apply) lines.push(`  apply: ${yamlScalar(apply)}`);
     if (dataSnap) lines.push(`  snapshot: ${yamlScalar(dataSnap)}`);
   }
   return `${lines.join('\n')}\n`;
@@ -239,9 +453,7 @@ export async function getManifest(repoPath) {
 
 /**
  * Normalize a form/API object into loadManifest shape, then dump + validate via acceptManifest.
- * @param {string} repoPath
  * @param {object} obj
- * @param {(repoPath: string, yaml: string, opts?: object) => Promise<string>} accept
  */
 export function normalizeManifestInput(obj) {
   const raw = obj && typeof obj === 'object' ? obj : {};
@@ -252,8 +464,9 @@ export function normalizeManifestInput(obj) {
   return {
     version: 1,
     setup: raw.setup || undefined,
-    shared: raw.shared || undefined,
+    shared: normalizeSharedField(raw.shared),
     run: raw.run || undefined,
+    ready: normalizeReadyList(raw.ready),
     test: raw.test || undefined,
     env: {
       copy: Array.isArray(envIn.copy) ? envIn.copy.map(String).filter(Boolean) : [],
@@ -263,17 +476,13 @@ export function normalizeManifestInput(obj) {
     },
     ports: {
       offset: Number(portsIn.offset ?? 100),
-      expose: portsIn.expose && typeof portsIn.expose === 'object' && !Array.isArray(portsIn.expose)
-        ? Object.fromEntries(
-          Object.entries(portsIn.expose)
-            .filter(([k, v]) => k && v != null && v !== '')
-            .map(([k, v]) => [k, Number(v)]),
-        )
-        : {},
+      expose: normalizeExposeMap(portsIn.expose),
     },
     services: servicesIn,
     data: {
       migrations: dataIn.migrations || undefined,
+      pending: dataIn.pending || undefined,
+      apply: dataIn.apply || undefined,
       snapshot: dataIn.snapshot || undefined,
     },
   };

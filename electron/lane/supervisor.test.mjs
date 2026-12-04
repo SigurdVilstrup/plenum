@@ -553,7 +553,7 @@ test('down terminates spawned descendant processes cleanly', async () => {
   }
 });
 
-test('failing shared command aborts run even with semicolon operators in run', async () => {
+test('failing shared command aborts run and rejects with SHARED_ERROR', async () => {
   const { root, wt } = await fixture();
   const leaked = path.join(root, 'leaked.txt');
   try {
@@ -566,11 +566,254 @@ test('failing shared command aborts run even with semicolon operators in run', a
         '',
       ].join('\n'),
     );
-    await supervisor.up(root, 1);
-    await new Promise((r) => setTimeout(r, 250));
+    await assert.rejects(() => supervisor.up(root, 1), { code: 'SHARED_ERROR' });
     assert.equal(fs.existsSync(leaked), false, 'run must not execute when shared fails');
   } finally {
+    await supervisor.sharedDown(root).catch(() => {});
     await supervisor.down(root, 1).catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('supervised shared runs long-lived in primary with clean env, waits for ready, and survives lane down', async () => {
+  const { root, wt } = await fixture();
+  const wt2 = path.join(os.tmpdir(), `ovl-sup-wt2-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  const net = await import('node:net');
+  const srv = net.createServer();
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const sharedPort = srv.address().port;
+  await new Promise((r) => srv.close(r));
+
+  const sharedEnvOut = path.join(root, 'shared-env.json');
+  const sharedScript = path.join(root, 'shared-srv.cjs');
+  fs.writeFileSync(
+    sharedScript,
+    [
+      "const net = require('net'), fs = require('fs');",
+      `fs.writeFileSync(${JSON.stringify(sharedEnvOut)}, JSON.stringify({ lane: process.env.PLENUM_LANE || null, offset: process.env.PLENUM_OFFSET || null, appVar: process.env.APP_ONLY || null, shVar: process.env.SHARED_ONLY || null }));`,
+      `const s = net.createServer(); setTimeout(() => s.listen(${sharedPort}, '127.0.0.1'), 120);`,
+      'setInterval(() => {}, 1000);',
+    ].join('\n'),
+  );
+
+  try {
+    sh(['worktree', 'add', '-b', 'feat/two', wt2], root);
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        'shared:',
+        `  run: node ${JSON.stringify(sharedScript)}`,
+        `  ready: [${sharedPort}]`,
+        '  env:',
+        '    SHARED_ONLY: yes',
+        'run: node -e "setInterval(()=>{}, 1000)"',
+        'env:',
+        '  set:',
+        '    APP_ONLY: lane-{slot}',
+        'ports:',
+        '  offset: 100',
+        '  expose:',
+        '    web: 16001',
+        '',
+      ].join('\n'),
+    );
+
+    // Simulate a CLI run from inside a lane terminal: lane vars must not reach shared.
+    Object.assign(process.env, { PLENUM_LANE: '7', PLENUM_OFFSET: '700', APP_ONLY: 'lane-7' });
+    // Concurrent start of two lanes must spawn shared only once and wait for ready port.
+    const [u1, u2] = await Promise.all([supervisor.up(root, 1), supervisor.up(root, 2)]);
+    assert.equal(u1.running, true);
+    assert.equal(u2.running, true);
+    assert.notEqual(u1.portSlot, u2.portSlot);
+
+    const shStatus = await supervisor.sharedStatus(root);
+    assert.equal(shStatus.running, true);
+    assert.equal(shStatus.ready, true);
+    assert.equal(shStatus.state, 'ready');
+
+    const envSeen = JSON.parse(fs.readFileSync(sharedEnvOut, 'utf8'));
+    assert.equal(envSeen.lane, null);
+    assert.equal(envSeen.offset, null);
+    assert.equal(envSeen.appVar, null);
+    assert.equal(envSeen.shVar, 'yes');
+
+    // Stopping lane 1 must leave shared and lane 2 alive.
+    await supervisor.down(root, 1);
+    assert.equal((await supervisor.sharedStatus(root)).running, true);
+    assert.equal(supervisor.getProc(root, 2)?.running, true);
+  } finally {
+    for (const k of ['PLENUM_LANE', 'PLENUM_OFFSET', 'APP_ONLY']) delete process.env[k];
+    await supervisor.down(root, 1).catch(() => {});
+    await supervisor.down(root, 2).catch(() => {});
+    await supervisor.sharedDown(root).catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(wt2, { recursive: true, force: true });
+  }
+});
+
+test('supervised shared skips spawn when ready ports already answer externally', async () => {
+  const { root, wt } = await fixture();
+  const net = await import('node:net');
+  const srv = net.createServer();
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const extPort = srv.address().port;
+  const ranMarker = path.join(root, 'should-not-run.txt');
+  try {
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        'shared:',
+        `  run: node -e "require('fs').writeFileSync(${JSON.stringify(ranMarker)}, '1')"`,
+        `  ready: [${extPort}]`,
+        'run: node -e "setInterval(()=>{}, 1000)"',
+        '',
+      ].join('\n'),
+    );
+    await supervisor.up(root, 1);
+    assert.equal(fs.existsSync(ranMarker), false);
+    const st = await supervisor.sharedStatus(root, null, { probeExternal: true });
+    assert.equal(st.external, true);
+    assert.equal(st.state, 'external');
+  } finally {
+    await supervisor.down(root, 1).catch(() => {});
+    await new Promise((r) => srv.close(r));
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('removing earlier worktree preserves running lane pid, log, and stored port slot', async () => {
+  const { root, wt } = await fixture();
+  const wt2 = path.join(os.tmpdir(), `ovl-sup-wt2-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  try {
+    sh(['worktree', 'add', '-b', 'feat/two', wt2], root);
+    const u2 = await supervisor.up(root, 2);
+    const slotBefore = u2.portSlot;
+    const pidBefore = u2.pid;
+    const logBefore = supervisor.logPathFor(root, 2);
+
+    // Remove worktree 1 (wt) directly with git; wt2 shifts from index 2 to index 1.
+    sh(['worktree', 'remove', '--force', wt], root);
+    const pAfter = supervisor.getProc(root, 1);
+    assert.equal(pAfter?.pid, pidBefore);
+    assert.equal(pAfter?.running, true);
+    assert.equal(pAfter?.portSlot, slotBefore);
+    assert.equal(supervisor.logPathFor(root, 1), logBefore);
+  } finally {
+    await supervisor.down(root, wt2).catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(wt2, { recursive: true, force: true });
+  }
+});
+
+test('board load stops a lane whose worktree was removed while running, then frees its slot', async () => {
+  const { root, wt } = await fixture();
+  try {
+    const u = await supervisor.up(root, 1);
+    assert.ok(alive(u.pid));
+    sh(['worktree', 'remove', '--force', wt], root);
+    await loadBoard(root);
+    for (let i = 0; i < 70 && alive(u.pid); i += 1) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(alive(u.pid), false);
+    await loadBoard(root);
+    const reg = JSON.parse(fs.readFileSync(supervisor.registryPathFor(root), 'utf8'));
+    assert.equal(Object.keys(reg.slots).length, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('up checks port availability (PORT_IN_USE) and reassignSlot moves non-primary lane', async () => {
+  const { root, wt } = await fixture();
+  const net = await import('node:net');
+  const srv = net.createServer();
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const busyPort = srv.address().port;
+  try {
+    await supervisor.ensurePortSlot(root, wt, { checkFree: false });
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        'run: node -e "setInterval(()=>{}, 1000)"',
+        'ports:',
+        '  offset: 100',
+        '  expose:',
+        `    web: ${busyPort - 100}`,
+        '',
+      ].join('\n'),
+    );
+    await assert.rejects(() => supervisor.up(root, 1), (err) => err.code === 'PORT_IN_USE' && err.canReassign === true);
+    const moved = await supervisor.reassignSlot(root, 1);
+    assert.notEqual(moved.portSlot, 1);
+    const started = await supervisor.up(root, 1);
+    assert.equal(started.portSlot, moved.portSlot);
+  } finally {
+    await supervisor.down(root, 1).catch(() => {});
+    await new Promise((r) => srv.close(r));
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('lane ready probe tracks starting -> ready and up({ wait: true }) awaits it', async () => {
+  const { root, wt } = await fixture();
+  const net = await import('node:net');
+  const probeSrv = net.createServer();
+  await new Promise((r) => probeSrv.listen(0, '127.0.0.1', r));
+  const basePort = probeSrv.address().port - 100;
+  await new Promise((r) => probeSrv.close(r));
+  const script = path.join(wt, 'delayed-web.cjs');
+  fs.writeFileSync(
+    script,
+    `const net = require('net'); const s = net.createServer(); setTimeout(() => s.listen(${basePort + 100}, '127.0.0.1'), 220); setInterval(()=>{}, 1000);`,
+  );
+  try {
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        `run: node ${JSON.stringify(script)}`,
+        'ready: ["{port.web}"]',
+        'ports:',
+        '  offset: 100',
+        '  expose:',
+        `    web: ${basePort}`,
+        '',
+      ].join('\n'),
+    );
+    const initial = await supervisor.up(root, 1);
+    assert.equal(initial.state, 'starting');
+    assert.equal(initial.ready, false);
+    const ready = await supervisor.up(root, 1, { wait: true });
+    assert.equal(ready.state, 'ready');
+    assert.equal(ready.ready, true);
+  } finally {
+    await supervisor.down(root, 1).catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('v1 index-keyed registry keeps a live lane tracked after upgrade', async () => {
+  const { root, wt } = await fixture();
+  const child = (await import('node:child_process')).spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)'], { stdio: 'ignore' });
+  try {
+    fs.mkdirSync(path.dirname(supervisor.registryPathFor(root)), { recursive: true });
+    fs.writeFileSync(supervisor.registryPathFor(root), JSON.stringify({ root, lanes: { 1: { pid: child.pid, command: 'x' } } }));
+    const p = supervisor.getProc(root, wt);
+    assert.equal(p?.pid, child.pid);
+    assert.equal(p?.running, true);
+    assert.equal(p?.portSlot, 1);
+  } finally {
+    child.kill();
+    fs.rmSync(supervisor.registryPathFor(root), { force: true });
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(wt, { recursive: true, force: true });
   }

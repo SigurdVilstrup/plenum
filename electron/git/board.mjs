@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { git, gitOk } from './run.mjs';
 import { loadManifest } from '../lane/manifest.mjs';
 import { laneStatus } from '../lane/status.mjs';
-import { getProc, getLastTest } from '../lane/supervisor.mjs';
+import { getProc, getLastTest, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
 import { runningAgents, agentsInLane } from '../lane/agents.mjs';
 import { assignColumns } from './graph-columns.mjs';
 import { BASELINE_KEY, LEGACY_TEAM_BRANCH_KEY, TEAM_BRANCH_KEY, manifestPath } from '../paths.mjs';
@@ -157,9 +157,9 @@ export async function listWorktrees(repoPath) {
 export function resolvePortSlot(trees, manifest, laneIndex, { includeIndex = null } = {}) {
   const idx = Number(laneIndex);
   if (idx <= 0) return 0;
-  if (!manifest || !Array.isArray(trees) || !trees[idx]) return idx;
+  if (!manifest || !Array.isArray(trees) || !trees[idx]) return null;
   const targetPrepared = includeIndex === idx || isLanePrepared(manifest, trees[idx].path, false);
-  if (!targetPrepared) return idx;
+  if (!targetPrepared) return null;
   let slot = 0;
   for (let i = 1; i <= idx && i < trees.length; i += 1) {
     if (i === includeIndex || isLanePrepared(manifest, trees[i].path, false)) {
@@ -967,6 +967,10 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     git(['stash', 'list', '--format=%gd%x1f%cr%x1f%s'], top).catch(() => ''),
     readLocalConfig(top),
   ]);
+  const [slotMap, shared] = await Promise.all([
+    syncBoardSlots(top, trees, manifest),
+    sharedStatus(top, manifest, { probeExternal: true }),
+  ]);
   const snapHas = (name) => Boolean(name) && (refSnap.remotes.has(name) || refSnap.locals.has(name));
   let teamInfo;
   const ov1 = localCfg.teamOverridePrimary;
@@ -1147,8 +1151,13 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       alert,
       agents: agentsInLane(tree.path, agents, treePaths),
       prepared: isLanePrepared(manifest, tree.path, index === 0),
-      ...laneStatus(manifest, index, getProc(top, index), getLastTest(top, index), {
-        portSlot: resolvePortSlot(trees, manifest, index),
+      ...laneStatus(manifest, index, getProc(top, tree.path), getLastTest(top, tree.path), {
+        portSlot: (() => {
+          let canon = path.resolve(tree.path);
+          try { canon = fs.realpathSync.native(canon); } catch { /* keep resolved */ }
+          if (slotMap.has(canon)) return slotMap.get(canon);
+          return index === 0 ? 0 : null;
+        })(),
       }),
     };
   });
@@ -1267,6 +1276,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     teamRef,
     baselines: extraBaselines,
     hasManifest: Boolean(manifest),
+    shared,
     manifestSummary: manifest
       ? {
         run: manifest.run || '',

@@ -17,6 +17,8 @@ const ALLOWED = new Set([
   'lane.conflictStage', 'lane.conflictContinue', 'lane.conflictAbort', 'lane.conflictSkip',
   'lane.stash', 'lane.stashPop', 'lane.stashApply', 'lane.stashDrop', 'lane.stashClear', 'lane.stashShow',
   'lane.up', 'lane.down', 'lane.test', 'lane.status', 'lane.logs', 'lane.clearLogs',
+  'lane.applyMigrations', 'lane.reassignSlot',
+  'shared.up', 'shared.down', 'shared.restart', 'shared.status', 'shared.logs', 'shared.clearLogs',
   'term.attach', 'term.status', 'term.write', 'term.resize',
   'tag.create', 'tag.delete', 'tag.push', 'tag.signingAvailable',
   'remote.list', 'remote.add', 'remote.rename', 'remote.setUrl', 'remote.remove',

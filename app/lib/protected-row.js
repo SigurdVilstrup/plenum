@@ -36,7 +36,7 @@ export function protectedRowSubtitle(lane) {
   const mode = DATA_MODE_COPY[modeKey];
   const running = Boolean(lane.running);
   const parts = ['Protected'];
-  if (running) parts.push('Running');
+  if (running) parts.push(lane.state === 'starting' ? 'Starting' : 'Running');
   if (mode.label) parts.push(mode.label);
 
   return {

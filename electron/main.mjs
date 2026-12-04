@@ -788,10 +788,12 @@ ipcMain.handle('git.identity.get', () => getIdentity(activePath()));
 ipcMain.handle('git.identity.set', (_e, payload) => setIdentity(activePath(), payload || {}));
 ipcMain.handle('lane.remove', (_e, ...args) => withMutatedRoot(async (root, idx, opts) => {
   const { lane } = await resolveLaneContext(root, idx);
-  if (lane) terminal.markStopping(root, idx);
+  if (lane) terminal.markStopping(root, lane.path);
   const board = await ops.removeLane(root, idx, opts);
-  terminal.destroy(root, idx);
-  if (lane) undo.rememberLane(root, lane);
+  if (lane) {
+    terminal.destroy(root, lane.path);
+    undo.rememberLane(root, lane);
+  }
   return board;
 }, ...args));
 ipcMain.handle('lane.commit', (_e, ...args) => withMutatedRoot(ops.commitLane, ...args));
@@ -970,6 +972,9 @@ ipcMain.handle('submodule.deinit', (_e, ...args) => withMutatedRoot((root, idx, 
 terminal.setEmitter((event, payload) => {
   try { win?.webContents.send(event, payload); } catch { /* window gone */ }
 });
+supervisor.setStatusListener((changedRoot, reason) => {
+  try { win?.webContents.send('repo.changed', { root: changedRoot, reason }); } catch { /* window gone */ }
+});
 let ptyFallbackNoted = false;
 ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
   try {
@@ -985,10 +990,54 @@ ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
     }
     return boardCoord.load(root, { tier: 'light' });
   } catch (e) {
-    if (e.code === 'DRIFT') return { drift: true, pending: e.pending ?? [] };
+    if (e.code === 'DRIFT') return { drift: true, pending: e.pending ?? [], canApply: Boolean(e.canApply) };
+    if (e.code === 'DRIFT_ERROR') return { driftError: true, message: e.message || String(e) };
+    if (e.code === 'PORT_IN_USE') {
+      return {
+        portInUse: true,
+        conflicts: e.conflicts ?? [],
+        isPrimary: Boolean(e.isPrimary),
+        canReassign: Boolean(e.canReassign),
+        message: e.message || String(e),
+      };
+    }
+    if (e.code === 'SHARED_ERROR') return { sharedError: true, message: e.message || String(e) };
     throw e;
   }
 }, ...args));
+ipcMain.handle('lane.applyMigrations', (_e, ...args) => withRoot(async (root, idx) => {
+  await supervisor.applyLaneMigrations(root, idx);
+  return boardCoord.load(root, { tier: 'light' });
+}, ...args));
+ipcMain.handle('lane.reassignSlot', (_e, ...args) => withRoot(async (root, idx) => {
+  await supervisor.reassignSlot(root, idx);
+  return boardCoord.load(root, { tier: 'light' });
+}, ...args));
+ipcMain.handle('shared.up', (_e, ...args) => withRoot(async (root, opts) => {
+  try {
+    await supervisor.sharedUp(root, opts || {});
+    return boardCoord.load(root, { tier: 'light' });
+  } catch (e) {
+    if (e.code === 'SHARED_ERROR') return { sharedError: true, message: e.message || String(e) };
+    throw e;
+  }
+}, ...args));
+ipcMain.handle('shared.down', (_e, ...args) => withRoot(async (root) => {
+  await supervisor.sharedDown(root);
+  return boardCoord.load(root, { tier: 'light' });
+}, ...args));
+ipcMain.handle('shared.restart', (_e, ...args) => withRoot(async (root) => {
+  try {
+    await supervisor.sharedRestart(root);
+    return boardCoord.load(root, { tier: 'light' });
+  } catch (e) {
+    if (e.code === 'SHARED_ERROR') return { sharedError: true, message: e.message || String(e) };
+    throw e;
+  }
+}, ...args));
+ipcMain.handle('shared.status', (_e, ...args) => withRoot((root) => supervisor.sharedStatus(root, null, { probeExternal: true }), ...args));
+ipcMain.handle('shared.logs', (_e, ...args) => withRoot((root) => supervisor.readSharedLogs(root), ...args));
+ipcMain.handle('shared.clearLogs', (_e, ...args) => withRoot((root) => supervisor.clearSharedLogs(root), ...args));
 ipcMain.handle('lane.down', (_e, ...args) => withRoot(async (root, idx) => {
   terminal.markStopping(root, idx);
   await supervisor.down(root, idx);

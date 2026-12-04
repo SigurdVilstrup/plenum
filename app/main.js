@@ -1062,7 +1062,7 @@ function endOp(tabId, act) {
 }
 
 /** These acts show busy on the action button itself — no floating graph bar. */
-const INLINE_BUSY_ACTS = new Set(['up', 'down', 'test', 'stash', 'stashPop', 'stashApply', 'stashDrop', 'stashClear', 'commit', 'stage', 'unstage', 'pull', 'push', 'forcePush']);
+const INLINE_BUSY_ACTS = new Set(['shared.up', 'shared.down', 'shared.restart', 'up', 'down', 'test', 'stash', 'stashPop', 'stashApply', 'stashDrop', 'stashClear', 'commit', 'stage', 'unstage', 'pull', 'push', 'forcePush']);
 
 function paintOpBusy() {
   const host = el.graph || el.main || document.body;
@@ -2076,8 +2076,8 @@ function laneWipHTML(l) {
 function laneRowHTML(l, b, selected) {
   const enter = state.enteringLanes.has(l.index) ? ' enter' : '';
   const flash = state.flashMarks.has(l.index) ? ' flash' : '';
-  const run = l.running ? ' running' : '';
-  const runTitle = l.running ? ' Running.' : '';
+  const run = l.running ? (l.state === 'starting' ? ' running starting' : ' running') : '';
+  const runTitle = l.running ? (l.state === 'starting' ? ' Starting…' : ' Running.') : '';
   let mark;
   if (l.readiness === 'working') mark = `<span class="mark working${flash}${run}" title="Working: uncommitted changes.${runTitle}"><i></i></span>`;
   else if (l.readiness === 'safe') mark = `<span class="mark safe${flash}${run}" title="Safe to remove: merged, tree clean.${runTitle}">${iconHTML('check-circle')}</span>`;
@@ -2093,6 +2093,48 @@ function laneRowHTML(l, b, selected) {
       ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneWipHTML(l)}${laneAgentsHTML(l)}</span>${folder}
     </button>
     ${isSelected ? laneRunHTML(l) : ''}
+  </div>`;
+}
+
+function sharedStateLabel(sh) {
+  if (!sh?.configured) return '';
+  if (sh.state === 'starting') return 'Starting…';
+  if (sh.state === 'external') return 'External';
+  if (sh.state === 'ready') return 'Ready';
+  if (sh.state === 'failed') return 'Failed';
+  return 'Stopped';
+}
+
+/** A one-shot `shared` (e.g. `docker compose up -d`) that already ran reads Ready while not running. */
+function sharedStartLabel(sh) {
+  return sh?.state === 'ready' && !sh.running ? 'Run shared command again' : 'Start shared service';
+}
+
+function sharedStartBtnHTML(sh) {
+  const label = sharedStartLabel(sh);
+  return `<button class="iconbtn primary" type="button" data-shared-act="up" title="${label}" aria-label="${label}">${iconHTML('play')}</button>`;
+}
+
+function sharedRowHTML(b, q) {
+  const sh = b?.shared;
+  if (!sh?.configured) return '';
+  if (q && !'shared'.includes(q) && !String(sh.command || '').toLowerCase().includes(q)) return '';
+  const stateCls = esc(sh.state || 'stopped');
+  const label = sharedStateLabel(sh);
+  const title = sh.external
+    ? 'Shared service is running outside Plenum (ready probes answered).'
+    : (sh.error ? `Shared failed: ${sh.error}` : `Shared: ${sh.command || 'configured'}`);
+  const toggleBtn = sh.external
+    ? `<button class="iconbtn" type="button" disabled title="Started outside Plenum — manage externally" aria-label="Shared running externally">${iconHTML('stop')}</button>`
+    : sh.running
+      ? `<button class="iconbtn danger" type="button" data-shared-act="down" title="Stop shared service" aria-label="Stop shared">${iconHTML('stop')}</button>`
+      : sharedStartBtnHTML(sh);
+  const logOpen = state.runLog?.laneIndex === 'shared';
+  const termBtn = `<button class="iconbtn${logOpen ? ' log-open' : ''}" type="button" data-shared-act="logs" title="Shared terminal" aria-label="Shared terminal" aria-pressed="${logOpen ? 'true' : 'false'}">${iconHTML('terminal-window')}</button>`;
+  return `<div class="lane-row static shared-row" data-shared-row title="${esc(title)}">
+    <span class="mark ${stateCls}">${iconHTML('database')}</span>
+    <span class="lane-main"><span class="name">Shared</span><span class="shared-state ${stateCls}">${esc(label)}</span></span>
+    <span class="shared-acts">${toggleBtn}${termBtn}</span>
   </div>`;
 }
 
@@ -2134,7 +2176,8 @@ function paintPanel() {
       ? ''
       : `<button class="env-link" type="button" data-act="doctor">${iconHTML('gear-six', 'sm')}Set up lane runner</button>`);
   const primarySub = protectedRowSubtitle(primary);
-  const primaryMarkCls = `mark protected${primary.alert ? ' alert' : ''}${primarySub.running ? ' running' : ''}`;
+  const primaryStarting = primary.running && primary.state === 'starting' ? ' starting' : '';
+  const primaryMarkCls = `mark protected${primary.alert ? ' alert' : ''}${primarySub.running ? ' running' : ''}${primaryStarting}`;
   const primaryBlock = primaryVisible
     ? `<div class="lane-block${primarySelected ? ' selected' : ''}">
       <button class="lane-row lane-row-two-line${primarySelected ? ' selected' : ''}" type="button" data-lane="0" aria-pressed="${primarySelected}" title="Protected · Root workspace. You still commit and push here; Start works when a lane runner is configured.">
@@ -2147,14 +2190,15 @@ function paintPanel() {
       ${primarySelected ? laneRunHTML(primary) : ''}
     </div>`
     : '';
+  const sharedRow = sharedRowHTML(b, q);
   const stripInLanes = (primaryVisible && primarySelected)
     || visibleLanes.some((l) => l.index === selected);
   // Keep a reserved empty strip when selection is under Worktrees so Local/Remote stay put.
   const lanesReserve = (primaryBlock || visibleLanes.length) && !stripInLanes
     ? '<div class="lane-run" aria-hidden="true"></div>'
     : '';
-  const lanesBody = (primaryBlock || visibleLanes.length)
-    ? `${primaryBlock}${visibleLanes.map((l) => laneRowHTML(l, b, selected)).join('')}${lanesReserve}`
+  const lanesBody = (primaryBlock || sharedRow || visibleLanes.length)
+    ? `${primaryBlock}${sharedRow}${visibleLanes.map((l) => laneRowHTML(l, b, selected)).join('')}${lanesReserve}`
     : emptyNote(lanesEmpty);
   const laneCount = (primaryVisible ? 1 : 0) + visibleLanes.length;
   const sectionResize = (key) =>
@@ -2270,6 +2314,19 @@ function paintPanel() {
       const lane = laneByIndex(Number(btn.dataset.lane));
       if (lane) openLaneCtxMenu(e.clientX, e.clientY, lane);
     });
+  });
+  el.panel.querySelectorAll('[data-shared-act]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handleSharedAction(btn.dataset.sharedAct);
+    });
+  });
+  el.panel.querySelector('[data-shared-row]')?.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('[data-shared-act]')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openSharedCtxMenu(e.clientX, e.clientY);
   });
   el.panel.querySelectorAll('.lane-run [data-act], .empty-note [data-act]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -2940,11 +2997,20 @@ function openServicesMenu(anchor, lane) {
     const empty = document.createElement('button');
     empty.type = 'button';
     empty.className = 'services-menu-empty';
-    empty.textContent = 'Add ports.expose in lane.yaml';
-    empty.addEventListener('click', () => {
-      menu.remove();
-      openLaneSetup(state.board?.root);
-    });
+    if (lane.hasPorts) {
+      empty.textContent = 'No browsable URLs · Edit ports in Settings…';
+      empty.addEventListener('click', () => {
+        menu.remove();
+        openSettings('lane');
+      });
+    } else {
+      empty.textContent = 'Add ports.expose in lane.yaml';
+      empty.addEventListener('click', () => {
+        menu.remove();
+        if (state.board?.hasManifest) openSettings('lane');
+        else openLaneSetup(state.board?.root);
+      });
+    }
     menu.appendChild(empty);
   } else {
     for (const [name, url] of entries) {
@@ -3320,6 +3386,131 @@ async function pushLaneTip(lane, { force } = {}) {
   }
 }
 
+async function handleSharedAction(act) {
+  if (act === 'logs') {
+    toggleRunLog('shared');
+    paint();
+    return;
+  }
+  const sh = state.board?.shared;
+  if (sh?.external && (act === 'up' || act === 'down' || act === 'restart')) {
+    toast('Started outside Plenum — manage externally', 'warn');
+    return;
+  }
+  const tabId = beginOp(`shared.${act}`);
+  if (!tabId) return;
+  const root = state.board?.root;
+  if (act !== 'down') { openRunLog('shared'); paint(); }
+  try {
+    const channel = act === 'down' ? 'shared.down' : (act === 'restart' ? 'shared.restart' : 'shared.up');
+    const res = await invoke(channel, { __root: root });
+    if (res?.sharedError) {
+      if (state.store.activeId === tabId) openSharedErrorSheet(res.message || 'Shared service failed');
+      refresh().catch(() => {});
+      return;
+    }
+    if (settleBoard(tabId, root, res)) {
+      toast(act === 'down' ? 'Stopped shared service' : (act === 'restart' ? 'Restarted shared service' : 'Shared service ready'), 'ok');
+    }
+  } finally {
+    endOp(tabId, `shared.${act}`);
+  }
+}
+
+function openSharedCtxMenu(x, y) {
+  const sh = state.board?.shared;
+  if (!sh?.configured) return;
+  const { add, addSep } = ctxMenuAt(x, y);
+  if (sh.external) {
+    add('Started outside Plenum', () => {}, { icon: 'database', disabled: true });
+  } else if (sh.running) {
+    add('Stop shared service', () => handleSharedAction('down'), { icon: 'stop' });
+    add('Restart shared service', () => handleSharedAction('restart'), { icon: 'arrows-clockwise' });
+  } else {
+    add(sharedStartLabel(sh), () => handleSharedAction('up'), { icon: 'play' });
+  }
+  addSep();
+  add('Open Shared terminal', () => { openRunLog('shared'); paint(); }, { icon: 'terminal-window' });
+}
+
+function openTextErrorSheet(title, message, eyebrow = 'Lane') {
+  openSheet(`
+    <div class="modal" role="dialog" aria-labelledby="err-sheet-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}${esc(eyebrow)}</div>
+      <h1 id="err-sheet-title">${esc(title)}</h1>
+      <pre class="mono" style="max-height:240px;overflow:auto;margin:8px 0 0;padding:8px 10px;background:var(--surface-2);border-radius:var(--radius-sm);white-space:pre-wrap">${esc(message || 'Unknown error')}</pre>
+      <div class="row-end" style="margin-top:14px">
+        <button class="btn primary" type="button" data-close>Close</button>
+      </div>
+    </div>`);
+}
+
+function openSharedErrorSheet(message) {
+  openSheet(`
+    <div class="modal" role="dialog" aria-labelledby="shared-err-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Shared service</div>
+      <h1 id="shared-err-title">Shared service failed</h1>
+      <pre class="mono" style="max-height:240px;overflow:auto;margin:8px 0 0;padding:8px 10px;background:var(--surface-2);border-radius:var(--radius-sm);white-space:pre-wrap">${esc(message || 'Shared service exited before becoming ready')}</pre>
+      <div class="row-end" style="margin-top:14px">
+        <button class="btn" type="button" data-close>Close</button>
+        <button class="btn primary" type="button" data-open-shared-term>${iconHTML('terminal-window', 'sm')}Open Shared terminal</button>
+      </div>
+    </div>`);
+  el.sheetLayer.querySelector('[data-open-shared-term]')?.addEventListener('click', () => {
+    closeSheet();
+    openRunLog('shared');
+    paint();
+  });
+}
+
+function openPortInUseSheet(lane, info) {
+  const conflicts = Array.isArray(info?.conflicts) ? info.conflicts : [];
+  const list = conflicts.length
+    ? `<ul class="mono" style="margin:0;padding-left:1.2em">${conflicts.map((c) => `<li>${esc(c.name)}: ${esc(c.port)}</li>`).join('')}</ul>`
+    : `<p class="mono">${esc(info?.message || 'Port already in use')}</p>`;
+  const canReassign = Boolean(info?.canReassign && !lane.isPrimary);
+  openSheet(`
+    <div class="modal" role="dialog" aria-labelledby="port-busy-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Port conflict</div>
+      <h1 id="port-busy-title">Port already in use for ${esc(lane.name)}</h1>
+      <p>${canReassign
+        ? 'Another process is already listening on this lane’s assigned port(s). Reassign a free slot or stop the conflicting process.'
+        : 'Another process is already listening on this port. Stop the conflicting process or update ports in Lane settings.'}</p>
+      ${list}
+      <div class="row-end" style="margin-top:14px;flex-wrap:wrap">
+        <button class="btn" type="button" data-close>Cancel</button>
+        ${canReassign ? '' : '<button class="btn" type="button" data-edit-lane-ports>Edit ports in Lane settings…</button>'}
+        <button class="btn" type="button" data-port-retry>Retry</button>
+        ${canReassign ? `<button class="btn primary" type="button" data-port-reassign>${iconHTML('play', 'sm')}Reassign free slot &amp; Start</button>` : ''}
+      </div>
+    </div>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  modal.querySelector('[data-edit-lane-ports]')?.addEventListener('click', () => {
+    closeSheet();
+    openSettings('lane');
+  });
+  modal.querySelector('[data-port-retry]')?.addEventListener('click', () => {
+    closeSheet();
+    runUp(lane);
+  });
+  modal.querySelector('[data-port-reassign]')?.addEventListener('click', async () => {
+    const btn = modal.querySelector('[data-port-reassign]');
+    if (btn) btn.disabled = true;
+    const tabId = state.store.activeId;
+    const root = state.board?.root;
+    try {
+      const board = await invoke('lane.reassignSlot', ...pin(lane.index));
+      settleBoard(tabId, root, board);
+      if (modal.isConnected) closeSheet();
+      if (state.store.activeId !== tabId) return;
+      const fresh = laneByIndex(lane.index) || lane;
+      await runUp(fresh);
+    } catch {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
 async function runUp(lane, { force = false } = {}) {
   if (!force) {
     try {
@@ -3341,13 +3532,27 @@ async function runUp(lane, { force = false } = {}) {
   const root = state.board?.root;
   try {
     const res = await invoke('lane.up', ...pin(lane.index, force ? { force: true } : undefined));
+    if (res?.portInUse) {
+      if (state.store.activeId === tabId) openPortInUseSheet(lane, res);
+      return;
+    }
+    if (res?.sharedError) {
+      refresh().catch(() => {});
+      if (state.store.activeId === tabId) openSharedErrorSheet(res.message || 'Shared service failed');
+      return;
+    }
+    if (res?.driftError) {
+      if (state.store.activeId === tabId) openTextErrorSheet('Migration check failed', res.message || 'Migration check failed', 'Shared database');
+      return;
+    }
     if (res?.drift) {
-      if (state.store.activeId === tabId) openDriftSheet(lane, res.pending || []);
+      if (state.store.activeId === tabId) openDriftSheet(lane, res.pending || [], { canApply: !!res.canApply });
       return;
     }
     if (settleBoard(tabId, root, res)) {
       state.flashMarks.add(lane.index);
-      toast(`Started ${lane.name}`, 'ok');
+      const fresh = res?.lanes?.find((x) => x.index === lane.index);
+      toast(fresh?.state === 'starting' ? `Starting ${lane.name}…` : `Started ${lane.name}`, 'ok');
       // Show its terminal, but leave focus on the board so the next keys don't land in the shell.
       if (state.store.activeId === tabId) { openRunLog(lane.index); paint(); }
     }
@@ -3398,14 +3603,20 @@ function openSubmoduleStartSheet(lane, { kind, rows }) {
   });
 }
 
-function openDriftSheet(lane, pending) {
+function openDriftSheet(lane, pending, { canApply = false } = {}) {
   const n = pending.length;
   const list = pending.length
-    ? `<ul class="mono" style="margin:0;padding-left:1.2em">${pending.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>`
+    ? `<ul class="mono" style="margin:0;padding-left:1.2em;max-height:140px;overflow:auto">${pending.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>`
     : '';
   const others = (state.board?.lanes || [])
     .filter((x) => x.running && x.index !== lane.index)
     .map((x) => x.name);
+  const applyChoice = canApply
+    ? `<label class="list-row compact choice">
+          <input type="radio" name="up" value="apply" checked />
+          <div class="name">Apply migrations &amp; Start<small>Runs <span class="mono">data.apply</span> against the shared database, then starts this lane.</small></div>
+        </label>`
+    : '';
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="up-title">
       <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Shared database</div>
@@ -3413,29 +3624,68 @@ function openDriftSheet(lane, pending) {
       <p>${n} migration${n === 1 ? '' : 's'} missing from the shared database. Every lane uses it${others.length ? `, including ${others.map(esc).join(' and ')}` : ''}.</p>
       ${list}
       <div class="list">
+        ${applyChoice}
         <label class="list-row compact choice">
-          <input type="radio" name="up" value="force" checked />
+          <input type="radio" name="up" value="force"${canApply ? '' : ' checked'} />
           <div class="name">Start without them<small>App boots; this lane’s code may not match the schema.</small></div>
         </label>
         <label class="list-row compact choice">
           <input type="radio" name="up" value="snapshot" />
-          <div class="name">Switch service to snapshot<small>Open Lane setup: set <span class="mono">mode: snapshot</span> and a <span class="mono">snapshot:</span> command in <span class="mono">.plenum/lane.yaml</span>. Next Run seeds that copy on the offset ports.</small></div>
+          <div class="name">Switch service to snapshot<small>Open Lane settings: set <span class="mono">mode: snapshot</span> and a <span class="mono">snapshot:</span> command in <span class="mono">.plenum/lane.yaml</span>. Next Start seeds that copy on the offset ports.</small></div>
         </label>
       </div>
+      <pre class="mono" data-drift-err hidden style="max-height:180px;overflow:auto;margin:8px 0 0;padding:8px 10px;background:var(--surface-2);border-radius:var(--radius-sm);color:var(--danger);white-space:pre-wrap"></pre>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
-        <button class="btn primary" type="submit">${iconHTML('play', 'sm')}Continue</button>
+        <button class="btn primary" type="submit" data-drift-go>${iconHTML('play', 'sm')}Continue</button>
       </div>
     </form>`);
-  el.sheetLayer.querySelector('form').addEventListener('submit', async (e) => {
+  const form = el.sheetLayer.querySelector('form');
+  const goBtn = form.querySelector('[data-drift-go]');
+  const cancelBtn = form.querySelector('[data-close]');
+  const errBox = form.querySelector('[data-drift-err]');
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const choice = el.sheetLayer.querySelector('input[name=up]:checked')?.value;
-    closeSheet();
+    const choice = form.querySelector('input[name=up]:checked')?.value;
     if (choice === 'snapshot') {
-      openLaneSetup();
+      closeSheet();
+      openSettings('lane');
       return;
     }
-    if (choice === 'force') await runUp(lane, { force: true });
+    if (choice === 'force') {
+      closeSheet();
+      await runUp(lane, { force: true });
+      return;
+    }
+    if (choice === 'apply') {
+      if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
+      if (goBtn) { goBtn.disabled = true; goBtn.classList.add('busy'); goBtn.textContent = 'Applying…'; }
+      if (cancelBtn) cancelBtn.disabled = true;
+      // Escape / backdrop honour data-sending, so the sheet stays put while the apply runs.
+      form.dataset.sending = '1';
+      form.querySelectorAll('input[name=up]').forEach((r) => { r.disabled = true; });
+      const tabId = state.store.activeId;
+      const root = state.board?.root;
+      try {
+        const board = await api.invoke('lane.applyMigrations', ...pin(lane.index));
+        settleBoard(tabId, root, board);
+        if (form.isConnected) closeSheet();
+        if (state.store.activeId === tabId) await runUp(lane);
+      } catch (err) {
+        delete form.dataset.sending;
+        form.querySelectorAll('input[name=up]').forEach((r) => { r.disabled = false; });
+        if (errBox) {
+          errBox.textContent = cleanIpcError(err, 'Failed to apply migrations');
+          errBox.hidden = false;
+        }
+        if (goBtn) {
+          goBtn.disabled = false;
+          goBtn.classList.remove('busy');
+          goBtn.innerHTML = `${iconHTML('play', 'sm')}Continue`;
+        }
+        if (cancelBtn) cancelBtn.disabled = false;
+      }
+    }
   });
 }
 
@@ -5135,11 +5385,11 @@ function ensureRunLogShell() {
   laneTerm = createLaneTerm(el.runLog.querySelector('.run-term'), {
     onInput: (data) => {
       if (!termView?.owned || !termView.live) return;
-      invoke('term.write', termView.laneIndex, data, { __root: termView.root }).catch(() => {});
+      invoke('term.write', termView.lanePath ?? termView.laneIndex, data, { __root: termView.root }).catch(() => {});
     },
     onResize: (cols, rows) => {
       if (!termView?.owned || !termView.live) return;
-      invoke('term.resize', termView.laneIndex, cols, rows, { __root: termView.root }).catch(() => {});
+      invoke('term.resize', termView.lanePath ?? termView.laneIndex, cols, rows, { __root: termView.root }).catch(() => {});
     },
     onOpenLink: (url) => {
       invoke('os.openExternal', url).catch(() => {});
@@ -5154,14 +5404,25 @@ function setTermEmpty(text) {
   n.textContent = text || '';
 }
 
-/** Point the xterm at a lane: replay the app-owned terminal, or the log file for CLI/MCP-started lanes. */
-async function attachTerm(laneIndex) {
+function normalizeTermTarget(raw) {
+  return raw === 'shared' ? 'shared' : Number(raw);
+}
+
+/** Point the xterm at a lane or `'shared'`: replay the app-owned terminal, or tail the log file. */
+async function attachTerm(target) {
   const root = state.board?.root;
   if (!root || !laneTerm) return;
-  const view = { root, laneIndex: Number(laneIndex), owned: false, live: false, offset: 0, pending: [], logText: '' };
+  const idx = normalizeTermTarget(target);
+  const initialPath = idx === 'shared' ? 'shared' : (laneByIndex(idx)?.path || null);
+  const view = { root, laneIndex: idx, lanePath: initialPath, owned: false, live: false, offset: 0, pending: [], logText: '' };
   termView = view;
   laneTerm.reset({ input: false });
   setTermEmpty('Loading…');
+  if (idx === 'shared') {
+    view.pending = null;
+    await tailLogIntoTerm(view);
+    return;
+  }
   let att;
   try {
     att = await invoke('term.attach', view.laneIndex, { __root: root });
@@ -5169,6 +5430,7 @@ async function attachTerm(laneIndex) {
     att = null;
   }
   if (termView !== view) return;
+  if (att?.lanePath) view.lanePath = att.lanePath;
   // Our terminal ended but the lane runs again from elsewhere (`plenum up`, MCP): show that run's log.
   const ranElsewhere = att?.owned && !att.live
     && !!(await invoke('lane.status', view.laneIndex, { __root: root }).catch(() => null))?.running;
@@ -5185,7 +5447,7 @@ async function attachTerm(laneIndex) {
     laneTerm.refit();
     if (att.live) {
       const { cols, rows } = laneTerm.term;
-      invoke('term.resize', view.laneIndex, cols, rows, { __root: root }).catch(() => {});
+      invoke('term.resize', view.lanePath ?? view.laneIndex, cols, rows, { __root: root }).catch(() => {});
     }
     return;
   }
@@ -5193,21 +5455,31 @@ async function attachTerm(laneIndex) {
   await tailLogIntoTerm(view);
 }
 
-/** Output-only view: append new log-file lines (lanes started by `plenum up` / MCP, or no PTY). */
+/** Output-only view: append new log-file lines (`shared`, CLI/MCP-started lanes, or no PTY). */
 async function tailLogIntoTerm(view) {
   let data;
   try {
-    data = await invoke('lane.logs', view.laneIndex, { __root: view.root });
+    data = view.laneIndex === 'shared'
+      ? await invoke('shared.logs', { __root: view.root })
+      : await invoke('lane.logs', view.laneIndex, { __root: view.root });
   } catch {
     if (termView === view) setTermEmpty('Couldn’t read the run log.');
     return;
   }
   if (termView !== view || view.owned) return;
   view.command = data?.command || '';
+  const emptyShared = () => {
+    const sh = state.board?.shared;
+    if (sh?.external) return 'Shared service is running outside Plenum.\nNo Plenum log output.';
+    return 'No output yet.\nStart Shared or a lane to stream logs here.';
+  };
+  const emptyText = view.laneIndex === 'shared'
+    ? emptyShared()
+    : 'No output yet.\nStart the lane to open its terminal.';
   // Drop log-tee's HH:MM:SS prefix: the terminal shows output as the program printed it.
   const text = (data?.lines || []).map((l) => String(l).replace(/^\d{2}:\d{2}:\d{2} /, '')).join('\r\n');
   if (text === view.logText) {
-    if (!text) setTermEmpty('No output yet.\nStart the lane to open its terminal.');
+    if (!text) setTermEmpty(emptyText);
     return;
   }
   if (view.logText && text.startsWith(view.logText)) {
@@ -5217,12 +5489,17 @@ async function tailLogIntoTerm(view) {
     laneTerm.write(text);
   }
   view.logText = text;
-  setTermEmpty(text ? '' : 'No output yet.\nStart the lane to open its terminal.');
+  setTermEmpty(text ? '' : emptyText);
 }
 
 api?.onTerm?.((kind, p) => {
   const v = termView;
-  if (!v || p?.root !== v.root || Number(p.laneIndex) !== v.laneIndex) {
+  const sameTarget = Boolean(
+    v
+    && p?.root === v.root
+    && ((p?.lanePath && v.lanePath) ? p.lanePath === v.lanePath : String(p?.laneIndex) === String(v.laneIndex)),
+  );
+  if (!sameTarget) {
     if (kind === 'exit' && p?.root === state.board?.root) refresh().catch(() => {});
     return;
   }
@@ -5236,12 +5513,16 @@ api?.onTerm?.((kind, p) => {
     return;
   }
   if (kind === 'exit') {
+    const matchesDrawer = Boolean(
+      state.runLog
+      && ((p?.lanePath && v?.lanePath) ? p.lanePath === v.lanePath : String(state.runLog.laneIndex) === String(p?.laneIndex)),
+    );
     if (p?.destroyed) {
       if (v) {
         laneTerm?.reset({ input: false });
         termView = null;
       }
-      if (state.runLog && state.runLog.laneIndex === Number(p.laneIndex)) {
+      if (matchesDrawer) {
         closeRunLog();
       }
       refresh().catch(() => {});
@@ -5250,7 +5531,7 @@ api?.onTerm?.((kind, p) => {
     }
     v.live = false;
     laneTerm.term.options.disableStdin = true;
-    if (p?.mode === 'setup' && state.runLog && state.runLog.laneIndex === Number(p.laneIndex)) {
+    if (p?.mode === 'setup' && matchesDrawer) {
       state.runLog.setupActive = false;
       if ((p.code != null && p.code !== 0) || p.signal) state.runLog.setupFailed = true;
     }
@@ -5275,7 +5556,7 @@ function closeRunLog() {
 }
 
 function openRunLog(laneIndex, opts = {}) {
-  const idx = Number(laneIndex);
+  const idx = normalizeTermTarget(laneIndex);
   if (opts.setupActive && state.runLog?.setupActive && state.runLog.laneIndex === idx && !el.runLog?.hidden) {
     if (opts.setupLabel) state.runLog.setupLabel = opts.setupLabel;
     paintRunLog().catch(() => {});
@@ -5304,23 +5585,41 @@ function openRunLog(laneIndex, opts = {}) {
 }
 
 function toggleRunLog(laneIndex) {
-  if (state.runLog && state.runLog.laneIndex === Number(laneIndex)) {
+  const idx = normalizeTermTarget(laneIndex);
+  if (state.runLog && state.runLog.laneIndex === idx) {
     closeRunLog();
     return;
   }
-  openRunLog(laneIndex);
+  openRunLog(idx);
 }
 
 function runLogLaneOptions(cur) {
   const lanes = (state.board?.lanes || []).filter((l) => l.runnable && (l.prepared !== false || l.isPrimary));
   const list = lanes.length ? lanes : (state.board?.lanes || []);
-  const hasCur = list.some((l) => Number(l.index) === Number(cur));
+  const hasShared = Boolean(state.board?.shared?.configured);
+  const hasCur = (cur === 'shared' && hasShared) || list.some((l) => Number(l.index) === Number(cur));
   const opts = list.map((l) =>
-    `<option value="${l.index}"${Number(l.index) === Number(cur) ? ' selected' : ''}>${esc(l.name)}</option>`);
+    `<option value="${l.index}"${cur !== 'shared' && Number(l.index) === Number(cur) ? ' selected' : ''}>${esc(l.name)}</option>`);
+  if (hasShared) {
+    opts.unshift(`<option value="shared"${cur === 'shared' ? ' selected' : ''}>Shared</option>`);
+  }
   if (!hasCur && state.runLog?.setupLabel) {
     opts.unshift(`<option value="${cur}" selected>${esc(state.runLog.setupLabel)}</option>`);
   }
   return opts.join('');
+}
+
+function runLogSharedActsHTML(sh) {
+  if (!sh?.configured) return '';
+  const toggleBtn = sh.external
+    ? `<button class="iconbtn" type="button" disabled title="Started outside Plenum — manage externally" aria-label="Shared running externally">${iconHTML('stop')}</button>`
+    : sh.running
+      ? `<button class="iconbtn danger" type="button" data-shared-act="down" title="Stop shared service" aria-label="Stop shared">${iconHTML('stop')}</button>`
+      : sharedStartBtnHTML(sh);
+  const restartBtn = sh.external
+    ? ''
+    : `<button class="iconbtn" type="button" data-shared-act="restart" title="Restart shared service" aria-label="Restart shared">${iconHTML('arrows-clockwise')}</button>`;
+  return `<div class="run-log-acts lane-run">${toggleBtn}${restartBtn}</div>`;
 }
 
 /** Start/Stop · Test · services — same as the lane panel row, for the drawer header. */
@@ -5343,8 +5642,19 @@ function runLogActsHTML(l) {
 }
 
 function bindRunLogActs() {
+  if (!el.runLog) return;
+  if (state.runLog?.laneIndex === 'shared') {
+    el.runLog.querySelectorAll('.run-log-acts [data-shared-act]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        handleSharedAction(btn.dataset.sharedAct);
+      });
+    });
+    return;
+  }
   const lane = laneByIndex(state.runLog?.laneIndex);
-  if (!lane || !el.runLog) return;
+  if (!lane) return;
   el.runLog.querySelectorAll('.run-log-acts [data-act]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -5396,19 +5706,84 @@ async function paintRunLog() {
   const gen = ++runLogPaintGen;
   const laneIndex = state.runLog.laneIndex;
   const view = termView;
+  const isShared = laneIndex === 'shared';
 
-  // A lane that just started from here: switch from the log tail to its live terminal.
   let tstat = null;
   let proc = null;
+  let shStat = null;
   try {
-    [tstat, proc] = await Promise.all([invoke('term.status', ...pin(laneIndex)), invoke('lane.status', ...pin(laneIndex))]);
+    if (isShared) {
+      shStat = await invoke('shared.status', { __root: state.board?.root });
+    } else {
+      [tstat, proc] = await Promise.all([invoke('term.status', ...pin(laneIndex)), invoke('lane.status', ...pin(laneIndex))]);
+    }
   } catch { /* lane gone */ }
   if (gen !== runLogPaintGen || !state.runLog || state.runLog.laneIndex !== laneIndex) return;
+
+  const otherRepo = view && view.root !== state.board?.root;
+  if (isShared) {
+    if (view && !view.pending && (otherRepo || view.laneIndex !== 'shared')) {
+      await attachTerm('shared');
+    } else if (view && !view.pending && !view.owned && view.laneIndex === 'shared') {
+      await tailLogIntoTerm(view);
+    }
+    if (gen !== runLogPaintGen || !state.runLog) return;
+    const sh = shStat || state.board?.shared || { configured: false, state: 'stopped' };
+    const statusLabel = sharedStateLabel(sh).toLowerCase() || 'stopped';
+    const dotCls = sh.state === 'failed'
+      ? ' bad'
+      : sh.state === 'starting'
+        ? ' warn'
+        : (sh.state === 'ready' || sh.state === 'external')
+          ? ' on'
+          : '';
+    const cmd = sh.command || termView?.command || '';
+    const metaBits = [statusLabel, cmd].filter(Boolean);
+    const metaHtml = metaBits.length
+      ? `<span class="run-log-meta" title="${esc(metaBits.join(' · '))}"><span class="dot${dotCls}" aria-hidden="true"></span>${metaBits.map(esc).join(' · ')}</span>`
+      : '';
+    const head = `
+        <div class="title">Terminal</div>
+        <label class="run-log-lane">
+          <select class="select mono" data-run-log-lane aria-label="Lane">${runLogLaneOptions(laneIndex)}</select>
+        </label>
+        ${metaHtml}
+        <span class="spacer"></span>
+        ${runLogSharedActsHTML(sh)}
+        <button class="btn" type="button" data-clear-run-log title="Clear the shared log">Clear</button>
+        <button class="iconbtn" type="button" data-close-run-log title="Close" aria-label="Close">${iconHTML('x')}</button>`;
+    const headNode = el.runLog.querySelector('.run-log-head');
+    if (headNode.dataset.html === head) return;
+    headNode.dataset.html = head;
+    headNode.innerHTML = head;
+    enhanceSelects(headNode);
+    bindRunLogActs();
+    headNode.querySelector('[data-close-run-log]')?.addEventListener('click', () => {
+      closeRunLog();
+      paint();
+    });
+    headNode.querySelector('[data-clear-run-log]')?.addEventListener('click', async () => {
+      try {
+        await invoke('shared.clearLogs', { __root: state.board?.root });
+        laneTerm?.term.clear();
+        if (termView && !termView.owned) termView.logText = '';
+      } catch (err) {
+        toast(String(err?.message || err || 'Couldn’t clear the shared log'), 'bad');
+      }
+    });
+    headNode.querySelector('[data-run-log-lane]')?.addEventListener('change', (e) => {
+      const next = normalizeTermTarget(e.target.value);
+      if (next === state.runLog?.laneIndex) return;
+      openRunLog(next);
+      paint();
+    });
+    return;
+  }
+
   // The pid registry, not the board: `plenum up` from a shell doesn't trigger a board refresh.
   const running = !!proc?.running;
   const elsewhere = running && !tstat?.live;
   // Switched to another repo tab with the drawer open: the view still points at the old repo.
-  const otherRepo = view && view.root !== state.board?.root;
   if (view && !view.pending && (otherRepo || view.laneIndex !== laneIndex
     || (!!tstat?.live !== (view.owned && view.live) || (elsewhere && view.owned)))) {
     if (otherRepo || view.laneIndex !== laneIndex || tstat?.live || view.owned) await attachTerm(laneIndex);
@@ -5423,20 +5798,25 @@ async function paintRunLog() {
   const setupLive = isSetup && ((owned && tstat?.live) || state.runLog?.setupActive);
   const setupMissingLane = !boardLane && (state.runLog?.setupActive || state.runLog?.setupFailed);
   const cmd = (owned ? tstat?.command : termView?.command) || '';
+  const isStarting = running && proc?.state === 'starting';
   const status = setupLive
     ? 'running setup'
     : state.runLog?.setupFailed
       ? 'setup failed'
       : running
-        ? (owned ? (tstat?.idle ? 'command ended · shell open' : 'running') : 'started outside Plenum · output only')
+        ? (owned
+          ? (tstat?.idle ? 'command ended · shell open' : (isStarting ? 'starting…' : 'running'))
+          : (isStarting ? 'starting outside Plenum…' : 'started outside Plenum · output only'))
         : (owned && tstat?.mode === 'setup')
           ? 'setup complete'
           : (owned || termView?.logText ? 'stopped' : '');
-  const dotOn = setupLive || (running && !(owned && tstat?.idle));
+  const dotOn = !isStarting && (setupLive || (running && !(owned && tstat?.idle)));
+  const dotWarn = isStarting && !(owned && tstat?.idle);
   const dotBad = Boolean(state.runLog?.setupFailed);
+  const dotCls = dotBad ? ' bad' : (dotWarn ? ' warn' : (dotOn ? ' on' : ''));
   const metaBits = [status, cmd].filter(Boolean);
   const metaHtml = metaBits.length
-    ? `<span class="run-log-meta" title="${esc(metaBits.join(' · '))}"><span class="dot${dotBad ? ' bad' : (dotOn ? ' on' : '')}" aria-hidden="true"></span>${metaBits.map(esc).join(' · ')}</span>`
+    ? `<span class="run-log-meta" title="${esc(metaBits.join(' · '))}"><span class="dot${dotCls}" aria-hidden="true"></span>${metaBits.map(esc).join(' · ')}</span>`
     : '';
   const clearBtn = setupMissingLane ? '' : '<button class="btn" type="button" data-clear-run-log title="Clear the terminal and the run log">Clear</button>';
   const head = `
@@ -5470,8 +5850,8 @@ async function paintRunLog() {
     }
   });
   headNode.querySelector('[data-run-log-lane]')?.addEventListener('change', (e) => {
-    const next = Number(e.target.value);
-    if (!Number.isFinite(next) || next === state.runLog?.laneIndex) return;
+    const next = normalizeTermTarget(e.target.value);
+    if (next === state.runLog?.laneIndex) return;
     openRunLog(next);
     paint();
   });
@@ -6969,12 +7349,45 @@ function openLaneSetup(root = state.board?.root) {
   openSettings('setup');
 }
 
+function parseReadyInput(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return undefined;
+  const parts = raw.includes(',') && !/[;&|]/.test(raw)
+    ? raw.split(',').map((s) => s.trim()).filter(Boolean)
+    : [raw];
+  const out = parts.map((s) => (/^\d{1,5}$/.test(s) ? Number(s) : s));
+  return out.length ? out : undefined;
+}
+
 function manifestToDraft(m) {
   const services = m?.services && typeof m.services === 'object' ? m.services : {};
+  const shRaw = m?.shared;
+  const shared = typeof shRaw === 'string'
+    ? { run: shRaw, readyText: '', env: {}, timeout: null }
+    : (shRaw && typeof shRaw === 'object')
+      ? {
+        run: shRaw.run || '',
+        readyText: Array.isArray(shRaw.ready) ? shRaw.ready.join(', ') : (shRaw.ready != null ? String(shRaw.ready) : ''),
+        env: { ...(shRaw.env || {}) },
+        timeout: shRaw.timeout ?? null,
+      }
+      : { run: '', readyText: '', env: {}, timeout: null };
+  const expose = {};
+  for (const [k, v] of Object.entries(m?.ports?.expose || {})) {
+    if (v != null && typeof v === 'object') {
+      // link:false wins: scheme only shapes the link, so an unlinked https port is the same as 'none'.
+      const scheme = (v.scheme === 'none' || v.link === false) ? 'none' : (v.scheme === 'https' ? 'https' : 'http');
+      expose[k] = { port: Number(v.port), scheme };
+    } else if (v != null && v !== '') {
+      expose[k] = { port: Number(v), scheme: 'http' };
+    }
+  }
+  const readyText = Array.isArray(m?.ready) ? m.ready.join(', ') : (m?.ready != null ? String(m.ready) : '');
   return {
     setup: m?.setup || '',
-    shared: m?.shared || '',
+    shared,
     run: m?.run || '',
+    readyText,
     test: m?.test || '',
     env: {
       copy: [...(m?.env?.copy || [])],
@@ -6982,7 +7395,7 @@ function manifestToDraft(m) {
     },
     ports: {
       offset: m?.ports?.offset ?? 100,
-      expose: { ...(m?.ports?.expose || {}) },
+      expose,
     },
     services: Object.entries(services).map(([name, svc]) => ({
       name,
@@ -6992,6 +7405,8 @@ function manifestToDraft(m) {
     })),
     data: {
       migrations: m?.data?.migrations || '',
+      pending: m?.data?.pending || '',
+      apply: m?.data?.apply || '',
       snapshot: m?.data?.snapshot || '',
     },
   };
@@ -7008,11 +7423,41 @@ function draftToWritePayload(d) {
       teardown: svc.teardown || undefined,
     };
   }
+  const shRun = String(d.shared?.run || '').trim();
+  const shReady = parseReadyInput(d.shared?.readyText);
+  const shEnv = Object.fromEntries(
+    Object.entries(d.shared?.env || {}).filter(([k]) => String(k || '').trim()),
+  );
+  const shTimeout = d.shared?.timeout ? Number(d.shared.timeout) : undefined;
+  let shared;
+  if (shRun || shReady?.length || Object.keys(shEnv).length) {
+    if (!shReady?.length && !Object.keys(shEnv).length && !shTimeout) {
+      shared = shRun;
+    } else {
+      shared = {
+        ...(shRun ? { run: shRun } : {}),
+        ...(shReady?.length ? { ready: shReady } : {}),
+        ...(Object.keys(shEnv).length ? { env: shEnv } : {}),
+        ...(shTimeout ? { timeout: shTimeout } : {}),
+      };
+    }
+  }
+  const expose = {};
+  for (const [k, v] of Object.entries(d.ports?.expose || {})) {
+    const name = String(k || '').trim();
+    if (!name || v == null) continue;
+    const port = Number(typeof v === 'object' ? v.port : v);
+    if (!Number.isFinite(port) || port <= 0) continue;
+    const scheme = typeof v === 'object' ? (v.scheme || 'http') : 'http';
+    if (scheme === 'http') expose[name] = port;
+    else expose[name] = { port, scheme, link: scheme !== 'none' };
+  }
   return {
     version: 1,
     setup: d.setup || undefined,
-    shared: d.shared || undefined,
+    shared,
     run: d.run || undefined,
+    ready: parseReadyInput(d.readyText),
     test: d.test || undefined,
     env: {
       copy: [...(d.env?.copy || [])].map(String).filter(Boolean),
@@ -7020,11 +7465,13 @@ function draftToWritePayload(d) {
     },
     ports: {
       offset: Number(d.ports?.offset ?? 100),
-      expose: { ...(d.ports?.expose || {}) },
+      expose,
     },
     services,
     data: {
       migrations: d.data?.migrations || undefined,
+      pending: d.data?.pending || undefined,
+      apply: d.data?.apply || undefined,
       snapshot: d.data?.snapshot || undefined,
     },
   };
@@ -7142,8 +7589,12 @@ function lanePageHTML() {
     ? settingsRow('arrows-clockwise', 'File changed on disk', '', 'Your form has unsaved edits. Reload drops them and takes the file.', '<button class="btn" type="button" data-lane-reload>Reload</button>', 'Someone (or Edit file) changed .plenum/lane.yaml while this form was open.')
     : '';
   const exposeEntries = Object.entries(d.ports.expose || {});
-  const exposeRows = (exposeEntries.length ? exposeEntries : [['', '']]).map(([name, port], i) =>
-    `<div class="setup-port-row port"><input class="input mono" data-lane-expose-name="${i}" value="${esc(name)}" placeholder="web" aria-label="Port name ${i + 1}" /><input class="input mono" data-lane-expose-port="${i}" value="${esc(port)}" placeholder="5173" aria-label="Base port ${i + 1}" /><button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('');
+  const exposeRows = (exposeEntries.length ? exposeEntries : [['', { port: '', scheme: 'http' }]]).map(([name, spec], i) => {
+    const port = spec != null && typeof spec === 'object' ? (spec.port ?? '') : (spec ?? '');
+    const scheme = spec != null && typeof spec === 'object' ? (spec.scheme || 'http') : 'http';
+    const schemeSel = `<select class="select" data-lane-expose-scheme="${i}" aria-label="Scheme ${i + 1}">${[['http', 'http'], ['https', 'https'], ['none', 'no link']].map(([v, t]) => `<option value="${v}"${scheme === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+    return `<div class="setup-port-row port"><input class="input mono" data-lane-expose-name="${i}" value="${esc(name)}" placeholder="web" aria-label="Port name ${i + 1}" /><input class="input mono" data-lane-expose-port="${i}" value="${esc(port)}" placeholder="5173" aria-label="Base port ${i + 1}" />${schemeSel}<button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></div>`;
+  }).join('');
   const copyList = (d.env.copy || []).length
     ? (d.env.copy || []).map((p, i) =>
       `<div class="setup-port-row"><input class="input mono" data-lane-copy="${i}" value="${esc(p)}" placeholder=".env" aria-label="Env copy ${i + 1}" /><button class="iconbtn" type="button" data-lane-copy-remove="${i}" title="Remove" aria-label="Remove env copy">${iconHTML('x', 'sm')}</button></div>`).join('')
@@ -7151,6 +7602,11 @@ function lanePageHTML() {
   const setEntries = Object.entries(d.env.set || {});
   const setRows = (setEntries.length ? setEntries : [['', '']]).map(([k, v], i) =>
     `<div class="setup-port-row pair"><input class="input mono" data-lane-set-key="${i}" value="${esc(k)}" placeholder="API_URL" aria-label="Env key ${i + 1}" /><input class="input mono" data-lane-set-val="${i}" value="${esc(v)}" placeholder="http://127.0.0.1:{port.api}" aria-label="Env value ${i + 1}" /><button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('');
+  const shEnvEntries = Object.entries(d.shared?.env || {});
+  const shEnvRows = shEnvEntries.length
+    ? shEnvEntries.map(([k, v], i) =>
+      `<div class="setup-port-row pair"><input class="input mono" data-lane-sh-env-key="${i}" value="${esc(k)}" placeholder="DB_PORT" aria-label="Shared env key ${i + 1}" /><input class="input mono" data-lane-sh-env-val="${i}" value="${esc(v)}" placeholder="5432" aria-label="Shared env value ${i + 1}" /><button class="iconbtn" type="button" data-lane-sh-env-remove title="Remove" aria-label="Remove shared env ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('')
+    : `<div class="lane-empty">None — shared always runs with a clean environment (never lane env.set).</div>`;
   const svcRows = (d.services || []).map((svc, i) => {
     const mode = svc.mode || 'shared';
     const modeSel = `<select class="select" data-lane-svc-mode="${i}" aria-label="Mode for ${esc(svc.name || `service ${i + 1}`)}">${[['shared', 'shared'], ['snapshot', 'snapshot'], ['isolated', 'isolated']].map(([v, t]) => `<option value="${v}"${mode === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
@@ -7167,13 +7623,21 @@ function lanePageHTML() {
     <div class="group-head">Commands</div>
     <div class="list">
       ${settingsRow('play', 'run', 'Required — Start', '', `<input class="input mono" data-lane-field="run" value="${esc(d.run || '')}" placeholder="npm run dev -- --port {port.web}" aria-label="run" />`, 'What Plenum runs when you press Start. Use {port.web} for the lane port.')}
-      ${settingsRow('database', 'shared', 'Optional — Before first Start', '', `<input class="input mono" data-lane-field="shared" value="${esc(d.shared || '')}" placeholder="docker compose up -d" aria-label="shared" />`, 'Runs in Protected before the first lane starts (when no other lane is running). Use a detached command like docker compose up -d.')}
+      ${settingsRow('check-circle', 'ready', 'Optional — Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="readyText" value="${esc(d.readyText || '')}" placeholder="{port.web} or http://127.0.0.1:{port.web}/health" aria-label="Lane ready probes" />`, 'Comma-separated ports/URLs or a shell probe. Marks lane Starting… until ready.')}
       ${settingsRow('check-circle', 'test', 'Optional', '', `<input class="input mono" data-lane-field="test" value="${esc(d.test || '')}" placeholder="npm test" aria-label="test" />`, 'Lane Test button / lane.test.')}
       ${settingsRow('gear-six', 'setup', 'On create / Open as lane', '', `<input class="input mono" data-lane-field="setup" value="${esc(d.setup || '')}" placeholder="npm install" aria-label="setup" />`, 'Runs once when preparing a worktree.')}
     </div>
-    <div class="group-head">Ports<small>Base + offset × lane index. Protected is index 0.</small></div>
+    <div class="group-head">Shared service<small>Supervised once in Protected; survives lane Stop and skips when ready externally.</small></div>
     <div class="list">
-      ${settingsRow('plugs-connected', 'Offset', '', '', `<input class="input mono" data-lane-field="offset" type="number" min="0" value="${esc(d.ports.offset ?? 100)}" aria-label="Port offset" />`, 'Each lane adds offset × index to every exposed base port.')}
+      ${settingsRow('database', 'shared.run', 'Optional — Supervised daemon or setup', '', `<input class="input mono" data-lane-field="sharedRun" value="${esc(d.shared?.run || '')}" placeholder="pnpm nx run aspire-apphost:start --profile=db" aria-label="shared run" />`, 'Runs in Protected with its own clean environment and log. Survives stopping individual lanes.')}
+      ${settingsRow('check-circle', 'shared.ready', 'Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="sharedReady" value="${esc(d.shared?.readyText || '')}" placeholder="1338, 1433, 5432, 10000" aria-label="shared ready" />`, 'Comma-separated ports/URLs (or command). Skips starting shared when already answering.')}
+    </div>
+    <div class="col-head">shared.env</div>
+    <div class="setup-ports">${shEnvRows}</div>
+    <button class="btn" type="button" data-lane-add-sh-env>${iconHTML('plus', 'sm')}Add shared variable</button>
+    <div class="group-head">Ports<small>Base + offset × stored slot. Protected is always slot 0.</small></div>
+    <div class="list">
+      ${settingsRow('plugs-connected', 'Offset', '', '', `<input class="input mono" data-lane-field="offset" type="number" min="0" value="${esc(d.ports.offset ?? 100)}" aria-label="Port offset" />`, 'Each prepared lane gets a stored slot so adding or removing worktrees never shifts ports.')}
     </div>
     <div class="col-head">Expose</div>
     <div class="setup-ports" data-lane-expose-list>${exposeRows}</div>
@@ -7190,7 +7654,9 @@ function lanePageHTML() {
     <button class="btn" type="button" data-lane-add-svc>${iconHTML('plus', 'sm')}Add service</button>
     <div class="group-head">Data</div>
     <div class="list">
-      ${settingsRow('files', 'Migrations', 'Relative path', '', `<input class="input mono" data-lane-field="migrations" value="${esc(d.data.migrations || '')}" placeholder="db/migrations" aria-label="Migrations path" />`, 'When set with shared services, Start gates on pending migrations.')}
+      ${settingsRow('files', 'Pending check', 'Command hook (optional)', '', `<input class="input mono" data-lane-field="pending" value="${esc(d.data.pending || '')}" placeholder="dotnet ef migrations list --pending --no-build" aria-label="Pending migrations command" />`, 'Stdout lines list pending migrations (overrides Migrations path when set).')}
+      ${settingsRow('play', 'Apply command', 'Optional — Drift action', '', `<input class="input mono" data-lane-field="apply" value="${esc(d.data.apply || '')}" placeholder="dotnet ef database update" aria-label="Apply migrations command" />`, 'Offered in the Drift sheet to apply pending migrations before Start.')}
+      ${settingsRow('files', 'Migrations', 'Relative path', '', `<input class="input mono" data-lane-field="migrations" value="${esc(d.data.migrations || '')}" placeholder="db/migrations" aria-label="Migrations path" />`, 'Fallback filename comparison against .plenum/applied-migrations when Pending check is empty.')}
       ${settingsRow('database', 'Default snapshot', 'Fallback seed', '', `<input class="input mono" data-lane-field="dataSnapshot" value="${esc(d.data.snapshot || '')}" placeholder="echo seed" aria-label="Data snapshot command" />`, 'Used when a snapshot service has no per-service snapshot command.')}
     </div>
     ${foot}`;
@@ -7202,18 +7668,31 @@ function syncLaneDraftFromDom(root) {
   const d = lane.draft;
   const field = (key) => root.querySelector(`[data-lane-field="${key}"]`);
   if (field('run')) d.run = field('run').value;
-  if (field('shared')) d.shared = field('shared').value;
+  if (field('readyText')) d.readyText = field('readyText').value;
+  if (field('sharedRun')) d.shared.run = field('sharedRun').value;
+  if (field('sharedReady')) d.shared.readyText = field('sharedReady').value;
   if (field('test')) d.test = field('test').value;
   if (field('setup')) d.setup = field('setup').value;
   if (field('offset')) d.ports.offset = Number(field('offset').value) || 0;
+  if (field('pending')) d.data.pending = field('pending').value;
+  if (field('apply')) d.data.apply = field('apply').value;
   if (field('migrations')) d.data.migrations = field('migrations').value;
   if (field('dataSnapshot')) d.data.snapshot = field('dataSnapshot').value;
+  const shEnv = {};
+  root.querySelectorAll('[data-lane-sh-env-key]').forEach((n) => {
+    const i = n.dataset.laneShEnvKey;
+    const key = n.value.trim();
+    const val = root.querySelector(`[data-lane-sh-env-val="${i}"]`)?.value ?? '';
+    if (key) shEnv[key] = val;
+  });
+  d.shared.env = shEnv;
   const expose = {};
   root.querySelectorAll('[data-lane-expose-name]').forEach((n) => {
     const i = n.dataset.laneExposeName;
     const port = root.querySelector(`[data-lane-expose-port="${i}"]`)?.value;
+    const scheme = root.querySelector(`[data-lane-expose-scheme="${i}"]`)?.value || 'http';
     const name = n.value.trim();
-    if (name && port !== '' && port != null) expose[name] = Number(port);
+    if (name && port !== '' && port != null) expose[name] = { port: Number(port), scheme };
   });
   d.ports.expose = expose;
   const copy = [];
@@ -7325,9 +7804,23 @@ function bindLane(root) {
     const expose = state.lane.draft.ports.expose;
     let n = 1;
     while (expose[`port${n}`]) n += 1;
-    expose[`port${n}`] = 3000;
+    expose[`port${n}`] = { port: 3000, scheme: 'http' };
     rerender();
   });
+  root.querySelector('[data-lane-add-sh-env]')?.addEventListener('click', () => {
+    syncLaneDraftFromDom(root);
+    const shEnv = state.lane.draft.shared.env;
+    let k = 'VAR';
+    let n = 1;
+    while (k in shEnv) { k = `VAR${n}`; n += 1; }
+    shEnv[k] = '';
+    rerender();
+  });
+  root.querySelectorAll('[data-lane-sh-env-remove]').forEach((b) => b.addEventListener('click', () => {
+    b.closest('.setup-port-row').remove();
+    syncLaneDraftFromDom(root);
+    rerender();
+  }));
   root.querySelector('[data-lane-add-copy]')?.addEventListener('click', () => {
     syncLaneDraftFromDom(root);
     state.lane.draft.env.copy.push('.env');
@@ -7348,7 +7841,7 @@ function bindLane(root) {
     const set = state.lane.draft.env.set;
     let k = 'VAR';
     let n = 1;
-    while (set[k]) { k = `VAR${n}`; n += 1; }
+    while (k in set) { k = `VAR${n}`; n += 1; }
     set[k] = '';
     rerender();
   });
@@ -7407,11 +7900,13 @@ async function loadSetup(root) {
       canAccept: !!res.canAccept,
       draft: state.setup.draft || {
         run: proposed.run || '',
-        shared: proposed.shared || '',
+        shared: typeof proposed.shared === 'string' ? proposed.shared : (proposed.shared?.run || ''),
         test: proposed.test || '',
         setup: proposed.setup || '',
         offset: proposed.ports?.offset ?? 100,
-        expose: { ...(proposed.ports?.expose || {}) },
+        expose: Object.fromEntries(
+          Object.entries(proposed.ports?.expose || {}).map(([k, v]) => [k, typeof v === 'object' ? Number(v.port) : Number(v)]),
+        ),
         envCopy: [...(proposed.env?.copy || [])],
         envSet: { ...(proposed.env?.set || {}) },
       },
@@ -9175,6 +9670,10 @@ function paletteCommands() {
     { id: 'up', label: 'Start lane', run: () => handleAction('up', lane), when: lane && lane.runnable && !lane.running && (lane.prepared !== false || lane.isPrimary) && !laneDetached(lane) && !boardBisecting() },
     { id: 'down', label: 'Stop lane', run: () => handleAction('down', lane), when: lane && lane.running },
     { id: 'logs', label: 'Show terminal', run: () => handleAction('logs', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
+    { id: 'shared-up', label: 'Shared: Start', run: () => { closePalette(); handleSharedAction('up'); }, when: Boolean(state.board?.shared?.configured && !state.board.shared.running && !state.board.shared.external) },
+    { id: 'shared-down', label: 'Shared: Stop', run: () => { closePalette(); handleSharedAction('down'); }, when: Boolean(state.board?.shared?.configured && state.board.shared.running && !state.board.shared.external) },
+    { id: 'shared-restart', label: 'Shared: Restart', run: () => { closePalette(); handleSharedAction('restart'); }, when: Boolean(state.board?.shared?.configured && !state.board.shared.external) },
+    { id: 'shared-logs', label: 'Shared: Show terminal', run: () => { closePalette(); openRunLog('shared'); paint(); }, when: Boolean(state.board?.shared?.configured) },
     { id: 'test', label: 'Test lane', run: () => handleAction('test', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
     { id: 'repair', label: 'Repair lane', run: () => handleAction('repair', lane), when: lane && !lane.isPrimary && lane.runnable && lane.prepared === false },
     { id: 'reveal', label: REVEAL_LABEL, run: () => handleAction('reveal', lane), when: !!lane },
@@ -10040,7 +10539,10 @@ async function refresh({ loud = false } = {}) {
   const root = state.board?.root;
   if (!root || !tabId) return;
   if (state.refreshingByTab.has(tabId)) return;
-  if (!loud && (state.opsByTab.has(tabId) || wipQueue.hasPendingTab(tabId))) return;
+  // Start / shared ops can wait minutes on readiness and touch no git state: keep live status flowing.
+  const opAct = state.opsByTab.get(tabId)?.act;
+  const opBlocks = opAct && opAct !== 'up' && !opAct.startsWith('shared.');
+  if (!loud && (opBlocks || wipQueue.hasPendingTab(tabId))) return;
   const limit = state.historyLimit || 120;
   const expectedSeq = boardSeq.current(tabId);
   state.refreshingByTab.add(tabId);

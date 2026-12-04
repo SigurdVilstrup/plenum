@@ -17,28 +17,28 @@ test('man page lists every USAGE command and flag', () => {
   const commands = [...USAGE.matchAll(/^\s+plenum (\S+)/gm)].map((m) => m[1]);
   assert.ok(commands.length >= 7, `expected commands in USAGE, got ${commands.join(',')}`);
   for (const cmd of commands) assert.ok(man.includes(cmd), `man page missing command: ${cmd}`);
-  for (const flag of ['--json', '--force', '--help', '-h']) {
+  for (const flag of ['--json', '--force', '--wait', '--help', '-h']) {
     // roff escapes dashes as \-
     const needle = flag.replace(/-/g, '\\-');
     assert.ok(man.includes(needle) || man.includes(flag), `man page missing flag: ${flag}`);
   }
 });
 
-test('parseArgs extracts command, rest, --json, and --force', () => {
+test('parseArgs extracts command, rest, --json, --force, and --wait', () => {
   assert.deepEqual(parseArgs(['node', 'plenum', 'doctor']), {
-    cmd: 'doctor', rest: [], json: false, force: false,
+    cmd: 'doctor', rest: [], json: false, force: false, wait: false,
   });
   assert.deepEqual(parseArgs(['node', 'plenum', '--json', 'status', '/tmp/r']), {
-    cmd: 'status', rest: ['/tmp/r'], json: true, force: false,
+    cmd: 'status', rest: ['/tmp/r'], json: true, force: false, wait: false,
   });
-  assert.deepEqual(parseArgs(['node', 'plenum', 'up', '2', '--json']), {
-    cmd: 'up', rest: ['2'], json: true, force: false,
+  assert.deepEqual(parseArgs(['node', 'plenum', 'up', '2', '--json', '--wait']), {
+    cmd: 'up', rest: ['2'], json: true, force: false, wait: true,
   });
   assert.deepEqual(parseArgs(['node', 'plenum', 'up', '2', '--force']), {
-    cmd: 'up', rest: ['2'], json: false, force: true,
+    cmd: 'up', rest: ['2'], json: false, force: true, wait: false,
   });
   assert.deepEqual(parseArgs(['node', 'plenum', 'create', 'feat-x']), {
-    cmd: 'create', rest: ['feat-x'], json: false, force: false,
+    cmd: 'create', rest: ['feat-x'], json: false, force: false, wait: false,
   });
 });
 
@@ -122,9 +122,11 @@ test('registry file roundtrip: up writes, getProc reads, down clears', async () 
     const regPath = supervisor.registryPathFor(root);
     assert.ok(fs.existsSync(regPath));
     const raw = JSON.parse(fs.readFileSync(regPath, 'utf8'));
-    assert.equal(raw.lanes['1'].pid, status.pid);
-    assert.ok(raw.lanes['1'].startedAt);
-    assert.equal(raw.lanes['1'].urls.web, 'http://127.0.0.1:5101');
+    const wtKey = fs.realpathSync.native(wt);
+    assert.equal(raw.lanes[wtKey].pid, status.pid);
+    assert.ok(raw.lanes[wtKey].startedAt);
+    assert.equal(raw.lanes[wtKey].urls.web, 'http://127.0.0.1:5101');
+    assert.equal(raw.slots[wtKey], 1);
     assert.equal(supervisor.getProc(root, 1)?.pid, status.pid);
 
     const abs = fs.realpathSync(root);
@@ -133,7 +135,8 @@ test('registry file roundtrip: up writes, getProc reads, down clears', async () 
 
     await supervisor.down(root, 1);
     const after = JSON.parse(fs.readFileSync(regPath, 'utf8'));
-    assert.equal(after.lanes['1'], undefined);
+    assert.equal(after.lanes[wtKey], undefined);
+    assert.equal(after.slots[wtKey], 1);
     assert.equal(alive(status.pid), false);
     assert.equal(supervisor.getProc(root, 1)?.running ?? false, false);
   } finally {

@@ -3,7 +3,7 @@
 export const SECTION_HEIGHTS_KEY = 'plenum.sectionHeights';
 
 export const SECTION_HEIGHT_DEFAULTS = Object.freeze({
-  lanes: 140,
+  lanes: 170,
   worktrees: 120,
   local: 200,
   remote: 160,

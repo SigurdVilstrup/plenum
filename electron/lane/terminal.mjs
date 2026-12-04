@@ -6,7 +6,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { collectProcessTree, prepareUp, register, resetLog } from './supervisor.mjs';
+import {
+  canonicalPath,
+  collectProcessTree,
+  prepareUp,
+  register,
+  resetLog,
+  resolveTargetSync,
+  waitUntilLaneReady,
+} from './supervisor.mjs';
 import { findGitBash, missingGitBashError } from './shell.mjs';
 
 const RING_BYTES = 256 * 1024;
@@ -40,10 +48,10 @@ export function setEmitter(fn) {
   emit = typeof fn === 'function' ? fn : () => {};
 }
 
-function keyFor(root, laneIndex) {
-  let abs = path.resolve(String(root));
-  try { abs = fs.realpathSync(abs); } catch { /* keep resolved */ }
-  return `${abs}#${Number(laneIndex)}`;
+function keyFor(root, laneOrPath) {
+  const canonRoot = canonicalPath(root);
+  const lanePath = resolveTargetSync(canonRoot, laneOrPath);
+  return { key: `${canonRoot}#${lanePath}`, root: canonRoot, lanePath };
 }
 
 function stamp() {
@@ -96,12 +104,14 @@ function shellSpec(file) {
 }
 
 class Session {
-  constructor({ top, laneIndex, pty, logFile, shellName, mode = 'run' }) {
-    this.top = top;
+  constructor({ top, lanePath, laneIndex, pty, logFile, shellName, mode = 'run', onCommandExit = null }) {
+    this.top = canonicalPath(top);
+    this.lanePath = lanePath;
     this.laneIndex = laneIndex;
     this.pty = pty;
     this.shellName = shellName;
     this.mode = mode;
+    this.onCommandExit = onCommandExit;
     this.ring = '';
     /** Total chars ever produced; `attach` hands out an offset so replay and live chunks never overlap. */
     this.offset = 0;
@@ -109,6 +119,7 @@ class Session {
     this.flushTimer = null;
     this.quietTimer = null;
     this.giveUpTimer = null;
+    this.idlePollTimer = null;
     this.lineBuf = '';
     this.logEnded = false;
     this.log = fs.createWriteStream(logFile, { flags: 'a' });
@@ -127,7 +138,6 @@ class Session {
   push(data) {
     this.ring += data;
     if (this.ring.length > RING_BYTES) {
-      // Trim on a line boundary so replay doesn't start mid-escape sequence.
       const cut = this.ring.indexOf('\n', this.ring.length - RING_BYTES);
       this.ring = this.ring.slice(cut >= 0 ? cut + 1 : this.ring.length - RING_BYTES);
     }
@@ -143,7 +153,13 @@ class Session {
     if (!this.pending) return;
     const data = this.pending;
     this.pending = '';
-    emit('term.data', { root: this.top, laneIndex: this.laneIndex, data, offset: this.offset });
+    emit('term.data', {
+      root: this.top,
+      lanePath: this.lanePath,
+      laneIndex: this.laneIndex,
+      data,
+      offset: this.offset,
+    });
   }
 
   tee(data) {
@@ -152,7 +168,6 @@ class Session {
     while ((nl = this.lineBuf.indexOf('\n')) >= 0) {
       let line = this.lineBuf.slice(0, nl).replace(/\r$/, '');
       this.lineBuf = this.lineBuf.slice(nl + 1);
-      // `\r` mid-line means the terminal redrew it; the last segment is what was on screen.
       line = line.slice(line.lastIndexOf('\r') + 1);
       line = stripAnsi(line);
       try { this.log.write(`${stamp()} ${line}\n`); } catch { /* log gone */ }
@@ -171,18 +186,16 @@ class Session {
 }
 
 /**
- * Start a lane in a terminal. Same checks as `supervisor.up` (drift, snapshots, already running).
+ * Start a lane in a terminal. Same checks as `supervisor.up` (ports, shared, drift, snapshots).
  * @returns {Promise<object>} supervisor snapshot
  */
-export async function start(root, laneIndex, opts = {}) {
+export async function start(root, laneOrPath, opts = {}) {
   const pty = loadPty();
   if (!pty) throw Object.assign(new Error(`Terminal unavailable: ${ptyError?.message || 'node-pty failed to load'}`), { code: 'NO_PTY' });
 
-  // Keyed by the caller's root (the tab), which is what attach / write / events use.
-  const key = keyFor(root, laneIndex);
-  // A double click must not spawn two shells: both would pass the "already running" check.
+  const { key, root: canonRoot, lanePath } = keyFor(root, laneOrPath);
   if (starting.has(key)) return starting.get(key);
-  const run = startSession(root, laneIndex, key, pty, opts);
+  const run = startSession(canonRoot, laneOrPath, lanePath, key, pty, opts);
   starting.set(key, run);
   try {
     return await run;
@@ -191,16 +204,21 @@ export async function start(root, laneIndex, opts = {}) {
   }
 }
 
-async function startSession(root, laneIndex, key, pty, opts) {
-  const prep = await prepareUp(root, laneIndex, opts);
-  if (prep.existing) return prep.existing;
-  const { top, cwd, urls, env, command, displayCommand } = prep;
+async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
+  const prep = await prepareUp(canonRoot, laneOrPath, opts);
+  if (prep.existing) {
+    if (opts.wait && !prep.existing.ready) {
+      return waitUntilLaneReady(canonRoot, lanePath, { timeoutMs: opts.timeoutMs });
+    }
+    return prep.existing;
+  }
+  const { top, cwd, laneIndex, portSlot, urls, env, command, displayCommand, readyEntries } = prep;
   const old = sessions.get(key);
   if (old && !old.exit) old.pty.kill('SIGHUP');
 
   const picked = opts.shellPath && fs.existsSync(opts.shellPath) ? opts.shellPath : systemShell();
   const shell = opts.shell || shellSpec(picked);
-  const logFile = resetLog(top, laneIndex);
+  const logFile = resetLog(top, cwd);
   const p = pty.spawn(shell.file, shell.args, {
     name: 'xterm-256color',
     cwd,
@@ -208,21 +226,30 @@ async function startSession(root, laneIndex, key, pty, opts) {
     rows: 24,
     env: { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
   });
+  let reg = null;
   const session = new Session({
-    top: path.resolve(String(root)),
-    laneIndex: Number(laneIndex),
+    top,
+    lanePath: cwd,
+    laneIndex,
     pty: p,
     logFile,
     shellName: path.basename(shell.file).replace(/\.exe$/i, ''),
     mode: 'run',
+    onCommandExit: (code) => reg?.commandExited?.(code),
   });
   session.command = displayCommand || command;
   sessions.set(key, session);
 
-  const reg = register(top, laneIndex, { pid: p.pid, command: displayCommand || command, urls, hup: true });
-  // Type the command once the shell has printed its prompt (output quiet for a moment). Typing
-  // earlier makes the tty echo it before the prompt and the line editor echo it again after.
-  // `cd` first: rc files that change directory must not move the lane's command.
+  reg = register(top, cwd, {
+    pid: p.pid,
+    command: displayCommand || command,
+    urls,
+    portSlot,
+    readyEntries,
+    readyEnv: env,
+    hup: true,
+  });
+
   let typed = false;
   const type = () => {
     if (typed || session.exit || session.destroyed) return;
@@ -230,6 +257,19 @@ async function startSession(root, laneIndex, key, pty, opts) {
     clearTimeout(session.quietTimer);
     clearTimeout(session.giveUpTimer);
     p.write(`cd ${shQuote(cwd)} && ${command}\r`);
+    if (readyEntries?.length) {
+      const typedAt = Date.now();
+      session.idlePollTimer = setInterval(() => {
+        if (session.exit || session.destroyed) {
+          clearInterval(session.idlePollTimer);
+          return;
+        }
+        if (Date.now() - typedAt >= 300 && session.idle) {
+          clearInterval(session.idlePollTimer);
+          reg?.commandExited?.(1);
+        }
+      }, 250);
+    }
   };
   session.giveUpTimer = setTimeout(type, 4000);
   p.onData((d) => {
@@ -243,35 +283,41 @@ async function startSession(root, laneIndex, key, pty, opts) {
   p.onExit(({ exitCode, signal }) => {
     clearTimeout(session.quietTimer);
     clearTimeout(session.giveUpTimer);
+    clearInterval(session.idlePollTimer);
     if (session.lineBuf) session.tee('\n');
     session.exit = { code: exitCode, signal: signal || null };
     session.endLog();
     reg.exited();
     if (session.destroyed) return;
-    // A hangup from Stop makes zsh/bash exit normally, so remember who ended it.
     const label = session.stopping || signal ? 'stopped' : `exited ${exitCode}`;
     session.push(`\r\n\u001b[2m[${label}]\u001b[0m\r\n`);
     session.flush();
-    // A replaced session's exit is not news: the lane's current terminal is still running.
     if (sessions.get(key) !== session) return;
-    emit('term.exit', { root: session.top, laneIndex: Number(laneIndex), ...session.exit });
+    emit('term.exit', {
+      root: session.top,
+      lanePath: session.lanePath,
+      laneIndex: session.laneIndex,
+      ...session.exit,
+    });
   });
 
-  return reg.snapshot;
+  if (opts.wait) {
+    return waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs });
+  }
+  return { ...reg.snapshot, laneIndex };
 }
 
 /**
- * Run a lane's one-shot `setup` command in a live interactive terminal so the user can watch
- * progress, follow prompts (e.g. login), and click links. Exits the shell with the command status.
+ * Run a lane's one-shot `setup` command in a live interactive terminal.
  */
 export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, shell: shellOpt, onReady } = {}) {
   const pty = loadPty();
   if (!pty) throw Object.assign(new Error(`Terminal unavailable: ${ptyError?.message || 'node-pty failed to load'}`), { code: 'NO_PTY' });
   if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
 
-  let top = path.resolve(String(root));
-  try { top = fs.realpathSync(top); } catch { /* keep resolved */ }
-  const key = keyFor(root, laneIndex);
+  const canonRoot = canonicalPath(root);
+  const laneTarget = cwd ? canonicalPath(cwd) : resolveTargetSync(canonRoot, laneIndex);
+  const key = `${canonRoot}#${laneTarget}`;
   const old = sessions.get(key);
   if (old) {
     old.destroyed = true;
@@ -284,7 +330,7 @@ export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, 
 
   const picked = shellPath && fs.existsSync(shellPath) ? shellPath : systemShell();
   const shell = shellOpt || shellSpec(picked);
-  const logFile = resetLog(top, laneIndex);
+  const logFile = resetLog(canonRoot, laneTarget);
   const p = pty.spawn(shell.file, shell.args, {
     name: 'xterm-256color',
     cwd,
@@ -293,7 +339,8 @@ export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, 
     env: { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
   });
   const session = new Session({
-    top: path.resolve(String(root)),
+    top: canonRoot,
+    lanePath: laneTarget,
     laneIndex: Number(laneIndex),
     pty: p,
     logFile,
@@ -302,8 +349,7 @@ export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, 
   });
   session.command = command;
   sessions.set(key, session);
-  // Notify caller after registering so `term.attach` never races ahead of `sessions.set`.
-  try { onReady?.(); } catch { /* ignore listener error */ }
+  try { onReady?.({ root: canonRoot, lanePath: laneTarget, laneIndex: Number(laneIndex) }); } catch { /* ignore */ }
 
   return new Promise((resolve, reject) => {
     let typed = false;
@@ -335,10 +381,15 @@ export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, 
         session.push(`\r\n\u001b[2m[${label}]\u001b[0m\r\n`);
         session.flush();
         if (sessions.get(key) === session) {
-          emit('term.exit', { root: session.top, laneIndex: Number(laneIndex), ...session.exit, mode: 'setup' });
+          emit('term.exit', {
+            root: session.top,
+            lanePath: session.lanePath,
+            laneIndex: Number(laneIndex),
+            ...session.exit,
+            mode: 'setup',
+          });
         }
       }
-      // Reap any stray setup grandchildren in the PTY process group before worktree rollback removes `cwd`.
       if (process.platform !== 'win32') {
         try { process.kill(-p.pid, 'SIGTERM'); } catch { /* gone */ }
         const tree = collectProcessTree(p.pid);
@@ -355,51 +406,61 @@ export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, 
   });
 }
 
-function sessionFor(top, laneIndex) {
-  return sessions.get(keyFor(top, laneIndex)) || null;
+function sessionFor(root, laneOrPath) {
+  const { key } = keyFor(root, laneOrPath);
+  return sessions.get(key) || null;
 }
 
 /** Replay buffer + whether this app owns a live terminal for the lane. */
-export function attach(top, laneIndex) {
-  const s = sessionFor(top, laneIndex);
-  if (!s) return { owned: false, live: false, buffer: '', offset: 0, idle: false, mode: null };
+export function attach(top, laneOrPath) {
+  const { root: canonRoot, lanePath, key } = keyFor(top, laneOrPath);
+  const s = sessions.get(key);
+  if (!s) {
+    return { owned: false, live: false, buffer: '', offset: 0, idle: false, mode: null, root: canonRoot, lanePath };
+  }
   s.flush();
-  return { owned: true, live: !s.exit, buffer: s.ring, offset: s.offset, idle: !s.exit && s.idle, mode: s.mode };
+  return {
+    owned: true,
+    live: !s.exit,
+    buffer: s.ring,
+    offset: s.offset,
+    idle: !s.exit && s.idle,
+    mode: s.mode,
+    root: canonRoot,
+    lanePath,
+  };
 }
 
-export function write(top, laneIndex, data) {
-  const s = sessionFor(top, laneIndex);
+export function write(top, laneOrPath, data) {
+  const s = sessionFor(top, laneOrPath);
   if (!s || s.exit || typeof data !== 'string') return false;
   s.pty.write(String(data));
   return true;
 }
 
-export function resize(top, laneIndex, cols, rows) {
-  const s = sessionFor(top, laneIndex);
+export function resize(top, laneOrPath, cols, rows) {
+  const s = sessionFor(top, laneOrPath);
   const c = Math.floor(Number(cols));
   const r = Math.floor(Number(rows));
-  // The tty driver takes 16-bit sizes; anything past a few thousand is a bad caller.
   if (!s || s.exit || !(c > 1 && r > 1 && c <= 2000 && r <= 1000)) return false;
   try { s.pty.resize(c, r); } catch { /* exited between check and resize */ }
   return true;
 }
 
 /** Stop was pressed: the exit that follows is a stop, not a crash. */
-export function markStopping(root, laneIndex) {
-  const s = sessionFor(root, laneIndex);
+export function markStopping(root, laneOrPath) {
+  const s = sessionFor(root, laneOrPath);
   if (s) s.stopping = true;
 }
 
-/** Destroy a lane's terminal session (kills PTY if still live, clears replay, notifies renderer). */
-export function destroy(root, laneIndex) {
-  const key = keyFor(root, laneIndex);
-  const s = sessions.get(key);
+function destroySession(key, s) {
   if (!s) return false;
   s.stopping = true;
   s.destroyed = true;
   clearTimeout(s.quietTimer);
   clearTimeout(s.giveUpTimer);
   clearTimeout(s.flushTimer);
+  clearInterval(s.idlePollTimer);
   s.pending = '';
   if (!s.exit) {
     if (process.platform !== 'win32') {
@@ -417,7 +478,8 @@ export function destroy(root, laneIndex) {
   sessions.delete(key);
   emit('term.exit', {
     root: s.top,
-    laneIndex: Number(laneIndex),
+    lanePath: s.lanePath,
+    laneIndex: s.laneIndex,
     code: s.exit?.code ?? null,
     signal: s.exit?.signal ?? null,
     destroyed: true,
@@ -425,22 +487,36 @@ export function destroy(root, laneIndex) {
   return true;
 }
 
-/** Destroy every active terminal session on app quit. */
+/** Destroy a lane's terminal session by index or canonical path. */
+export function destroy(root, laneOrPath) {
+  const { key } = keyFor(root, laneOrPath);
+  return destroySession(key, sessions.get(key));
+}
+
+/** Destroy every active terminal session on app quit (by key, never stale index). */
 export function destroyAll() {
-  for (const [, s] of [...sessions.entries()]) {
-    destroy(s.top, s.laneIndex);
+  for (const [key, s] of [...sessions.entries()]) {
+    destroySession(key, s);
   }
 }
 
 /** Clear the replay buffer (the log file is truncated by supervisor.clearLogs). */
-export function clear(top, laneIndex) {
-  const s = sessionFor(top, laneIndex);
+export function clear(top, laneOrPath) {
+  const s = sessionFor(top, laneOrPath);
   if (s) s.ring = '';
 }
 
 /** Live / idle / exit state of the app-owned terminal for a lane, or null. */
-export function status(top, laneIndex) {
-  const s = sessionFor(top, laneIndex);
+export function status(top, laneOrPath) {
+  const s = sessionFor(top, laneOrPath);
   if (!s) return null;
-  return { live: !s.exit, idle: !s.exit && s.idle, exit: s.exit, command: s.command, mode: s.mode };
+  return {
+    live: !s.exit,
+    idle: !s.exit && s.idle,
+    exit: s.exit,
+    command: s.command,
+    mode: s.mode,
+    root: s.top,
+    lanePath: s.lanePath,
+  };
 }

@@ -52,6 +52,7 @@ const TOOLS = [
         lane: { type: ['integer', 'string'], description: 'Lane index' },
         path: { type: 'string', description: 'Repo root (default: cwd)' },
         force: { type: 'boolean', description: 'Not available to agents: a forced start is always refused. Ask the user to start the lane from the Plenum board.' },
+        wait: { type: 'boolean', description: 'Wait for lane readiness checks (if configured) before returning' },
       },
       required: ['lane'],
     },
@@ -160,7 +161,10 @@ export async function callTool(name, args = {}) {
       return textResult(await up(
         repoPath(args.path),
         laneIndex(args.lane),
-        args.force ? { force: true } : {},
+        {
+          ...(args.force ? { force: true } : {}),
+          ...(args.wait ? { wait: true } : {}),
+        },
       ));
     case 'lane.down':
       return textResult(await down(repoPath(args.path), laneIndex(args.lane)));

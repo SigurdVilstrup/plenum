@@ -200,3 +200,25 @@ test('runSetup streams setup output and resolves/rejects by exit code', { skip }
     cleanup(fx);
   }
 });
+
+test('Session emits canonical lanePath and destroys safely by path after worktree removal', { skip }, async () => {
+  const fx = fixture('echo LANE-PATH-OK; sleep 60');
+  const events = [];
+  terminal.setEmitter((ev, p) => events.push([ev, p]));
+  try {
+    await terminal.start(fx.root, 1, { shell: SH });
+    const log = supervisor.logPathFor(fx.root, 1);
+    await until(() => fs.readFileSync(log, 'utf8').includes('LANE-PATH-OK'));
+    const dataEv = events.find(([ev]) => ev === 'term.data');
+    assert.ok(dataEv);
+    assert.equal(dataEv[1].lanePath, fs.realpathSync.native(fx.wt));
+    terminal.markStopping(fx.root, fx.wt);
+    await supervisor.down(fx.root, fx.wt);
+    assert.equal(terminal.destroy(fx.root, fx.wt), true);
+  } finally {
+    await supervisor.down(fx.root, fx.wt).catch(() => {});
+    terminal.destroy(fx.root, fx.wt);
+    terminal.setEmitter(null);
+    cleanup(fx);
+  }
+});

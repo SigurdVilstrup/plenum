@@ -1,12 +1,14 @@
-import { resolvePorts } from './manifest.mjs';
+import { resolvePorts, resolveUrls } from './manifest.mjs';
 
 /**
  * Pure UI fields for a board lane from manifest + index (+ optional process / lastTest).
  * Protected (index 0) is runnable when a manifest exists — same recipe, base ports.
+ * Unprepared plain worktrees receive `portSlot: null` (no ports/urls until opened as a lane).
  * @param {object|null} manifest
  * @param {number} laneIndex
  * @param {object|null} [proc]
  * @param {object|null} [lastTest]
+ * @param {{ portSlot?: number|null }} [opts]
  */
 export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { portSlot = laneIndex } = {}) {
   const runnable = Boolean(manifest);
@@ -14,15 +16,17 @@ export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { 
     return {
       runnable: false,
       running: Boolean(proc?.running),
+      state: proc?.running ? 'ready' : 'stopped',
+      ready: Boolean(proc?.running),
       ...(lastTest ? { lastTest } : {}),
     };
   }
 
-  const slot = Number.isFinite(Number(portSlot)) ? Number(portSlot) : laneIndex;
-  const computedPorts = resolvePorts(manifest, slot);
-  const computedUrls = Object.fromEntries(
-    Object.entries(computedPorts).map(([name, port]) => [name, `http://127.0.0.1:${port}`]),
-  );
+  const hasPorts = Object.keys(manifest.ports?.expose ?? {}).length > 0;
+  const hasSlot = portSlot != null && Number.isFinite(Number(portSlot));
+  const slot = hasSlot ? Number(portSlot) : null;
+  const computedPorts = hasSlot ? resolvePorts(manifest, slot) : {};
+  const computedUrls = hasSlot ? resolveUrls(manifest, slot) : {};
   // While running, prefer the actual URLs/ports the process was started with.
   const urls = proc?.running && proc?.urls && Object.keys(proc.urls).length
     ? { ...computedUrls, ...proc.urls }
@@ -44,13 +48,21 @@ export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { 
       ? 'shared'
       : 'isolated';
 
+  const running = Boolean(proc?.running);
+  const state = proc?.state || (running ? (proc?.ready === false ? 'starting' : 'ready') : 'stopped');
+  const ready = running ? (proc?.ready ?? state === 'ready') : false;
+
   return {
     runnable: true,
     offset: manifest.ports?.offset ?? 0,
+    portSlot: slot,
+    hasPorts,
     ports,
     urls,
     dataMode,
-    running: Boolean(proc?.running),
+    running,
+    ready,
+    state,
     ...(lastTest ? { lastTest } : {}),
   };
 }

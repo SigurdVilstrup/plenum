@@ -676,9 +676,20 @@ test('loadBoard: unprepared plain worktrees do not consume port slots for prepar
     const plain = board.lanes.find((l) => l.branch === 'feat/plain');
     const lane = board.lanes.find((l) => l.branch === 'feat/lane');
     assert.equal(plain.prepared, false);
+    assert.equal(plain.portSlot, null);
+    assert.deepEqual(plain.ports, {});
+    assert.deepEqual(plain.urls, {});
     assert.equal(lane.prepared, true);
+    assert.equal(lane.portSlot, 1);
     // Unprepared worktree is skipped, so the first prepared lane gets slot 1 (+100), not slot 2 (+200).
     assert.deepEqual(lane.urls, { web: 'http://127.0.0.1:5101' });
+
+    // Removing the unprepared worktree does not shift the prepared lane's stored slot.
+    git(['worktree', 'remove', '--force', wtUnprepared], root);
+    const board2 = await loadBoard(root, { tier: 'local' });
+    const laneAfter = board2.lanes.find((l) => l.branch === 'feat/lane');
+    assert.equal(laneAfter.portSlot, 1);
+    assert.deepEqual(laneAfter.urls, { web: 'http://127.0.0.1:5101' });
   } finally {
     fs.rmSync(wtUnprepared, { recursive: true, force: true });
     fs.rmSync(wtPrepared, { recursive: true, force: true });

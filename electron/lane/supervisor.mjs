@@ -1,11 +1,18 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listWorktrees, resolvePortSlot } from '../git/board.mjs';
-import { loadManifest, resolvePorts, renderTemplate } from './manifest.mjs';
-import { driftError, listPendingMigrations, usesSharedData } from './drift.mjs';
+import { isLanePrepared, listWorktrees } from '../git/board.mjs';
+import {
+  loadManifest,
+  renderTemplate,
+  resolvePorts,
+  resolveUrls,
+  sharedConfig,
+} from './manifest.mjs';
+import { applyMigrations, driftError, listPendingMigrations, usesSharedData } from './drift.mjs';
+import { assertPortsFree, checkAllReady, isPortFree, waitForReady } from './probes.mjs';
 import { manifestPath, runDir } from '../paths.mjs';
 import { findGitBash, missingGitBashError, spawnShellAsync } from './shell.mjs';
 
@@ -16,62 +23,142 @@ const DISPLAY_LOG_LINES = 500;
 const LOG_TAIL_BYTES = 512 * 1024;
 const TEST_LOG_LINES = 50;
 const TEST_TIMEOUT_MS = 10 * 60 * 1000;
+const LANE_READY_TIMEOUT_MS = 10 * 60 * 1000;
+const LOCK_WAIT_MS = 15_000;
+const LOCK_STALE_MS = 15_000;
 const RUN_DIR = runDir();
 
-/** In-process child handles (run logs live on disk — survive CLI exit). */
-/** @type {Map<string, { child: import('node:child_process').ChildProcess, logs: { stdout: string[], stderr: string[] }, pid: number, root: string, laneIndex: number, command?: string }>} */
+/** In-process child handles (keyed by `${absTop}#${absWorktree}` or `${absTop}#shared`). */
 const children = new Map();
 /** @type {Map<string, { ok: boolean, code: number|null, at: number, log: string[] }>} */
 const lastTests = new Map();
 /** @type {Map<string, Promise<{ ok: boolean, code: number|null, at: number, log: string[] }>>} */
 const inflightTests = new Map();
+/** Single-flight shared startup per repo root. */
+const inflightShared = new Map();
+/** procKey -> promise while `up` spawns that lane (in-process single-flight). */
+const spawningLanes = new Map();
+/** In-process async mutex chain per repo root. */
+const repoMutexes = new Map();
+/** Background lane readiness monitors keyed by procKey. */
+const readinessMonitors = new Map();
+/** Fast TCP external-shared check cache per repo root (`{ at, result }`). */
+const externalSharedCache = new Map();
 
-function absRoot(root) {
-  let abs = path.resolve(root);
-  try { abs = fs.realpathSync(abs); } catch { /* keep resolved */ }
-  return abs;
+let statusListener = () => {};
+
+/** Subscribe to background `shared` and lane readiness changes (`(root, reason)`). */
+export function setStatusListener(fn) {
+  statusListener = typeof fn === 'function' ? fn : () => {};
 }
 
-function procKey(root, laneIndex) {
-  return `${absRoot(root)}#${laneIndex}`;
+function notifyStatus(root, reason) {
+  try {
+    statusListener(absRoot(root), reason);
+  } catch { /* ignore listener errors */ }
+}
+
+export function canonicalPath(p) {
+  const abs = path.resolve(String(p));
+  try { return fs.realpathSync.native(abs); } catch { return abs; }
+}
+
+function absRoot(root) {
+  return canonicalPath(root);
+}
+
+function pathHash(p) {
+  return crypto.createHash('sha256').update(canonicalPath(p)).digest('hex').slice(0, 16);
 }
 
 function rootHash(root) {
-  return crypto.createHash('sha256').update(absRoot(root)).digest('hex').slice(0, 16);
+  return pathHash(root);
 }
 
-/** Shared pid registry path for a repo root (CLI + Electron). */
+function procKey(root, target) {
+  const t = target === 'shared' ? 'shared' : canonicalPath(target);
+  return `${absRoot(root)}#${t}`;
+}
+
+/** Shared pid/slot registry path for a repo root (CLI + Electron). */
 export function registryPathFor(root) {
   return path.join(RUN_DIR, `${rootHash(root)}.json`);
 }
 
-/** Per-lane run log path (stdout+stderr merged; survives CLI exit via inherited FD). */
-export function logPathFor(root, laneIndex) {
-  return path.join(RUN_DIR, `${rootHash(root)}-${Number(laneIndex)}.log`);
+function lockPathFor(root) {
+  return `${registryPathFor(root)}.lock`;
 }
 
-function logMetaPath(root, laneIndex) {
-  return path.join(RUN_DIR, `${rootHash(root)}-${Number(laneIndex)}.meta.json`);
-}
-
-function writeLogMeta(root, laneIndex, meta) {
-  fs.mkdirSync(RUN_DIR, { recursive: true });
-  fs.writeFileSync(logMetaPath(root, laneIndex), JSON.stringify(meta));
-}
-
-function readLogMeta(root, laneIndex) {
+function parseWorktreePathsSync(root) {
   try {
-    const raw = JSON.parse(fs.readFileSync(logMetaPath(root, laneIndex), 'utf8'));
+    const out = execFileSync('git', ['worktree', 'list', '--porcelain'], {
+      cwd: absRoot(root),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const trees = [];
+    let cur = null;
+    const flush = () => {
+      if (cur?.path && !cur.bare && !cur.prunable) trees.push(canonicalPath(cur.path));
+      cur = null;
+    };
+    for (const line of String(out || '').split('\n')) {
+      if (!line) { flush(); continue; }
+      if (line.startsWith('worktree ')) { flush(); cur = { path: line.slice(9), bare: false, prunable: false }; }
+      else if (line === 'bare' && cur) cur.bare = true;
+      else if ((line === 'prunable' || line.startsWith('prunable ')) && cur) cur.prunable = true;
+    }
+    flush();
+    return trees;
+  } catch {
+    return [];
+  }
+}
+
+/** Resolve numeric index, canonical path, or `'shared'` synchronously for log/status callers. */
+export function resolveTargetSync(root, target) {
+  if (target === 'shared') return 'shared';
+  if (typeof target === 'string' && !/^\d+$/.test(target.trim())) {
+    return canonicalPath(target);
+  }
+  const idx = Number(target);
+  if (!Number.isInteger(idx) || idx < 0) {
+    throw new Error(`invalid lane target: ${target}`);
+  }
+  const trees = parseWorktreePathsSync(root);
+  if (trees[idx]) return trees[idx];
+  return `index:${idx}`;
+}
+
+/** Per-lane or shared run log path (keyed by canonical worktree path hash). */
+export function logPathFor(root, target) {
+  const resolved = resolveTargetSync(root, target);
+  if (resolved === 'shared') return path.join(RUN_DIR, `${rootHash(root)}-shared.log`);
+  const suffix = resolved.startsWith('index:') ? resolved.slice(6) : pathHash(resolved);
+  return path.join(RUN_DIR, `${rootHash(root)}-${suffix}.log`);
+}
+
+function logMetaPath(root, target) {
+  const resolved = resolveTargetSync(root, target);
+  if (resolved === 'shared') return path.join(RUN_DIR, `${rootHash(root)}-shared.meta.json`);
+  const suffix = resolved.startsWith('index:') ? resolved.slice(6) : pathHash(resolved);
+  return path.join(RUN_DIR, `${rootHash(root)}-${suffix}.meta.json`);
+}
+
+function writeLogMeta(root, target, meta) {
+  fs.mkdirSync(RUN_DIR, { recursive: true });
+  fs.writeFileSync(logMetaPath(root, target), JSON.stringify(meta));
+}
+
+function readLogMeta(root, target) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(logMetaPath(root, target), 'utf8'));
     if (raw && typeof raw === 'object') return raw;
   } catch { /* missing */ }
   return null;
 }
 
-/**
- * Tail last N lines from a log file without loading the whole file.
- * @param {string} file
- * @param {number} maxLines
- */
+/** Tail last N lines from a log file without loading the whole file. */
 function tailLogLines(file, maxLines = DISPLAY_LOG_LINES) {
   if (!fs.existsSync(file)) return { lines: [], truncated: false };
   let stat;
@@ -102,29 +189,126 @@ function tailLogLines(file, maxLines = DISPLAY_LOG_LINES) {
   return { lines: all.slice(-maxLines), truncated };
 }
 
+function emptyReg(root) {
+  return { version: 2, root: absRoot(root), lanes: {}, slots: {}, shared: null };
+}
+
 function readReg(root) {
   try {
     const data = JSON.parse(fs.readFileSync(registryPathFor(root), 'utf8'));
-    if (data && data.lanes && typeof data.lanes === 'object') return data;
-  } catch { /* missing / corrupt */ }
-  return { root: absRoot(root), lanes: {} };
+    if (!data || typeof data !== 'object') return emptyReg(root);
+    const lanes = {};
+    const slots = {};
+    let v1Trees = null;
+    if (data.lanes && typeof data.lanes === 'object') {
+      for (const [k, v] of Object.entries(data.lanes)) {
+        if (!v || typeof v !== 'object') continue;
+        if (path.isAbsolute(k)) {
+          lanes[canonicalPath(k)] = v;
+        } else if (/^\d+$/.test(k) && alive(v.pid)) {
+          // v1 keyed by worktree index (slot == index). Keep live lanes tracked across the upgrade.
+          v1Trees ??= parseWorktreePathsSync(root);
+          const wt = v1Trees[Number(k)];
+          if (wt) {
+            const p = canonicalPath(wt);
+            lanes[p] = { ...v, portSlot: Number(k) };
+            if (Number(k) >= 1) slots[p] = Number(k);
+          }
+        }
+      }
+    }
+    if (data.slots && typeof data.slots === 'object') {
+      for (const [k, v] of Object.entries(data.slots)) {
+        const n = Number(v);
+        if (path.isAbsolute(k) && Number.isInteger(n) && n >= 1) {
+          slots[canonicalPath(k)] = n;
+        }
+      }
+    }
+    const shared = data.shared && typeof data.shared === 'object' ? data.shared : null;
+    return { version: 2, root: absRoot(root), lanes, slots, shared };
+  } catch {
+    return emptyReg(root);
+  }
 }
 
 function writeReg(root, data) {
-  // ponytail: rename for atomicity; flock if concurrent writers collide
   fs.mkdirSync(RUN_DIR, { recursive: true });
   const file = registryPathFor(root);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ root: absRoot(root), lanes: data.lanes }, null, 0));
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const payload = {
+    version: 2,
+    root: absRoot(root),
+    lanes: data.lanes || {},
+    slots: data.slots || {},
+    ...(data.shared ? { shared: data.shared } : {}),
+  };
+  fs.writeFileSync(tmp, JSON.stringify(payload, null, 0));
   fs.renameSync(tmp, file);
 }
 
 function alive(pid) {
+  if (!pid || !Number.isFinite(Number(pid)) || Number(pid) <= 1) return false;
   try {
-    process.kill(pid, 0);
+    process.kill(Number(pid), 0);
     return true;
   } catch {
     return false;
+  }
+}
+
+async function acquireFileLock(root) {
+  fs.mkdirSync(RUN_DIR, { recursive: true });
+  const lockFile = lockPathFor(root);
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockFile, 'wx');
+      try { fs.writeFileSync(fd, `${process.pid}\n`); } finally { fs.closeSync(fd); }
+      return () => {
+        try { fs.unlinkSync(lockFile); } catch { /* already gone */ }
+      };
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      let stale = false;
+      try {
+        const holder = Number(fs.readFileSync(lockFile, 'utf8').trim());
+        const st = fs.statSync(lockFile);
+        if ((holder > 1 && !alive(holder)) || (Date.now() - st.mtimeMs > LOCK_STALE_MS)) {
+          stale = true;
+        }
+      } catch {
+        continue; // holder released between open and read; retry
+      }
+      if (stale) {
+        try { fs.unlinkSync(lockFile); } catch { /* raced */ }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('Plenum lane registry is busy (another Plenum process holds the lock). Try again.');
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  }
+}
+
+/** Serialize registry mutations in-process and across CLI/Electron via lockfile. */
+export async function withRepoLock(root, fn) {
+  const key = absRoot(root);
+  const prev = repoMutexes.get(key) || Promise.resolve();
+  let releaseMutex;
+  const mine = new Promise((r) => { releaseMutex = r; });
+  const tail = prev.then(() => mine, () => mine);
+  repoMutexes.set(key, tail);
+  await prev.catch(() => {});
+  let releaseFile = null;
+  try {
+    releaseFile = await acquireFileLock(key);
+    return await fn();
+  } finally {
+    try { releaseFile?.(); } catch { /* ignore */ }
+    releaseMutex();
+    if (repoMutexes.get(key) === tail) repoMutexes.delete(key);
   }
 }
 
@@ -139,15 +323,22 @@ function pushLog(lines, chunk, max = LOG_LINES) {
 function snapshot(stored, local, { running } = {}) {
   if (!stored) return null;
   const isRunning = running ?? alive(stored.pid);
+  const state = isRunning
+    ? (stored.state || (stored.ready === false ? 'starting' : 'ready'))
+    : (stored.state === 'failed' ? 'failed' : 'stopped');
+  const ready = isRunning ? (stored.ready ?? state === 'ready') : false;
   return {
     root: stored.root,
     laneIndex: stored.laneIndex,
+    worktreePath: stored.worktreePath,
+    portSlot: stored.portSlot,
     pid: stored.pid,
     startedAt: stored.startedAt,
     urls: stored.urls ?? {},
     command: stored.command || local?.command || '',
     running: isRunning,
-    // Run output lives in logPathFor; keep empty rings so board payloads stay light.
+    ready,
+    state,
     logs: {
       stdout: local?.logs?.stdout?.slice() ?? [],
       stderr: local?.logs?.stderr?.slice() ?? [],
@@ -155,99 +346,133 @@ function snapshot(stored, local, { running } = {}) {
   };
 }
 
-function getStored(root, laneIndex) {
+function getStored(root, target, { laneIndex = null } = {}) {
   const data = readReg(root);
-  const raw = data.lanes[String(laneIndex)];
-  if (!raw?.pid) return { data, stored: null };
+  const wtPath = target === 'shared' ? 'shared' : canonicalPath(target);
+  const raw = data.lanes[wtPath];
+  if (!raw?.pid) return { data, stored: null, wtPath };
   return {
     data,
+    wtPath,
     stored: {
       root: data.root ?? absRoot(root),
-      laneIndex: Number(laneIndex),
+      laneIndex,
+      worktreePath: wtPath,
+      portSlot: raw.portSlot ?? null,
       pid: raw.pid,
       startedAt: raw.startedAt,
       urls: raw.urls ?? {},
       command: raw.command ?? '',
       hup: !!raw.hup,
+      ready: raw.ready,
+      state: raw.state,
     },
   };
 }
 
-function setStored(root, laneIndex, entry) {
-  const data = readReg(root);
-  data.lanes[String(laneIndex)] = {
-    pid: entry.pid,
-    startedAt: entry.startedAt,
-    urls: entry.urls ?? {},
-    command: entry.command ?? '',
-    ...(entry.hup ? { hup: true } : {}),
-  };
-  writeReg(root, data);
+async function resolveLaneTarget(root, laneOrPath) {
+  const { top, trees, paths } = await resolveLanes(root);
+  if (laneOrPath === 'shared') {
+    return { top, trees, paths, laneIndex: 'shared', cwd: top, isPrimary: false };
+  }
+  if (typeof laneOrPath === 'string' && !/^\d+$/.test(laneOrPath.trim())) {
+    const wt = canonicalPath(laneOrPath);
+    const idx = trees.findIndex((t) => canonicalPath(t.path) === wt);
+    return { top, trees, paths, laneIndex: idx >= 0 ? idx : null, cwd: wt, isPrimary: idx === 0 };
+  }
+  const idx = Number(laneOrPath);
+  const cwd = paths[idx];
+  if (!cwd) throw new Error(`lane ${laneOrPath} not found`);
+  return { top, trees, paths, laneIndex: idx, cwd: canonicalPath(cwd), isPrimary: idx === 0 };
 }
 
-function clearStored(root, laneIndex, pid = null) {
-  const data = readReg(root);
-  if (!(String(laneIndex) in data.lanes)) return;
-  // A session that ended must not unregister a newer one started on the same lane.
-  if (pid != null && data.lanes[String(laneIndex)]?.pid !== pid) return;
-  delete data.lanes[String(laneIndex)];
-  writeReg(root, data);
+async function resolveLanes(root) {
+  const { trees } = await listWorktrees(root);
+  if (!trees.length) throw new Error(`${path.resolve(root)} is not a git repository.`);
+  const canonicalTrees = trees.map((t) => ({ ...t, path: canonicalPath(t.path) }));
+  return { top: canonicalTrees[0].path, trees: canonicalTrees, paths: canonicalTrees.map((t) => t.path) };
 }
 
-/** Process lookup for board / IPC / CLI. File registry is source of truth. */
-export function getProc(root, laneIndex) {
-  const key = procKey(root, laneIndex);
-  const { data, stored } = getStored(root, laneIndex);
+/**
+ * Process lookup for board / IPC / CLI. Writes nothing itself; may adopt an orphaned readiness monitor.
+ * Never mutates the registry file (dead PIDs are pruned by locked writers).
+ */
+export function getProc(root, laneOrPath) {
+  if (laneOrPath === 'shared') return getSharedProcSync(root);
+  const wtPath = resolveTargetSync(root, laneOrPath);
+  const idx = (typeof laneOrPath === 'number' || /^\d+$/.test(String(laneOrPath))) ? Number(laneOrPath) : null;
+  const key = procKey(root, wtPath);
+  const { stored } = getStored(root, wtPath, { laneIndex: idx });
   if (!stored) {
     children.delete(key);
     return null;
   }
   const local = children.get(key);
   if (!alive(stored.pid)) {
-    delete data.lanes[String(laneIndex)];
-    writeReg(root, data);
     children.delete(key);
     return snapshot(stored, local, { running: false });
+  }
+  // Started by a process that has since exited (CLI, restarted app): keep promoting starting → ready here.
+  // ponytail: adopted command probes get process.env, not the lane's env.set.
+  if (stored.state === 'starting' && stored.readyEntries?.length && !readinessMonitors.has(key)) {
+    startReadinessMonitor(absRoot(root), wtPath, stored.pid, stored.readyEntries, process.env);
   }
   return snapshot(stored, local, { running: true });
 }
 
+function getSharedProcSync(root) {
+  const top = absRoot(root);
+  const data = readReg(top);
+  const raw = data.shared;
+  if (!raw?.pid) return null;
+  const isRunning = alive(raw.pid);
+  return {
+    root: top,
+    laneIndex: 'shared',
+    pid: raw.pid,
+    startedAt: raw.startedAt,
+    command: raw.command || '',
+    running: isRunning,
+    ready: isRunning ? Boolean(raw.ready) : false,
+    state: isRunning ? (raw.state || (raw.ready ? 'ready' : 'starting')) : (raw.state === 'failed' ? 'failed' : 'stopped'),
+  };
+}
+
 /** Last one-shot test result for board / IPC. */
-export function getLastTest(root, laneIndex) {
-  return lastTests.get(procKey(root, laneIndex)) ?? null;
+export function getLastTest(root, laneOrPath) {
+  const wtPath = resolveTargetSync(root, laneOrPath);
+  return lastTests.get(procKey(root, wtPath)) ?? null;
 }
 
 /**
- * Read the durable run log for a lane (file-backed; works after CLI `up` exits).
- * @param {string} root
- * @param {number} laneIndex
- * @param {{ maxLines?: number }} [opts]
+ * Read the durable run log for a lane or `'shared'`.
  */
-export function readLogs(root, laneIndex, { maxLines = DISPLAY_LOG_LINES } = {}) {
+export function readLogs(root, laneOrPath, { maxLines = DISPLAY_LOG_LINES } = {}) {
   const top = absRoot(root);
-  const file = logPathFor(top, laneIndex);
+  if (laneOrPath === 'shared') return readSharedLogs(top, { maxLines });
+  const wtPath = resolveTargetSync(top, laneOrPath);
+  const file = logPathFor(top, wtPath);
   const { lines, truncated } = tailLogLines(file, maxLines);
-  const proc = getProc(top, laneIndex);
-  const meta = readLogMeta(top, laneIndex);
+  const proc = getProc(top, wtPath);
+  const meta = readLogMeta(top, wtPath);
   return {
     running: proc?.running ?? false,
     pid: proc?.pid ?? meta?.pid ?? null,
     startedAt: proc?.startedAt ?? meta?.startedAt ?? null,
     command: proc?.command || meta?.command || '',
+    ready: proc?.ready ?? false,
+    state: proc?.state ?? 'stopped',
     lines,
     truncated,
   };
 }
 
-/**
- * Truncate the durable log in place (running child keeps writing to the same inode).
- * Meta (command / pid) is kept.
- * @param {string} root
- * @param {number} laneIndex
- */
-export function clearLogs(root, laneIndex) {
+/** Truncate the durable log in place (running child keeps writing to the same inode). */
+export function clearLogs(root, laneOrPath) {
   const top = absRoot(root);
-  const file = logPathFor(top, laneIndex);
+  if (laneOrPath === 'shared') return clearSharedLogs(top);
+  const wtPath = resolveTargetSync(top, laneOrPath);
+  const file = logPathFor(top, wtPath);
   fs.mkdirSync(RUN_DIR, { recursive: true });
   try {
     if (fs.existsSync(file)) fs.truncateSync(file, 0);
@@ -255,21 +480,271 @@ export function clearLogs(root, laneIndex) {
   } catch (err) {
     throw new Error(`Couldn’t clear log: ${err.message || err}`);
   }
-  return readLogs(top, laneIndex);
+  return readLogs(top, wtPath);
 }
 
-async function prepareLane(root, laneIndex, { includeIndex = null } = {}) {
-  const { top, trees, paths } = await resolveLanes(root);
-  const cwd = paths[laneIndex];
-  if (!cwd) throw new Error(`lane ${laneIndex} not found`);
+export function readSharedLogs(root, { maxLines = DISPLAY_LOG_LINES } = {}) {
+  const top = absRoot(root);
+  const file = logPathFor(top, 'shared');
+  const { lines, truncated } = tailLogLines(file, maxLines);
+  const proc = getSharedProcSync(top);
+  const meta = readLogMeta(top, 'shared');
+  return {
+    running: proc?.running ?? false,
+    pid: proc?.pid ?? meta?.pid ?? null,
+    startedAt: proc?.startedAt ?? meta?.startedAt ?? null,
+    command: proc?.command || meta?.command || '',
+    ready: proc?.ready ?? false,
+    state: proc?.state ?? 'stopped',
+    lines,
+    truncated,
+  };
+}
 
-  const manifest = await loadManifest(manifestPath(paths[0]));
-  const portSlot = resolvePortSlot(trees, manifest, laneIndex, { includeIndex });
+export function clearSharedLogs(root) {
+  const top = absRoot(root);
+  const file = logPathFor(top, 'shared');
+  fs.mkdirSync(RUN_DIR, { recursive: true });
+  try {
+    if (fs.existsSync(file)) fs.truncateSync(file, 0);
+    else fs.writeFileSync(file, '');
+  } catch (err) {
+    throw new Error(`Couldn’t clear log: ${err.message || err}`);
+  }
+  return readSharedLogs(top);
+}
+
+function pruneDeadRegistryEntries(data, activeTreePaths) {
+  const activeSet = activeTreePaths ? new Set(activeTreePaths.map(canonicalPath)) : null;
+  for (const [p, entry] of Object.entries(data.lanes || {})) {
+    if (!entry?.pid || !alive(entry.pid)) {
+      delete data.lanes[p];
+    }
+  }
+  if (activeSet) {
+    for (const p of Object.keys(data.slots || {})) {
+      const hasLive = Boolean(data.lanes?.[p]?.pid && alive(data.lanes[p].pid));
+      if (!activeSet.has(p) && !hasLive) {
+        delete data.slots[p];
+      }
+    }
+  }
+  if (data.shared?.pid && !alive(data.shared.pid)) {
+    // Keep terminal state if failed/legacyDone; clear stale dead pid.
+    const { state, error, legacyDone, command, startedAt } = data.shared;
+    if (state === 'failed' || legacyDone) {
+      data.shared = {
+        ...(command ? { command } : {}),
+        ...(startedAt ? { startedAt } : {}),
+        ...(legacyDone ? { legacyDone: true } : {}),
+        state,
+        ...(error ? { error } : {}),
+      };
+    } else {
+      data.shared = null;
+    }
+  }
+}
+
+async function pickFreeSlot(usedSlots, manifest, { checkFree = true } = {}) {
+  const hasExposed = Object.keys(manifest?.ports?.expose || {}).length > 0;
+  const offset = Number(manifest?.ports?.offset ?? 0);
+  let candidate = 1;
+  while (usedSlots.has(candidate)) candidate += 1;
+  if (!checkFree || !hasExposed || offset <= 0) return candidate;
+
+  for (let tries = 0; tries < 50; tries += 1) {
+    if (!usedSlots.has(candidate)) {
+      const ports = resolvePorts(manifest, candidate);
+      const checks = await Promise.all(Object.values(ports).map((p) => isPortFree(p)));
+      if (checks.every(Boolean)) return candidate;
+    }
+    candidate += 1;
+  }
+  // Fall back to lowest unused slot if all 50 candidates failed probe.
+  let fallback = 1;
+  while (usedSlots.has(fallback)) fallback += 1;
+  return fallback;
+}
+
+/**
+ * Get or allocate a persistent `portSlot` for `worktreePath` (0 for primary).
+ */
+export async function ensurePortSlot(root, worktreePath, { trees = null, manifest = null, checkFree = true } = {}) {
+  const top = absRoot(root);
+  const wt = canonicalPath(worktreePath);
+  if (wt === top) return 0;
+
+  return withRepoLock(top, async () => {
+    const data = readReg(top);
+    const activePaths = Array.isArray(trees) ? trees.map((t) => canonicalPath(t.path)) : null;
+    pruneDeadRegistryEntries(data, activePaths);
+    if (Number.isInteger(data.slots[wt]) && data.slots[wt] >= 1) {
+      return data.slots[wt];
+    }
+    const used = new Set(Object.values(data.slots));
+    for (const entry of Object.values(data.lanes)) {
+      if (Number.isInteger(entry?.portSlot) && entry.portSlot >= 1) used.add(entry.portSlot);
+    }
+    const m = manifest ?? await loadManifest(manifestPath(top)).catch(() => null);
+    const slot = await pickFreeSlot(used, m, { checkFree });
+    // Re-read after the awaits: register() writes without the lock.
+    const fresh = readReg(top);
+    pruneDeadRegistryEntries(fresh, activePaths);
+    fresh.slots[wt] = slot;
+    writeReg(top, fresh);
+    return slot;
+  });
+}
+
+/** Release a removed worktree's stored slot. */
+export async function releasePortSlot(root, worktreePath) {
+  const top = absRoot(root);
+  const wt = canonicalPath(worktreePath);
+  return withRepoLock(top, async () => {
+    const data = readReg(top);
+    let changed = false;
+    // A still-live process keeps its entry and slot so its ports are never handed out again.
+    if (alive(data.lanes[wt]?.pid)) return;
+    if (wt in data.slots) { delete data.slots[wt]; changed = true; }
+    if (wt in data.lanes) { delete data.lanes[wt]; changed = true; }
+    if (changed) writeReg(top, data);
+  });
+}
+
+/**
+ * Sync stored slots for `loadBoard` without locking on fast-path hits.
+ * Returns `Map<canonicalPath, number | null>` (null for unprepared worktrees).
+ */
+export async function syncBoardSlots(root, trees, manifest) {
+  const top = absRoot(root);
+  const map = new Map();
+  if (!Array.isArray(trees) || !trees.length) return map;
+
+  const canonicalTrees = trees.map((t) => ({ ...t, path: canonicalPath(t.path) }));
+  const preparedPaths = [];
+  for (let i = 0; i < canonicalTrees.length; i += 1) {
+    const wt = canonicalTrees[i].path;
+    if (i === 0) {
+      map.set(wt, 0);
+      continue;
+    }
+    const prepared = isLanePrepared(manifest, wt, false);
+    if (prepared) {
+      preparedPaths.push(wt);
+    } else {
+      map.set(wt, null);
+    }
+  }
+
+  const fastReg = readReg(top);
+  const activeSet = new Set(canonicalTrees.map((t) => t.path));
+  const missingPrepared = preparedPaths.filter((p) => !Number.isInteger(fastReg.slots[p]));
+  const hasStale = Object.keys(fastReg.slots).some((p) => !activeSet.has(p) && !alive(fastReg.lanes[p]?.pid));
+  // Worktree deleted outside Plenum while its lane ran: stop it so it stops holding ports.
+  // The next board load prunes the dead entry and frees the slot.
+  for (const [p, entry] of Object.entries(fastReg.lanes)) {
+    if (!activeSet.has(p) && entry?.pid && alive(entry.pid)) {
+      stopPidTree(entry.pid, { hup: entry.hup }).catch(() => {});
+    }
+  }
+
+  if (!missingPrepared.length && !hasStale) {
+    for (const p of preparedPaths) map.set(p, fastReg.slots[p]);
+    return map;
+  }
+
+  return withRepoLock(top, async () => {
+    const data = readReg(top);
+    pruneDeadRegistryEntries(data, canonicalTrees.map((t) => t.path));
+    let dirty = hasStale;
+    const assigned = {};
+    const used = new Set(Object.values(data.slots));
+    for (const entry of Object.values(data.lanes)) {
+      if (Number.isInteger(entry?.portSlot) && entry.portSlot >= 1) used.add(entry.portSlot);
+    }
+    for (const p of preparedPaths) {
+      if (Number.isInteger(data.slots[p]) && data.slots[p] >= 1) {
+        map.set(p, data.slots[p]);
+        continue;
+      }
+      const slot = await pickFreeSlot(used, manifest, { checkFree: false });
+      assigned[p] = slot;
+      used.add(slot);
+      map.set(p, slot);
+      dirty = true;
+    }
+    if (dirty) {
+      const fresh = readReg(top);
+      pruneDeadRegistryEntries(fresh, canonicalTrees.map((t) => t.path));
+      Object.assign(fresh.slots, assigned);
+      writeReg(top, fresh);
+    }
+    return map;
+  });
+}
+
+/** Reassign a non-primary stopped lane to the next free slot whose ports are free. */
+export async function reassignSlot(root, laneOrPath) {
+  const { top, trees, cwd, isPrimary } = await resolveLaneTarget(root, laneOrPath);
+  if (isPrimary) throw new Error('Protected checkout always uses port slot 0.');
+  const manifest = await loadManifest(manifestPath(top));
+  if (!manifest) throw new Error('No .plenum/lane.yaml found.');
+  const expose = manifest.ports?.expose || {};
+  const offset = Number(manifest.ports?.offset ?? 0);
+  if (!Object.keys(expose).length || offset <= 0) {
+    throw new Error('Cannot reassign slot when ports.offset <= 0 or no ports are exposed.');
+  }
+
+  const proc = getProc(top, cwd);
+  if (proc?.running) throw new Error('Stop the lane before reassigning its port slot.');
+
+  return withRepoLock(top, async () => {
+    const data = readReg(top);
+    pruneDeadRegistryEntries(data, trees.map((t) => t.path));
+    const current = data.slots[cwd];
+    const used = new Set(Object.values(data.slots));
+    for (const entry of Object.values(data.lanes)) {
+      if (Number.isInteger(entry?.portSlot) && entry.portSlot >= 1) used.add(entry.portSlot);
+    }
+    if (current != null) used.add(current);
+
+    let chosen = null;
+    for (let candidate = 1; candidate <= 100; candidate += 1) {
+      if (used.has(candidate)) continue;
+      const ports = resolvePorts(manifest, candidate);
+      const free = await Promise.all(Object.values(ports).map((p) => isPortFree(p)));
+      if (free.every(Boolean)) {
+        chosen = candidate;
+        break;
+      }
+    }
+    if (chosen == null) {
+      throw new Error('Could not find a free port slot without port conflicts.');
+    }
+    const fresh = readReg(top);
+    pruneDeadRegistryEntries(fresh, trees.map((t) => t.path));
+    fresh.slots[cwd] = chosen;
+    writeReg(top, fresh);
+    notifyStatus(top, 'slot');
+    return {
+      worktreePath: cwd,
+      portSlot: chosen,
+      ports: resolvePorts(manifest, chosen),
+      urls: resolveUrls(manifest, chosen),
+    };
+  });
+}
+
+async function prepareLane(root, laneOrPath) {
+  const { top, trees, laneIndex, cwd, isPrimary } = await resolveLaneTarget(root, laneOrPath);
+  const manifest = await loadManifest(manifestPath(top));
+  const portSlot = isPrimary
+    ? 0
+    : await ensurePortSlot(top, cwd, { trees, manifest, checkFree: true });
   const ports = resolvePorts(manifest ?? { ports: { offset: 0, expose: {} } }, portSlot);
+  const urls = resolveUrls(manifest ?? { ports: { offset: 0, expose: {} } }, portSlot);
   const offset = (manifest?.ports?.offset ?? 0) * portSlot;
-  const urls = Object.fromEntries(
-    Object.entries(ports).map(([name, port]) => [name, `http://127.0.0.1:${port}`]),
-  );
   const ctx = { offset, lane: portSlot, slot: portSlot, port: ports, ports };
   const env = {
     ...process.env,
@@ -279,24 +754,15 @@ async function prepareLane(root, laneIndex, { includeIndex = null } = {}) {
   for (const [k, v] of Object.entries(manifest?.env?.set ?? {})) {
     env[k] = renderTemplate(String(v), ctx);
   }
-  return { top, cwd, manifest, ports, portSlot, offset, urls, ctx, env };
-}
-
-async function resolveLanes(root) {
-  const { trees } = await listWorktrees(root);
-  if (!trees.length) throw new Error(`${path.resolve(root)} is not a git repository.`);
-  return { top: path.resolve(trees[0].path), trees, paths: trees.map((t) => t.path) };
-}
-
-function shQuote(s) {
-  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+  return { top, cwd, laneIndex, isPrimary, manifest, ports, portSlot, offset, urls, ctx, env };
 }
 
 /** True when any other lane for this repo currently has a live registered process. */
-export function hasOtherRunningLane(top, laneIndex) {
+export function hasOtherRunningLane(top, targetPathOrIndex) {
+  const target = targetPathOrIndex === 'shared' ? 'shared' : resolveTargetSync(top, targetPathOrIndex);
   const data = readReg(top);
-  for (const [idx, entry] of Object.entries(data.lanes || {})) {
-    if (Number(idx) === Number(laneIndex)) continue;
+  for (const [p, entry] of Object.entries(data.lanes || {})) {
+    if (p === target) continue;
     if (entry?.pid && alive(entry.pid)) return true;
   }
   return false;
@@ -382,8 +848,6 @@ export function killGroup(pid, signal, { hup = false } = {}) {
     }
     return;
   }
-  // Linux shells (detached + shell:true) can leave child node processes alive if we
-  // only signal the shell. Walk children first, then the process group, then the pid.
   try {
     const kids = fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8')
       .trim()
@@ -403,8 +867,6 @@ export function killGroup(pid, signal, { hup = false } = {}) {
       for (const kid of kids) killGroup(kid, signal);
     } catch { /* no pgrep / no children */ }
   }
-  // Interactive shells (app terminal sessions) ignore SIGTERM; a hangup ends them like closing a
-  // terminal window. Only the session's shell gets it — CLI runners and their children keep plain SIGTERM.
   if (hup) {
     try { process.kill(pid, 'SIGHUP'); } catch { /* already gone */ }
   }
@@ -414,6 +876,47 @@ export function killGroup(pid, signal, { hup = false } = {}) {
   try {
     process.kill(pid, signal);
   } catch { /* already gone */ }
+}
+
+async function stopPidTree(pid, { hup = false } = {}) {
+  if (!pid) return;
+  const tree = collectProcessTree(pid);
+  const allPids = tree.pids.length ? tree.pids : [pid];
+  if (!allPids.some(alive)) return;
+
+  if (process.platform === 'win32') {
+    killGroup(pid, 'SIGTERM', { hup });
+  } else {
+    killTargets(tree, 'SIGTERM', { hupPid: hup ? pid : null });
+  }
+
+  await new Promise((resolve) => {
+    const done = () => resolve();
+    const anyAlive = () => allPids.some(alive);
+    if (!anyAlive()) { done(); return; }
+    let iv = null;
+    const t = setTimeout(() => {
+      clearInterval(iv);
+      if (process.platform === 'win32') {
+        if (anyAlive()) killGroup(pid, 'SIGKILL');
+      } else {
+        const fresh = collectProcessTree(pid);
+        const merged = {
+          pids: [...new Set([...allPids, ...fresh.pids])].filter(alive),
+          pgids: [...new Set([...tree.pgids, ...fresh.pgids])],
+        };
+        if (merged.pids.length || merged.pgids.length) killTargets(merged, 'SIGKILL');
+      }
+      done();
+    }, 5000);
+    iv = setInterval(() => {
+      if (!anyAlive()) {
+        clearInterval(iv);
+        clearTimeout(t);
+        done();
+      }
+    }, 50);
+  });
 }
 
 /** One-shot shell command; rejects with stderr on non-zero exit. */
@@ -452,211 +955,750 @@ async function runSnapshots(manifest, cwd, ctx, env) {
 }
 
 /**
- * Start the lane's `run` command. Idempotent if already running.
- * Throws Error with `code: 'DRIFT'` and `pending` when shared migrations are unapplied.
- * @param {string} root
- * @param {number} laneIndex
- * @param {{ force?: boolean }} [opts]  `force: true` skips the drift gate ("start anyway")
+ * Repo-level `shared` status for board, UI, CLI, and MCP.
+ * Uses a short-TTL fast TCP check for external detection so `loadBoard` never blocks.
  */
+export async function sharedStatus(root, manifest = null, { probeExternal = false } = {}) {
+  const top = absRoot(root);
+  const m = manifest ?? await loadManifest(manifestPath(top)).catch(() => null);
+  const cfg = sharedConfig(m);
+  if (!cfg) {
+    return { configured: false, running: false, ready: false, external: false, state: 'none', command: '' };
+  }
+
+  const data = readReg(top);
+  const raw = data.shared;
+  const procAlive = Boolean(raw?.pid && alive(raw.pid));
+
+  if (procAlive) {
+    const state = raw.state || (raw.ready ? 'ready' : 'starting');
+    return {
+      configured: true,
+      running: true,
+      ready: Boolean(raw.ready || state === 'ready'),
+      external: false,
+      state,
+      pid: raw.pid,
+      startedAt: raw.startedAt || null,
+      command: raw.command || cfg.run,
+      readyProbes: cfg.ready,
+    };
+  }
+
+  if (raw?.state === 'failed') {
+    return {
+      configured: true,
+      running: false,
+      ready: false,
+      external: false,
+      state: 'failed',
+      command: cfg.run,
+      error: raw.error || '',
+      readyProbes: cfg.ready,
+    };
+  }
+
+  if (probeExternal && cfg.ready.length > 0) {
+    const cached = externalSharedCache.get(top);
+    let external = false;
+    if (cached && Date.now() - cached.at < 2000) {
+      external = cached.ok;
+    } else {
+      const probe = await checkAllReady(cfg.ready, { cwd: top, env: process.env, fastTcpOnly: true });
+      external = probe.ok;
+      externalSharedCache.set(top, { at: Date.now(), ok: external });
+    }
+    if (external) {
+      return {
+        configured: true,
+        running: false,
+        ready: true,
+        external: true,
+        state: 'external',
+        command: cfg.run,
+        readyProbes: cfg.ready,
+      };
+    }
+  }
+
+  if (raw?.legacyDone) {
+    return {
+      configured: true,
+      running: false,
+      ready: true,
+      external: false,
+      state: 'ready',
+      command: cfg.run,
+      readyProbes: cfg.ready,
+    };
+  }
+
+  return {
+    configured: true,
+    running: false,
+    ready: false,
+    external: false,
+    state: 'stopped',
+    command: cfg.run,
+    readyProbes: cfg.ready,
+  };
+}
+
+/** process.env minus anything a lane terminal injects (a CLI run from a lane inherits it). */
+function buildCleanSharedEnv(cfg, manifest) {
+  const env = { ...process.env };
+  for (const k of ['PLENUM_LANE', 'PLENUM_OFFSET', ...Object.keys(manifest?.env?.set || {})]) delete env[k];
+  return { ...env, ...(cfg.env || {}) };
+}
+
+function makeSharedError(message, extra = {}) {
+  const err = new Error(message);
+  err.code = 'SHARED_ERROR';
+  Object.assign(err, extra);
+  return err;
+}
+
 /**
- * Everything before spawning a lane's run command: drift check, snapshots, rendered command.
- * Returns `{ existing }` instead when the lane is already running.
+ * Ensure the repo-level `shared` service is running & ready (single-flight, clean env).
+ * Survives individual lane `down`.
  */
-export async function prepareUp(root, laneIndex, { force = false } = {}) {
-  const prep = await prepareLane(root, laneIndex);
+export async function sharedUp(root, { restart = false, wait = true } = {}) {
+  const top = absRoot(root);
+  if (restart) {
+    await sharedDown(top);
+  }
+  const existingFlight = inflightShared.get(top);
+  if (existingFlight) return existingFlight;
+
+  const flight = (async () => {
+    const manifest = await loadManifest(manifestPath(top));
+    const cfg = sharedConfig(manifest);
+    if (!cfg) return null;
+
+    if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
+
+    const cleanEnv = buildCleanSharedEnv(cfg, manifest);
+    const sharedPorts = resolvePorts(manifest, 0);
+    const sharedCtx = { offset: 0, lane: 0, slot: 0, port: sharedPorts, ports: sharedPorts };
+    const sharedCmd = cfg.run ? renderTemplate(cfg.run, sharedCtx) : '';
+    const readyEntries = cfg.ready.map((r) => (typeof r === 'string' ? renderTemplate(r, sharedCtx) : r));
+
+    // 1. If readiness probes already pass (e.g. external DBs), skip starting shared.
+    if (readyEntries.length > 0) {
+      const pre = await checkAllReady(readyEntries, { cwd: top, env: cleanEnv });
+      if (pre.ok) {
+        externalSharedCache.set(top, { at: Date.now(), ok: true });
+        const cur = readReg(top).shared;
+        if (cur?.pid && alive(cur.pid)) {
+          await withRepoLock(top, async () => {
+            const data = readReg(top);
+            if (data.shared?.pid === cur.pid) {
+              data.shared = { ...data.shared, ready: true, state: 'ready' };
+              writeReg(top, data);
+            }
+          });
+          notifyStatus(top, 'shared');
+          return sharedStatus(top, manifest, { probeExternal: true });
+        }
+        return {
+          configured: true,
+          running: false,
+          ready: true,
+          external: true,
+          state: 'external',
+          command: sharedCmd,
+          readyProbes: readyEntries,
+        };
+      }
+    }
+
+    // 2. Check under lock if shared is already alive or legacy-done.
+    let spawnState = null;
+    await withRepoLock(top, async () => {
+      const data = readReg(top);
+      pruneDeadRegistryEntries(data);
+      if (data.shared?.pid && alive(data.shared.pid)) {
+        spawnState = { alreadyAlive: true, pid: data.shared.pid };
+        return;
+      }
+      if (cfg.legacyString && !readyEntries.length && data.shared?.legacyDone) {
+        spawnState = { legacyDone: true };
+        return;
+      }
+      if (!sharedCmd) {
+        throw makeSharedError(`shared.ready probes did not answer and no shared.run command is set (${readyEntries.join(', ')})`);
+      }
+
+      const logFile = resetLog(top, 'shared');
+      const child = spawn(process.execPath, [LOG_TEE, logFile, sharedCmd], {
+        shell: false,
+        detached: true,
+        cwd: top,
+        env: { ...cleanEnv, ELECTRON_RUN_AS_NODE: '1' },
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+
+      await new Promise((resolve, reject) => {
+        const onError = (err) => reject(err);
+        child.once('error', onError);
+        if (child.pid != null) { child.off('error', onError); resolve(); return; }
+        child.once('spawn', () => {
+          child.off('error', onError);
+          if (child.pid == null) reject(new Error('spawn produced no pid'));
+          else resolve();
+        });
+      });
+
+      const startedAt = Date.now();
+      const key = procKey(top, 'shared');
+      const tracker = { child, pid: child.pid, root: top, laneIndex: 'shared', command: sharedCmd, exitCode: null };
+      children.set(key, tracker);
+      data.shared = {
+        pid: child.pid,
+        startedAt,
+        command: sharedCmd,
+        ready: false,
+        state: 'starting',
+      };
+      writeReg(top, data);
+      writeLogMeta(top, 'shared', { pid: child.pid, startedAt, command: sharedCmd });
+
+      child.on('exit', (code) => {
+        tracker.exitCode = code == null ? 1 : code;
+        if (children.get(key) === tracker) children.delete(key);
+        externalSharedCache.delete(top);
+        withRepoLock(top, async () => {
+          const cur = readReg(top);
+          if (cur.shared?.pid !== child.pid) return;
+          if (tracker.exitCode === 0 && cfg.legacyString && !readyEntries.length) {
+            cur.shared = { command: sharedCmd, startedAt, legacyDone: true, state: 'ready' };
+          } else if (tracker.exitCode === 0 && readyEntries.length) {
+            // Exited 0 (e.g. docker compose up -d); keep waiting or clear pid cleanly.
+            cur.shared = { ...cur.shared, pid: null };
+          } else if (tracker.exitCode !== 0) {
+            const tail = tailLogLines(logPathFor(top, 'shared'), 12).lines.join('\n');
+            cur.shared = {
+              command: sharedCmd,
+              startedAt,
+              state: 'failed',
+              error: `shared exited with code ${tracker.exitCode}${tail ? `:\n${tail}` : ''}`,
+            };
+          } else {
+            cur.shared = null;
+          }
+          writeReg(top, cur);
+        }).finally(() => notifyStatus(top, 'shared'));
+      });
+      child.on('error', () => {
+        tracker.exitCode = 1;
+        if (children.get(key) === tracker) children.delete(key);
+      });
+      child.unref();
+      spawnState = { alreadyAlive: false, pid: child.pid, tracker, startedAt };
+    });
+
+    externalSharedCache.delete(top);
+    notifyStatus(top, 'shared');
+
+    if (spawnState?.legacyDone) {
+      return sharedStatus(top, manifest, { probeExternal: true });
+    }
+
+    const getExitCode = () => {
+      if (spawnState?.tracker?.exitCode != null) return spawnState.tracker.exitCode;
+      const cur = readReg(top).shared;
+      if (cur?.state === 'failed') return 1;
+      if (spawnState?.pid && !alive(spawnState.pid)) return cur?.legacyDone ? 0 : null;
+      return null;
+    };
+
+    // Legacy string without `ready`: wait for the one-shot command to exit 0.
+    if (cfg.legacyString && !readyEntries.length) {
+      if (!wait) return sharedStatus(top, manifest);
+      const deadline = Date.now() + cfg.timeoutMs;
+      while (Date.now() <= deadline) {
+        const cur = readReg(top).shared;
+        if (cur?.legacyDone) {
+          notifyStatus(top, 'shared');
+          return sharedStatus(top, manifest);
+        }
+        if (cur?.state === 'failed') {
+          throw makeSharedError(cur.error || 'shared command failed');
+        }
+        if (spawnState?.tracker?.exitCode != null) {
+          if (spawnState.tracker.exitCode === 0) return sharedStatus(top, manifest);
+          const tail = tailLogLines(logPathFor(top, 'shared'), 12).lines.join('\n');
+          throw makeSharedError(`shared exited with code ${spawnState.tracker.exitCode}${tail ? `:\n${tail}` : ''}`);
+        }
+        if (spawnState?.pid && !alive(spawnState.pid)) {
+          return sharedStatus(top, manifest);
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      throw makeSharedError('shared command timed out');
+    }
+
+    // Object `shared` with `ready:` (or without `ready:`): wait if requested.
+    if (!readyEntries.length) {
+      await withRepoLock(top, async () => {
+        const cur = readReg(top);
+        if (cur.shared?.pid === spawnState?.pid) {
+          cur.shared = { ...cur.shared, ready: true, state: 'ready' };
+          writeReg(top, cur);
+        }
+      });
+      notifyStatus(top, 'shared');
+      return sharedStatus(top, manifest);
+    }
+
+    if (!wait) return sharedStatus(top, manifest);
+
+    try {
+      await waitForReady(readyEntries, {
+        cwd: top,
+        env: cleanEnv,
+        timeoutMs: cfg.timeoutMs,
+        getExitCode,
+        label: 'shared',
+      });
+    } catch (err) {
+      const tail = tailLogLines(logPathFor(top, 'shared'), 12).lines.join('\n');
+      const fullMsg = tail ? `${err.message}\n${tail}` : err.message;
+      // We started it and it never became ready: don't leave it holding ports.
+      if (spawnState?.tracker && alive(spawnState.pid)) {
+        await stopPidTree(spawnState.pid).catch(() => {});
+      }
+      await withRepoLock(top, async () => {
+        const cur = readReg(top);
+        if (cur.shared) {
+          cur.shared = { ...cur.shared, ready: false, state: 'failed', error: fullMsg };
+          writeReg(top, cur);
+        }
+      });
+      notifyStatus(top, 'shared');
+      throw makeSharedError(fullMsg);
+    }
+
+    externalSharedCache.set(top, { at: Date.now(), ok: true });
+    await withRepoLock(top, async () => {
+      const cur = readReg(top);
+      if (cur.shared?.pid && alive(cur.shared.pid)) {
+        cur.shared = { ...cur.shared, ready: true, state: 'ready' };
+        writeReg(top, cur);
+      } else {
+        cur.shared = null;
+        writeReg(top, cur);
+      }
+    });
+    notifyStatus(top, 'shared');
+    return sharedStatus(top, manifest, { probeExternal: true });
+  })();
+
+  inflightShared.set(top, flight);
+  try {
+    return await flight;
+  } finally {
+    if (inflightShared.get(top) === flight) inflightShared.delete(top);
+  }
+}
+
+export async function sharedDown(root) {
+  const top = absRoot(root);
+  const key = procKey(top, 'shared');
+  const local = children.get(key);
+  const stored = readReg(top).shared;
+  if (stored?.pid) {
+    await stopPidTree(stored.pid);
+  }
+  children.delete(key);
+  externalSharedCache.delete(top);
+  await withRepoLock(top, async () => {
+    const data = readReg(top);
+    data.shared = null;
+    writeReg(top, data);
+  });
+  notifyStatus(top, 'shared');
+  return sharedStatus(top);
+}
+
+export async function sharedRestart(root, opts = {}) {
+  await sharedDown(root);
+  return sharedUp(root, opts);
+}
+
+/** Apply pending migrations for a lane via `manifest.data.apply`. */
+export async function applyLaneMigrations(root, laneOrPath) {
+  const prep = await prepareLane(root, laneOrPath);
   const { top, cwd, manifest, ctx, env } = prep;
-  const existing = getProc(top, laneIndex);
-  if (existing?.running) return { existing };
+  if (!manifest?.data?.apply) {
+    throw new Error('lane.yaml has no data.apply command');
+  }
+  if (sharedConfig(manifest)) {
+    await sharedUp(top);
+  }
+  return applyMigrations({ laneRoot: cwd, manifest, env, ctx });
+}
+
+/**
+ * Everything before spawning a lane's run command:
+ * idempotency → port-free check → shared readiness → drift check → snapshots → rendered command.
+ */
+export async function prepareUp(root, laneOrPath, { force = false } = {}) {
+  const prep = await prepareLane(root, laneOrPath);
+  const { top, cwd, laneIndex, isPrimary, manifest, ports, portSlot, offset, ctx, env } = prep;
+
+  // 1. Idempotency check BEFORE port-free check so an already-running lane isn't flagged against itself.
+  const existing = getProc(top, cwd);
+  if (existing?.running) return { existing, laneIndex };
   if (!manifest?.run) throw new Error('lane.yaml has no run command');
 
-  if (!force && manifest.data?.migrations && usesSharedData(manifest)) {
+  // 2. Port-free check before starting shared or lane.
+  await assertPortsFree(ports, { offset, isPrimary });
+
+  // 3. Ensure supervised shared service is running & ready before drift/run.
+  if (sharedConfig(manifest)) {
+    await sharedUp(top);
+  }
+
+  // 4. Shared-data drift check (command hook `data.pending` or folder `data.migrations`).
+  const hasDriftHook = Boolean(manifest.data?.pending || manifest.data?.migrations);
+  if (!force && hasDriftHook && usesSharedData(manifest)) {
     const pending = await listPendingMigrations({
       laneRoot: cwd,
       markerRoot: top,
       manifest,
+      env,
+      ctx,
     });
-    if (pending.length) throw driftError(pending);
+    if (pending.length) {
+      throw driftError(pending, { canApply: Boolean(manifest.data?.apply) });
+    }
   }
 
+  // 5. Per-service snapshot seeds.
   await runSnapshots(manifest, cwd, ctx, env);
 
-  // Windows lane recipes assume a POSIX shell — require Git Bash up front.
   if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
 
   const runCmd = renderTemplate(String(manifest.run), ctx);
-  let command = runCmd;
-  let displayCommand = runCmd;
-  const sharedRaw = typeof manifest.shared === 'string' ? manifest.shared.trim() : '';
-  if (sharedRaw && !hasOtherRunningLane(top, laneIndex)) {
-    const sharedPorts = resolvePorts(manifest, 0);
-    const sharedCtx = { offset: 0, lane: 0, slot: 0, port: sharedPorts, ports: sharedPorts };
-    const sharedCmd = renderTemplate(sharedRaw, sharedCtx);
-    command = `cd ${shQuote(top)} && ( ${sharedCmd}\n ) && cd ${shQuote(cwd)} && ( ${runCmd}\n )`;
-    displayCommand = `${sharedCmd} → ${runCmd}`;
-  }
-
-  return { ...prep, command, displayCommand };
+  const readyEntries = (manifest.ready || []).map((r) => (typeof r === 'string' ? renderTemplate(r, ctx) : r));
+  return {
+    ...prep,
+    laneIndex,
+    worktreePath: cwd,
+    portSlot,
+    command: runCmd,
+    displayCommand: runCmd,
+    readyEntries,
+  };
 }
 
 /** Fresh (truncated) run log for a new session. */
-export function resetLog(top, laneIndex) {
+export function resetLog(top, target) {
   fs.mkdirSync(RUN_DIR, { recursive: true });
-  const logFile = logPathFor(top, laneIndex);
+  const logFile = logPathFor(top, target);
   fs.writeFileSync(logFile, '');
   return logFile;
 }
 
+function startReadinessMonitor(top, wtPath, pid, readyEntries, readyEnv) {
+  const key = procKey(top, wtPath);
+  const prev = readinessMonitors.get(key);
+  if (prev) prev.abort.abort();
+
+  const abort = new AbortController();
+  let cmdExitCode = null;
+  const promise = (async () => {
+    try {
+      await waitForReady(readyEntries, {
+        cwd: wtPath,
+        env: readyEnv,
+        timeoutMs: LANE_READY_TIMEOUT_MS,
+        intervalMs: 400,
+        signal: abort.signal,
+        getExitCode: () => {
+          if (cmdExitCode != null) return cmdExitCode;
+          if (!alive(pid)) return 1;
+          return null;
+        },
+        label: path.basename(wtPath),
+      });
+      await withRepoLock(top, async () => {
+        const data = readReg(top);
+        const cur = data.lanes[wtPath];
+        if (cur?.pid === pid) {
+          cur.ready = true;
+          cur.state = 'ready';
+          writeReg(top, data);
+        }
+      });
+      notifyStatus(top, 'lane');
+      return true;
+    } catch (err) {
+      if (abort.signal.aborted) return false;
+      await withRepoLock(top, async () => {
+        const data = readReg(top);
+        const cur = data.lanes[wtPath];
+        if (cur?.pid === pid) {
+          cur.ready = false;
+          cur.state = (cmdExitCode === 0) ? 'stopped' : 'failed';
+          writeReg(top, data);
+        }
+      });
+      notifyStatus(top, 'lane');
+      return false;
+    } finally {
+      if (readinessMonitors.get(key)?.abort === abort) {
+        readinessMonitors.delete(key);
+      }
+    }
+  })();
+
+  readinessMonitors.set(key, {
+    abort,
+    promise,
+    setCommandExit(code) {
+      cmdExitCode = code;
+    },
+  });
+  return promise;
+}
+
 /**
  * Record a spawned run session in the shared pid registry (CLI, MCP and the app all read it).
- * `child` is optional: PTY sessions pass none, so `down` falls back to polling the pid.
  */
-export function register(top, laneIndex, { pid, command, urls, child = null, hup = false }) {
-  const key = procKey(top, laneIndex);
+export function register(top, worktreePathOrIndex, {
+  pid,
+  command,
+  urls,
+  portSlot = null,
+  readyEntries = [],
+  readyEnv = process.env,
+  child = null,
+  hup = false,
+}) {
+  const canonTop = absRoot(top);
+  const wtPath = resolveTargetSync(canonTop, worktreePathOrIndex);
+  const key = procKey(canonTop, wtPath);
   const startedAt = Date.now();
+  const hasReady = Array.isArray(readyEntries) && readyEntries.length > 0;
+  const initialState = hasReady ? 'starting' : 'ready';
   const local = {
     child,
     logs: { stdout: [], stderr: [] },
     pid,
-    root: top,
-    laneIndex,
+    root: canonTop,
+    worktreePath: wtPath,
     command,
   };
   children.set(key, local);
-  setStored(top, laneIndex, { pid, startedAt, urls, command, hup });
-  writeLogMeta(top, laneIndex, { pid, startedAt, command });
+
+  // Write synchronously so immediate `getProc` after `register` never misses,
+  // while also updating slots safely.
+  const data = readReg(canonTop);
+  pruneDeadRegistryEntries(data);
+  data.lanes[wtPath] = {
+    pid,
+    startedAt,
+    urls: urls ?? {},
+    command: command ?? '',
+    portSlot,
+    ready: !hasReady,
+    state: initialState,
+    ...(hasReady ? { readyEntries } : {}),
+    ...(hup ? { hup: true } : {}),
+  };
+  writeReg(canonTop, data);
+  writeLogMeta(canonTop, wtPath, { pid, startedAt, command });
+
+  if (hasReady) {
+    startReadinessMonitor(canonTop, wtPath, pid, readyEntries, readyEnv);
+  }
+  notifyStatus(canonTop, 'lane');
+
   return {
     local,
-    snapshot: snapshot({ root: top, laneIndex, pid, startedAt, urls, command }, local, { running: true }),
-    /** Call when the session ends on its own. */
+    snapshot: snapshot({
+      root: canonTop,
+      worktreePath: wtPath,
+      portSlot,
+      pid,
+      startedAt,
+      urls,
+      command,
+      ready: !hasReady,
+      state: initialState,
+    }, local, { running: true }),
+    /** Notify readiness monitor when a foreground PTY command finishes inside an open shell. */
+    commandExited(code) {
+      const mon = readinessMonitors.get(key);
+      if (mon) mon.setCommandExit(Number.isFinite(Number(code)) ? Number(code) : 1);
+      // If no readiness monitor was running, leave shell status managed by terminal/exited.
+    },
+    /** Call when the session/process ends on its own. */
     exited() {
+      const mon = readinessMonitors.get(key);
+      if (mon) {
+        mon.setCommandExit(1);
+        mon.abort.abort();
+      }
       if (children.get(key) === local) children.delete(key);
-      clearStored(top, laneIndex, pid);
+      withRepoLock(canonTop, async () => {
+        const cur = readReg(canonTop);
+        if (cur.lanes[wtPath]?.pid === pid) {
+          delete cur.lanes[wtPath];
+          writeReg(canonTop, cur);
+        }
+      }).finally(() => notifyStatus(canonTop, 'lane'));
     },
   };
 }
 
-export async function up(root, laneIndex, opts = {}) {
-  const prep = await prepareUp(root, laneIndex, opts);
-  if (prep.existing) return prep.existing;
-  const { top, cwd, urls, env, command, displayCommand } = prep;
+export async function waitUntilLaneReady(root, laneOrPath, { timeoutMs = LANE_READY_TIMEOUT_MS } = {}) {
+  const { top, cwd } = await resolveLaneTarget(root, laneOrPath);
+  const key = procKey(top, cwd);
+  const mon = readinessMonitors.get(key);
+  if (mon) {
+    const ok = await mon.promise;
+    if (!ok) throw new Error('Lane exited or failed before becoming ready');
+    return getProc(top, cwd);
+  }
+  const manifest = await loadManifest(manifestPath(top)).catch(() => null);
+  const proc = getProc(top, cwd);
+  if (!proc?.running) return proc;
+  const slot = proc.portSlot ?? 0;
+  const ports = resolvePorts(manifest ?? { ports: { offset: 0, expose: {} } }, slot);
+  const offset = (manifest?.ports?.offset ?? 0) * slot;
+  const ctx = { offset, lane: slot, slot, port: ports, ports };
+  const readyEntries = manifest?.ready?.length
+    ? manifest.ready.map((r) => (typeof r === 'string' ? renderTemplate(r, ctx) : r))
+    : Object.values(ports);
+  if (!readyEntries.length) return proc;
 
-  // Durable timestamped log via log-tee (survives CLI `up` exit). Truncate only on new spawn.
-  const logFile = resetLog(top, laneIndex);
-  // In the app, execPath is Plenum itself: without RUN_AS_NODE it boots a second Plenum instead of log-tee.
-  const child = spawn(process.execPath, [LOG_TEE, logFile, command], {
-    shell: false,
-    detached: true,
+  await waitForReady(readyEntries, {
     cwd,
-    env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
-    stdio: 'ignore',
-    windowsHide: true,
+    env: process.env,
+    timeoutMs,
+    getExitCode: () => (alive(proc.pid) ? null : 1),
+    label: path.basename(cwd),
   });
+  return getProc(top, cwd);
+}
 
-  await new Promise((resolve, reject) => {
-    const onError = (err) => reject(err);
-    child.once('error', onError);
-    if (child.pid != null) {
-      child.off('error', onError);
-      resolve();
-      return;
+export async function up(root, laneOrPath, opts = {}) {
+  const prep = await prepareUp(root, laneOrPath, opts);
+  const withIndex = (snap) => (snap ? { ...snap, laneIndex: snap.laneIndex ?? prep.laneIndex } : snap);
+  if (prep.existing) {
+    if (opts.wait && !prep.existing.ready) {
+      return withIndex(await waitUntilLaneReady(root, laneOrPath, { timeoutMs: opts.timeoutMs }));
     }
-    child.once('spawn', () => {
-      child.off('error', onError);
-      if (child.pid == null) reject(new Error('spawn produced no pid'));
-      else resolve();
+    return withIndex(prep.existing);
+  }
+  const { top, cwd, laneIndex, portSlot, urls, env, command, displayCommand, readyEntries } = prep;
+
+  // prepareUp may wait minutes on shared; another start of this lane can land meanwhile.
+  const key = procKey(top, cwd);
+  while (spawningLanes.has(key)) await spawningLanes.get(key);
+  const again = getProc(top, cwd);
+  if (again?.running) {
+    if (opts.wait && !again.ready) return withIndex(await waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs }));
+    return withIndex(again);
+  }
+  let releaseSpawn;
+  spawningLanes.set(key, new Promise((r) => { releaseSpawn = r; }));
+  let reg;
+  try {
+    const logFile = resetLog(top, cwd);
+    const child = spawn(process.execPath, [LOG_TEE, logFile, command], {
+      shell: false,
+      detached: true,
+      cwd,
+      env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: 'ignore',
+      windowsHide: true,
     });
-  });
 
-  if (child.pid == null) throw new Error('spawn produced no pid');
+    await new Promise((resolve, reject) => {
+      const onError = (err) => reject(err);
+      child.once('error', onError);
+      if (child.pid != null) {
+        child.off('error', onError);
+        resolve();
+        return;
+      }
+      child.once('spawn', () => {
+        child.off('error', onError);
+        if (child.pid == null) reject(new Error('spawn produced no pid'));
+        else resolve();
+      });
+    });
 
-  const reg = register(top, laneIndex, { pid: child.pid, command: displayCommand || command, urls, child });
-  child.on('error', reg.exited);
-  child.on('exit', reg.exited);
-  // CLI must exit after up; unref so the child does not pin the event loop.
-  child.unref();
-  return reg.snapshot;
+    if (child.pid == null) throw new Error('spawn produced no pid');
+
+    reg = register(top, cwd, {
+      pid: child.pid,
+      command: displayCommand || command,
+      urls,
+      portSlot,
+      readyEntries,
+      readyEnv: env,
+      child,
+    });
+    child.on('error', reg.exited);
+    child.on('exit', reg.exited);
+    child.unref();
+  } finally {
+    spawningLanes.delete(key);
+    releaseSpawn();
+  }
+
+  if (opts.wait) {
+    return withIndex(await waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs }));
+  }
+  return { ...reg.snapshot, laneIndex };
 }
 
 /**
- * Stop a running lane: SIGTERM, then SIGKILL after 5s.
- * Works cross-process via pid in the shared registry file.
- * @param {string} root
- * @param {number} laneIndex
+ * Stop a running lane (never stops `shared`): SIGTERM, then SIGKILL after 5s.
  */
-export async function down(root, laneIndex) {
-  const { top } = await resolveLanes(root);
-  const key = procKey(top, laneIndex);
-  const { stored } = getStored(top, laneIndex);
+export async function down(root, laneOrPath) {
+  if (laneOrPath === 'shared') return sharedDown(root);
+  const { top, cwd, laneIndex } = await resolveLaneTarget(root, laneOrPath);
+  const key = procKey(top, cwd);
+  const mon = readinessMonitors.get(key);
+  if (mon) mon.abort.abort();
+
+  const { stored } = getStored(top, cwd, { laneIndex });
   if (!stored) {
     children.delete(key);
     return null;
   }
 
   const local = children.get(key);
-  const { pid } = stored;
-  const tree = collectProcessTree(pid);
-  const allPids = tree.pids.length ? tree.pids : [pid];
-  if (!allPids.some(alive)) {
-    clearStored(top, laneIndex);
-    children.delete(key);
-    return snapshot(stored, local, { running: false });
-  }
+  await stopPidTree(stored.pid, { hup: stored.hup });
 
-  if (process.platform === 'win32') {
-    killGroup(pid, 'SIGTERM', { hup: stored.hup });
-  } else {
-    killTargets(tree, 'SIGTERM', { hupPid: stored.hup ? pid : null });
-  }
-
-  await new Promise((resolve) => {
-    const done = () => resolve();
-    const anyAlive = () => allPids.some(alive);
-    if (!anyAlive()) {
-      done();
-      return;
+  await withRepoLock(top, async () => {
+    const cur = readReg(top);
+    if (cur.lanes[cwd]?.pid === stored.pid || !alive(cur.lanes[cwd]?.pid)) {
+      delete cur.lanes[cwd];
+      writeReg(top, cur);
     }
-    let iv = null;
-    const t = setTimeout(() => {
-      clearInterval(iv);
-      if (process.platform === 'win32') {
-        if (anyAlive()) killGroup(pid, 'SIGKILL');
-      } else {
-        const fresh = collectProcessTree(pid);
-        const merged = {
-          pids: [...new Set([...allPids, ...fresh.pids])].filter(alive),
-          pgids: [...new Set([...tree.pgids, ...fresh.pgids])],
-        };
-        if (merged.pids.length || merged.pgids.length) killTargets(merged, 'SIGKILL');
-      }
-      done();
-    }, 5000);
-
-    iv = setInterval(() => {
-      if (!anyAlive()) {
-        clearInterval(iv);
-        clearTimeout(t);
-        done();
-      }
-    }, 50);
   });
-
-  clearStored(top, laneIndex);
   children.delete(key);
+  notifyStatus(top, 'lane');
   return snapshot(stored, local, { running: false });
 }
 
 /**
  * Run the lane's `test` command to completion. Does not touch the long-lived procs map.
- * @param {string} root
- * @param {number} laneIndex
- * @param {{ timeoutMs?: number }} [opts]
  */
-export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}) {
-  const key = procKey(root, laneIndex);
+export async function test(root, laneOrPath, { timeoutMs = TEST_TIMEOUT_MS } = {}) {
+  const { top, cwd, manifest, ctx, env } = await prepareLane(root, laneOrPath);
+  const key = procKey(top, cwd);
   if (inflightTests.has(key)) throw new Error('test already in progress for this lane');
 
   const run = (async () => {
-    const { top, cwd, manifest, ctx, env } = await prepareLane(root, laneIndex);
     if (!manifest?.test) throw new Error('lane.yaml has no test command');
 
     const child = spawnShellAsync(renderTemplate(String(manifest.test), ctx), {
@@ -703,20 +1745,18 @@ export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}
         timedOut = true;
         if (alive(child.pid)) killGroup(child.pid, 'SIGKILL');
       }, timeoutMs);
-      // ponytail: if kill doesn't reap, don't hang forever
       const forceDone = setTimeout(() => finish(null), timeoutMs + 2000);
       child.once('exit', (exitCode) => finish(exitCode));
       child.once('error', () => finish(null));
     });
 
-    // Timeout is always a failure — Linux shells sometimes exit 0 after SIGKILL of a detached group.
     const result = {
       ok: !timedOut && code === 0,
       code: timedOut ? null : code,
       at: Date.now(),
       log: log.slice(),
     };
-    lastTests.set(procKey(top, laneIndex), result);
+    lastTests.set(key, result);
     return result;
   })();
 
@@ -730,6 +1770,10 @@ export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}
 
 /** Force-stop every process this runtime spawned (app quit). */
 export function stopAll() {
+  for (const mon of readinessMonitors.values()) {
+    try { mon.abort.abort(); } catch { /* ignore */ }
+  }
+  readinessMonitors.clear();
   for (const local of children.values()) {
     if (process.platform === 'win32') {
       if (alive(local.pid)) killGroup(local.pid, 'SIGKILL');
@@ -737,7 +1781,15 @@ export function stopAll() {
       const tree = collectProcessTree(local.pid);
       if (tree.pids.length || tree.pgids.length) killTargets(tree, 'SIGKILL');
     }
-    clearStored(local.root, local.laneIndex);
+    try {
+      const data = readReg(local.root);
+      if (local.laneIndex === 'shared') {
+        data.shared = null;
+      } else if (local.worktreePath && data.lanes[local.worktreePath]?.pid === local.pid) {
+        delete data.lanes[local.worktreePath];
+      }
+      writeReg(local.root, data);
+    } catch { /* best effort */ }
   }
   children.clear();
 }

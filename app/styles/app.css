@@ -238,7 +238,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 }
 
 .lane-row.static { cursor: default; }
-.lane-row.static > :not(button) { pointer-events: none; }
+.lane-row.static > :not(button):not(.shared-acts) { pointer-events: none; }
 
 .branch-list {
   padding: 2px 0 6px 28px;
@@ -2185,6 +2185,9 @@ body.is-row-resizing * {
 .window.app .run-log-meta .dot.on {
   background: var(--success);
 }
+.window.app .run-log-meta .dot.warn {
+  background: var(--warning);
+}
 .window.app .run-log-meta .dot.bad {
   background: var(--danger);
 }
@@ -2270,6 +2273,10 @@ body.is-row-resizing * {
   padding: 8px 8px 8px 10px;
   column-gap: 10px;
   min-height: 34px;
+}
+.window.app .panel .lane-row.shared-row {
+  padding-block: 3px;
+  min-height: 30px;
 }
 .window.app .panel .lane-row.lane-row-two-line {
   padding: 7px 12px 6px 10px;

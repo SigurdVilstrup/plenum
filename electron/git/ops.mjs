@@ -1,9 +1,9 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { git, gitOk } from './run.mjs';
-import { listWorktrees, loadBoard, postRemoteBoard, postWorktreeBoard, PREPARED_STAMP, resolveLaneContext, resolvePortSlot, resolveRepoContext } from './board.mjs';
+import { listWorktrees, loadBoard, postRemoteBoard, postWorktreeBoard, PREPARED_STAMP, resolveLaneContext, resolveRepoContext } from './board.mjs';
 import { loadManifest, resolvePorts, renderTemplate } from '../lane/manifest.mjs';
-import { down, getProc } from '../lane/supervisor.mjs';
+import { down, ensurePortSlot, getProc, releasePortSlot } from '../lane/supervisor.mjs';
 import { spawnShellAsync } from '../lane/shell.mjs';
 import { manifestPath } from '../paths.mjs';
 import {
@@ -119,6 +119,10 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
   try {
     const manifest = await loadManifest(manifestPath(primary.path));
     if (manifest) {
+      const { trees } = await listWorktrees(primary.path);
+      const laneIndex = trees.findIndex((t) => path.resolve(t.path) === path.resolve(folder));
+      const resolvedIdx = laneIndex >= 0 ? laneIndex : trees.length - 1;
+      const portSlot = await ensurePortSlot(primary.path, folder, { trees, manifest, checkFree: true });
       if (manifest.env.copy.length) onProgress?.('Copying env…');
       for (const relPath of manifest.env.copy) {
         const src = resolveContained(primary.path, relPath, 'primary');
@@ -128,10 +132,6 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
         fs.copyFileSync(src, dest);
       }
       if (manifest.setup) {
-        const { trees } = await listWorktrees(primary.path);
-        const laneIndex = trees.findIndex((t) => path.resolve(t.path) === path.resolve(folder));
-        const resolvedIdx = laneIndex >= 0 ? laneIndex : trees.length - 1;
-        const portSlot = resolvePortSlot(trees, manifest, resolvedIdx, { includeIndex: resolvedIdx });
         const ports = resolvePorts(manifest, portSlot);
         const offset = (manifest.ports?.offset ?? 0) * portSlot;
         const ctxVars = { offset, lane: portSlot, slot: portSlot, port: ports, ports };
@@ -154,6 +154,7 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
       writePreparedStamp(folder);
     }
   } catch (err) {
+    await releasePortSlot(primary.path, folder).catch(() => {});
     let removed = false;
     try {
       await git(['worktree', 'remove', '--force', folder], primary.path);
@@ -219,12 +220,13 @@ export async function removeLane(root, laneIndex, { force = false } = {}) {
     throw new Error(`Not safe to remove: ${reasons.join('; ') || 'lane isn’t marked safe'}. Pass force to remove anyway.`);
   }
   // Auto-down if still running so worktree remove doesn't orphan processes/registry.
-  if (getProc(ctx.root, laneIndex)?.running) {
-    await down(ctx.root, laneIndex).catch(() => {});
+  if (getProc(ctx.root, lane.path)?.running) {
+    await down(ctx.root, lane.path).catch(() => {});
   }
   const args = ['worktree', 'remove', lane.path];
   if (force || lane.readiness !== 'safe') args.push('--force');
   await git(args, ctx.root);
+  await releasePortSlot(ctx.root, lane.path).catch(() => {});
   return loadBoard(root, { tier: 'local' });
 }
 
@@ -717,17 +719,17 @@ export async function finishLane(root, laneIndex, { mode = 'merge', into, remove
   await mergeLaneIntoMain(root, laneIndex, { mode, into, onProgress, skipLoadBoard: true });
   const after = await resolveRepoContext(root);
   const still = after.lanes.find((l) => path.resolve(l.path) === path.resolve(lanePath) || l.branch === branch);
-  const idx = still?.index ?? laneIndex;
-  if (still && getProc(after.root, idx)?.running) {
+  if (still && getProc(after.root, still.path)?.running) {
     onProgress?.('Stopping lane…');
-    onStop?.(after.root, idx);
-    await down(after.root, idx).catch(() => {});
-    onDestroy?.(after.root, idx);
+    onStop?.(after.root, still.path);
+    await down(after.root, still.path).catch(() => {});
+    onDestroy?.(after.root, still.path);
   }
   if (remove && still && !still.isPrimary) {
+    const removedPath = still.path;
     onProgress?.('Removing lane…');
     const board = await removeLane(root, still.index, { force: true });
-    onDestroy?.(after.root, still.index);
+    onDestroy?.(after.root, removedPath);
     return board;
   }
   return loadBoard(root, { tier: 'local' });
@@ -740,6 +742,9 @@ export async function repairLane(root, laneIndex, { onProgress, runSetup: runSet
   const primary = ctx.lanes[0];
   const manifest = await loadManifest(manifestPath(primary.path));
   if (!manifest) throw new Error('No .plenum/lane.yaml — run Lane setup first.');
+  const portSlot = lane.isPrimary
+    ? 0
+    : await ensurePortSlot(primary.path, lane.path, { trees, manifest, checkFree: true });
   for (const rel of manifest.env.copy) {
     const src = resolveContained(primary.path, rel, 'primary');
     const dest = resolveContained(lane.path, rel, 'lane');
@@ -748,7 +753,6 @@ export async function repairLane(root, laneIndex, { onProgress, runSetup: runSet
     fs.copyFileSync(src, dest);
   }
   if (manifest.setup) {
-    const portSlot = resolvePortSlot(trees, manifest, laneIndex, { includeIndex: laneIndex });
     const ports = resolvePorts(manifest, portSlot);
     const offset = (manifest.ports?.offset ?? 0) * portSlot;
     const ctxVars = { offset, lane: portSlot, slot: portSlot, port: ports, ports };

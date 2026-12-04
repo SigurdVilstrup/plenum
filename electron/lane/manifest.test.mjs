@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadManifest, resolvePorts, dumpManifest, normalizeManifestInput, getManifest } from './manifest.mjs';
+import { loadManifest, resolvePorts, resolveUrls, resolvePortSpecs, renderTemplate, sharedConfig, dumpManifest, normalizeManifestInput, getManifest } from './manifest.mjs';
 import { writeManifest } from './doctor.mjs';
 import { writeManifestDir } from '../paths.mjs';
 
@@ -149,6 +149,65 @@ test('manifest round-trips shared command through normalize, dump, and load', as
     const loaded = await loadManifest(path.join(writeManifestDir(root), 'lane.yaml'));
     assert.equal(loaded.shared, 'docker compose up -d');
     assert.equal(loaded.run, 'npm run dev');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('manifest round-trips object shared, ready, port schemes, link:false, and data hooks', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-rich-manifest-'));
+  try {
+    const file = path.join(writeManifestDir(root), 'lane.yaml');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      [
+        'version: 1',
+        'shared:',
+        '  run: "pnpm nx run aspire-apphost:start --profile=db"',
+        '  ready: [1338, 1433, "http://127.0.0.1:10000/health,v1"]',
+        '  timeout: 45000',
+        '  env:',
+        '    DB_HOST: localhost',
+        'run: dotnet run',
+        'ready: [5001, "https://127.0.0.1:{port.dash}"]',
+        'ports:',
+        '  offset: 100',
+        '  expose:',
+        '    web: 5001',
+        '    dash:',
+        '      port: 18888',
+        '      scheme: https',
+        '    otlp:',
+        '      port: 18889',
+        '      link: false',
+        'data:',
+        '  pending: dotnet ef migrations list --pending',
+        '  apply: dotnet ef database update',
+        '',
+      ].join('\n'),
+    );
+    const loaded = await loadManifest(file);
+    const cfg = sharedConfig(loaded);
+    assert.equal(cfg.run, 'pnpm nx run aspire-apphost:start --profile=db');
+    assert.deepEqual(cfg.ready, [1338, 1433, 'http://127.0.0.1:10000/health,v1']);
+    assert.equal(cfg.timeoutMs, 45000);
+    assert.deepEqual(cfg.env, { DB_HOST: 'localhost' });
+    assert.deepEqual(loaded.ready, [5001, 'https://127.0.0.1:{port.dash}']);
+    assert.deepEqual(resolvePorts(loaded, 2), { web: 5201, dash: 19088, otlp: 19089 });
+    assert.deepEqual(resolveUrls(loaded, 2), {
+      web: 'http://127.0.0.1:5201',
+      dash: 'https://127.0.0.1:19088',
+    });
+    assert.equal(resolvePortSpecs(loaded, 2).otlp.link, false);
+    assert.equal(loaded.data.pending, 'dotnet ef migrations list --pending');
+    assert.equal(loaded.data.apply, 'dotnet ef database update');
+    assert.equal(renderTemplate('slot={slot},lane={lane},otlp={port.otlp}', { slot: 2, lane: 2, port: { otlp: 19089 } }), 'slot=2,lane=2,otlp=19089');
+
+    const dumped = dumpManifest(loaded);
+    fs.writeFileSync(file, dumped);
+    const reloaded = await loadManifest(file);
+    assert.deepEqual(reloaded, loaded);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -42,3 +42,26 @@ test('laneStatus uses portSlot and prefers proc.urls while running', () => {
   assert.equal(stopped.ports.web, 5201);
   assert.equal(stopped.urls.web, 'http://127.0.0.1:5201');
 });
+
+test('laneStatus handles null portSlot without coercing to 0, respects scheme/link, and reports starting state', () => {
+  const unprep = laneStatus(base, 1, null, null, { portSlot: null });
+  assert.equal(unprep.portSlot, null);
+  assert.deepEqual(unprep.ports, {});
+  assert.deepEqual(unprep.urls, {});
+  assert.equal(unprep.hasPorts, true);
+
+  const rich = {
+    ports: {
+      offset: 100,
+      expose: {
+        dash: { port: 18888, scheme: 'https', link: true },
+        otlp: { port: 18889, scheme: 'none', link: false },
+      },
+    },
+  };
+  const starting = laneStatus(rich, 2, { running: true, ready: false, state: 'starting' }, null, { portSlot: 2 });
+  assert.deepEqual(starting.ports, { dash: 19088, otlp: 19089 });
+  assert.deepEqual(starting.urls, { dash: 'https://127.0.0.1:19088' });
+  assert.equal(starting.state, 'starting');
+  assert.equal(starting.ready, false);
+});
