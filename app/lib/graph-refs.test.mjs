@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   visibleRefs,
   maxRefsForWidth,
+  isShortRef,
+  estimateRefWidth,
+  minRefWidth,
   defaultGraphRefPriority,
   normalizeGraphRefPriority,
   moveGraphRefPriority,
@@ -128,4 +131,36 @@ test('strips in-sync upstream if present in refs', () => {
   });
   assert.ok(!ranked.some((r) => r.name === 'origin/feat'));
   assert.equal(shown[0].name, 'feat');
+});
+
+test('short refs like main and master keep full min width while long refs budget down', () => {
+  assert.equal(isShortRef({ name: 'main' }), true);
+  assert.equal(isShortRef({ name: 'master' }), true);
+  assert.equal(isShortRef({ name: 'feat/very-long-branch' }), false);
+  assert.equal(minRefWidth({ name: 'main' }), estimateRefWidth({ name: 'main' }));
+  assert.equal(minRefWidth({ name: 'master' }), estimateRefWidth({ name: 'master' }));
+  assert.ok(minRefWidth({ name: 'feat/very-long-branch' }) < estimateRefWidth({ name: 'feat/very-long-branch' }));
+});
+
+test('width-budgeted visibleRefs fits short pairs and avoids cramming long neighbors', () => {
+  const pair = [
+    { name: 'main', primary: true },
+    { name: 'v0.4.15', tag: true },
+  ];
+  const fitBoth = visibleRefs(pair, { labelsWidth: 148, currentBranch: 'main' });
+  assert.deepEqual(fitBoth.shown.map((r) => r.name), ['v0.4.15', 'main']);
+  assert.equal(fitBoth.overflow, 0);
+
+  const crowded = [
+    { name: 'main', primary: true },
+    { name: 'feat/very-long-branch-name' },
+    { name: 'origin/main', remote: true },
+  ];
+  const atDefault = visibleRefs(crowded, { labelsWidth: 148, currentBranch: 'main' });
+  assert.deepEqual(atDefault.shown.map((r) => r.name), ['main']);
+  assert.equal(atDefault.overflow, 2);
+
+  const atWider = visibleRefs(crowded, { labelsWidth: 190, currentBranch: 'main' });
+  assert.deepEqual(atWider.shown.map((r) => r.name), ['main', 'feat/very-long-branch-name']);
+  assert.equal(atWider.overflow, 1);
 });

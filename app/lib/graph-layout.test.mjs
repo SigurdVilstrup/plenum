@@ -88,3 +88,46 @@ test('renderGraph and renderLinearHistory order pills by refPriority', async () 
   });
   assert.deepEqual(pillNames(l2.rowsEl.innerHTML), ['main', 'v0.4.15']);
 });
+
+test('renderGraph marks short ref pills with ref-short and renderLinearHistory respects labelsWidth', async () => {
+  const { renderGraph, renderLinearHistory } = await import('./graph-live.js');
+  const makeRoot = () => {
+    const rowsEl = { innerHTML: '', scrollTop: 0, querySelectorAll: () => [] };
+    return { rowsEl, root: { querySelector: () => rowsEl } };
+  };
+  const commits = [
+    {
+      id: 'abc1234',
+      parents: [],
+      lane: 0,
+      subject: 'Tip',
+      author: 'Ada',
+      email: 'ada@example.com',
+      when: '1m',
+      refs: [
+        { name: 'master', primary: true },
+        { name: 'feat/long-feature-branch-name', worktree: true },
+        { name: 'origin/master', remote: true },
+      ],
+    },
+  ];
+  const g = makeRoot();
+  renderGraph(g.root, {
+    commits,
+    currentBranch: 'master',
+    labelsWidth: 220,
+  });
+  assert.match(g.rowsEl.innerHTML, /class="ref primary current ref-short"/);
+  assert.doesNotMatch(g.rowsEl.innerHTML, /worktree ref-short/);
+
+  const l = makeRoot();
+  renderLinearHistory(l.root, {
+    commits,
+    currentBranch: 'master',
+    labelsWidth: 148,
+  });
+  const shownHtml = l.rowsEl.innerHTML.match(/<span class="labels-pills">([\s\S]*?)<\/span><span class="ref-more">/)?.[1] || '';
+  const names = [...shownHtml.matchAll(/<span class="ref-name">([^<]+)<\/span>/g)].map((m) => m[1]);
+  assert.deepEqual(names, ['master']);
+  assert.match(l.rowsEl.innerHTML, /\+2/);
+});

@@ -2564,6 +2564,10 @@ a.navitem.back {
   min-width: 0;
   max-width: 100%;
 }
+/* Short labels like "main" / "master" keep their full width when sharing space with longer pills. */
+.row .labels-pills > .ref.ref-short:not(:only-child) {
+  flex-shrink: 0;
+}
 .row .labels:has(.ref-more) > .labels-pills > .ref {
   max-width: 100%; /* +N is a sibling; pills already flex within remaining space */
 }

@@ -3,7 +3,7 @@
 import { authorLabel } from './authorship-pill.js';
 import { authorHue, authorInitial, gravatarUrl } from './author-avatar.js';
 import { aiToolBadgeHTML } from './ai-tool-badge.js';
-import { visibleRefs, defaultGraphRefPriority, maxRefsForWidth } from './graph-refs.js';
+import { visibleRefs, defaultGraphRefPriority, maxRefsForWidth, isShortRef } from './graph-refs.js';
 import { defaultGraphColumns, normalizeGraphColumns, visibleColumns } from './graph-columns-pref.js';
 
 const maxRefsForWidthSafe = (w) => maxRefsForWidth(w);
@@ -77,6 +77,7 @@ const refPill = (r, { running = false, current = false, readonly = false } = {})
     running && 'running',
     current && 'current',
     drifted && 'drift',
+    isShortRef(r) && 'ref-short',
   ].filter(Boolean).join(' ');
   const ic = bisect
     ? 'magnifying-glass'
@@ -260,6 +261,7 @@ export function renderGraph(root, {
       upstreamAhead,
       upstreamBehind,
       priority: refPriority || defaultGraphRefPriority(),
+      labelsWidth,
       max: maxRefsForWidthSafe(labelsWidth),
     };
     const { shown, overflow, ranked } = visibleRefs(list, refOpts);
@@ -335,6 +337,7 @@ export function renderLinearHistory(root, {
   currentBranch = null,
   runningLanes = new Set(),
   refPriority = null,
+  labelsWidth = 0,
   gravatar = true,
   columns = null,
 } = {}) {
@@ -378,7 +381,8 @@ export function renderLinearHistory(root, {
     const { shown, overflow, ranked } = visibleRefs(list, {
       currentBranch,
       priority: refPriority || defaultGraphRefPriority(),
-      max: 3,
+      labelsWidth,
+      max: maxRefsForWidthSafe(labelsWidth),
     });
     const hidden = overflow ? ranked.filter((r) => !shown.includes(r)) : [];
     const pillOpts = (r) => ({

@@ -17,6 +17,43 @@ export {
   refPriorityRank,
 } from './graph-ref-priority.js';
 
+export const SHORT_REF_CHARS = 8;
+export const MIN_PILL_WIDTH = 88;
+const PILL_CHROME_PX = 29; // padding (5+6) + border (2) + icon (12) + gap (4)
+const PILL_CHAR_PX = 6.8;
+const PILL_GAP_PX = 4;
+const OVERFLOW_BADGE_PX = 36; // +N pill + gap + stub
+
+export function isShortRef(ref) {
+  return String(ref?.name || '').length <= SHORT_REF_CHARS;
+}
+
+function driftPx(ref) {
+  const ahead = Number(ref?.driftAhead) || 0;
+  const behind = Number(ref?.driftBehind) || 0;
+  let text = '';
+  if (behind && ahead) text = ` · ${behind}↓ ${ahead}↑`;
+  else if (behind) text = ` · ${behind}↓`;
+  else if (ahead) text = ` · ${ahead}↑`;
+  return text ? 6 + Math.ceil(text.length * 6.2) : 0;
+}
+
+/** Estimated rendered pill width in px (11px mono + icon/padding chrome). */
+export function estimateRefWidth(ref) {
+  const nameLen = String(ref?.name || '').length;
+  return PILL_CHROME_PX + Math.ceil(nameLen * PILL_CHAR_PX) + driftPx(ref);
+}
+
+/**
+ * Minimum width a pill needs before extra pills collapse to +N.
+ * Short refs (<= 8 chars, e.g. "main", "master") keep their full width.
+ */
+export function minRefWidth(ref) {
+  const full = estimateRefWidth(ref);
+  if (isShortRef(ref)) return full;
+  return Math.min(full, MIN_PILL_WIDTH + driftPx(ref));
+}
+
 /**
  * Estimate how many pills fit in the labels column.
  * ~88px per pill + gap; always at least 1.
@@ -32,6 +69,7 @@ export function maxRefsForWidth(widthPx) {
  * @param {Array<object>} refs
  * @param {{
  *   max?: number,
+ *   labelsWidth?: number,
  *   currentBranch?: string|null,
  *   upstream?: string|null,
  *   upstreamAhead?: number,
@@ -42,6 +80,7 @@ export function maxRefsForWidth(widthPx) {
 export function visibleRefs(refs, opts = {}) {
   const {
     max = 2,
+    labelsWidth = 0,
     currentBranch = null,
     upstream = null,
     upstreamAhead = 0,
@@ -98,8 +137,30 @@ export function visibleRefs(refs, opts = {}) {
     if (!pinned.includes(b)) pinned.push(b);
   }
   const rest = ranked.filter((r) => !pinned.includes(r));
-  const room = Math.max(1, Math.round(Number(max) || 1));
-  const keep = new Set([...pinned, ...rest.slice(0, Math.max(0, room - pinned.length))]);
+  const widthBudget = Number(labelsWidth);
+  let keep;
+  if (Number.isFinite(widthBudget) && widthBudget > 0) {
+    keep = new Set(pinned);
+    if (!keep.size && rest.length) keep.add(rest[0]);
+    const fits = (set) => {
+      const items = ranked.filter((r) => set.has(r));
+      const pillsW = items.reduce((sum, r) => sum + minRefWidth(r), 0)
+        + Math.max(0, items.length - 1) * PILL_GAP_PX;
+      const overflowW = items.length < ranked.length ? OVERFLOW_BADGE_PX : 0;
+      return pillsW + overflowW <= widthBudget;
+    };
+    for (const candidate of rest) {
+      if (keep.size >= 8) break;
+      if (keep.has(candidate)) continue;
+      const next = new Set(keep);
+      next.add(candidate);
+      if (!fits(next)) break;
+      keep = next;
+    }
+  } else {
+    const room = Math.max(1, Math.round(Number(max) || 1));
+    keep = new Set([...pinned, ...rest.slice(0, Math.max(0, room - pinned.length))]);
+  }
   const shown = ranked.filter((r) => keep.has(r));
   const overflow = Math.max(0, ranked.length - shown.length);
   return { shown, overflow, ranked };

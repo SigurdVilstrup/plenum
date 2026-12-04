@@ -8337,12 +8337,17 @@ function bindOverviewList(root = el.branchOverviewBody) {
   if (graph && o && ov.tab === 'commits') {
     const commits = overviewFilteredCommits();
     syncGraphColumnChrome(graph, { remount: false, headers: true, measure: false });
+    const labelsCol = graph.querySelector('.graph-cols [data-col="labels"], .graph-cols .labels');
+    const labelsWidth = labelsCol?.getBoundingClientRect?.().width
+      || parseFloat(getComputedStyle(graph).getPropertyValue('--graph-labels-w'))
+      || 148;
     renderLinearHistory(graph, {
       commits,
       selectedCommit: ov.selectedSha,
       currentBranch: laneByIndex(state.selectedLane)?.branch || null,
       runningLanes: new Set((board?.lanes || []).filter((l) => l.running).map((l) => l.index)),
       refPriority: state.prefs.graphRefPriority,
+      labelsWidth,
       gravatar: state.prefs.gravatar !== false,
       columns: graphColumnPrefs(),
     });
