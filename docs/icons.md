@@ -21,6 +21,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Force push | `warning-circle` | Overlay after reject + toolbar / menu (mode in Settings) |
 | Stash / Pop stash | `stack` | Same mark for both |
 | Rebase onto… | `arrow-counter-clockwise` | Mutate, not danger-colored by default |
+| Merge branch into lane | `git-merge` | |
 | Finish lane (merge) | `git-merge` | |
 | Resolve conflicts | `warning-circle` | |
 
@@ -84,6 +85,9 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Remotes… | `cloud` | Settings + sheets |
 | Submodule update… | `tree-structure` | Lane-row fact + sheet |
 | Create branch copy… | `git-fork` | From commit menu |
+| Copy remote link | `link-simple` | Commit or branch web URL |
+| Start pull request… | `arrow-square-out` | Opens forge compare / PR page |
+| Create patch… | `files` | Commit `.patch` copy / save |
 
 ## Chrome & navigation
 

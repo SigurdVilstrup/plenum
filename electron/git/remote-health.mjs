@@ -1,14 +1,19 @@
 import { git } from './run.mjs';
 
+/** Redact embedded user:token@ credentials from a remote URL. */
+function redactUrl(url) {
+  return String(url || '').trim().replace(/:\/\/([^/@]+)@/g, '://***@');
+}
+
 /** Parse owner/repo from a GitHub remote URL (https or ssh). */
 export function parseGithubRemote(url) {
   const raw = String(url || '').trim();
   if (!raw) return null;
   let m = raw.match(/^git@github\.com:([^/]+)\/(.+?)(?:\.git)?$/i);
   if (m) return { owner: m[1], repo: m[2].replace(/\.git$/i, '') };
-  m = raw.match(/^https?:\/\/(?:www\.)?github\.com\/([^/]+)\/([^/?#]+?)(?:\.git)?\/?$/i);
+  m = raw.match(/^https?:\/\/(?:[^/@]+@)?(?:www\.)?github\.com\/([^/]+)\/([^/?#]+?)(?:\.git)?\/?$/i);
   if (m) return { owner: m[1], repo: m[2].replace(/\.git$/i, '') };
-  m = raw.match(/^ssh:\/\/git@github\.com\/([^/]+)\/(.+?)(?:\.git)?$/i);
+  m = raw.match(/^ssh:\/\/(?:[^/@]+@)?github\.com\/([^/]+)\/(.+?)(?:\.git)?$/i);
   if (m) return { owner: m[1], repo: m[2].replace(/\.git$/i, '') };
   return null;
 }
@@ -16,7 +21,7 @@ export function parseGithubRemote(url) {
 function displayUrl(url) {
   const gh = parseGithubRemote(url);
   if (gh) return `github.com/${gh.owner}/${gh.repo}`;
-  return String(url || '').replace(/\.git$/i, '');
+  return redactUrl(url).replace(/\.git$/i, '');
 }
 
 function looksNotFound(err) {
@@ -26,7 +31,7 @@ function looksNotFound(err) {
 
 /** Build an origin status object from a configured remote URL without network I/O. */
 export function originSummaryFromUrl(url, status = 'ok', detail = '') {
-  const raw = String(url || '').trim();
+  const raw = redactUrl(url);
   if (!raw) {
     return {
       name: status === 'none' ? null : 'origin',
@@ -36,7 +41,7 @@ export function originSummaryFromUrl(url, status = 'ok', detail = '') {
       detail: detail || 'No origin remote set.',
     };
   }
-  const gh = parseGithubRemote(raw);
+  const gh = parseGithubRemote(url);
   return {
     name: 'origin',
     url: raw,
@@ -87,7 +92,7 @@ export async function probeOrigin(cwd, {
   const gh = parseGithubRemote(url);
   const base = {
     name: 'origin',
-    url,
+    url: redactUrl(url),
     display: displayUrl(url),
     owner: gh?.owner || null,
     repo: gh?.repo || null,
@@ -122,7 +127,7 @@ export async function probeOrigin(cwd, {
           return {
             ...base,
             status: 'renamed',
-            effectiveUrl: loc,
+            effectiveUrl: redactUrl(loc),
             effectiveDisplay: displayUrl(loc),
             detail: `origin still points at ${gh.owner}/${gh.repo}. GitHub moved it to ${next.owner}/${next.repo}.`,
           };

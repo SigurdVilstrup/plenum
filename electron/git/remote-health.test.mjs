@@ -98,4 +98,10 @@ test('originSummaryFromUrl parses remote URLs without network I/O', () => {
   const none = originSummaryFromUrl('', 'none');
   assert.equal(none.status, 'none');
   assert.equal(none.name, null);
+
+  const secret = originSummaryFromUrl('https://ada:ghp_secret123@github.com/SigurdVilstrup/plenum.git', 'ok');
+  assert.equal(secret.url, 'https://***@github.com/SigurdVilstrup/plenum.git');
+  assert.equal(secret.display, 'github.com/SigurdVilstrup/plenum');
+  assert.equal(secret.owner, 'SigurdVilstrup');
+  assert.equal(secret.repo, 'plenum');
 });

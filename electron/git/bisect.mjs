@@ -63,28 +63,60 @@ export async function listBisectMarks(cwd) {
   return marks;
 }
 
+async function validateCommitRef(cwd, ref) {
+  const raw = String(ref || '').trim();
+  if (!raw || raw.startsWith('-') || raw.includes('..') || /\s/.test(raw)) {
+    throw new Error('Invalid bisect commit ref.');
+  }
+  let sha = '';
+  try {
+    sha = (await git(['rev-parse', '--verify', '--end-of-options', `${raw}^{commit}`], cwd)).trim();
+  } catch {
+    throw new Error(`Invalid bisect commit ref: ${raw}`);
+  }
+  if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error('Invalid bisect commit ref.');
+  return sha;
+}
+
 export async function bisectStart(root, laneIndex, { bad, good } = {}) {
   const { lanes, lane } = await resolveLaneContext(root, laneIndex);
   if (lane.isPrimary) throw new Error('Protected checkout never starts bisect.');
   const status = bisectStatusFromLanes(lanes, root);
   if (status.active) throw new Error('Bisect already in progress in this repo.');
+  const badSha = bad ? await validateCommitRef(lane.path, bad) : '';
+  const goodSha = good ? await validateCommitRef(lane.path, good) : '';
   await git(['bisect', 'start'], lane.path);
-  if (bad) await git(['bisect', 'bad', String(bad)], lane.path);
-  if (good) await git(['bisect', 'good', String(good)], lane.path);
+  try {
+    if (badSha) await git(['bisect', 'bad', badSha], lane.path);
+    if (goodSha) await git(['bisect', 'good', goodSha], lane.path);
+  } catch (err) {
+    await git(['bisect', 'reset'], lane.path).catch(() => {});
+    throw err;
+  }
   return loadBoard(root, { tier: 'local' });
 }
 
-export async function bisectMark(root, laneIndex, which) {
-  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
+export async function bisectMark(root, laneIndex, which, ref = '') {
+  const ctx = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
+  const status = bisectStatusFromLanes(ctx.lanes, root);
+  const targetLane = (status.active && status.laneIndex !== undefined
+    ? ctx.lanes.find((l) => l.index === status.laneIndex)
+    : null) || ctx.lane;
   const w = String(which || '').toLowerCase();
   if (!['good', 'bad', 'skip'].includes(w)) throw new Error('Use good, bad, or skip.');
-  const out = await git(['bisect', w], lane.path);
+  const args = ['bisect', w];
+  if (ref) args.push(await validateCommitRef(targetLane.path, ref));
+  const out = await git(args, targetLane.path);
   const board2 = await loadBoard(root, { tier: 'local' });
   return { ...board2, bisectOut: out.trim() };
 }
 
 export async function bisectEnd(root, laneIndex) {
-  const { lane } = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
-  await git(['bisect', 'reset'], lane.path);
+  const ctx = await resolveLaneContext(root, laneIndex, { fallbackPrimary: true });
+  const status = bisectStatusFromLanes(ctx.lanes, root);
+  const targetLane = (status.active && status.laneIndex !== undefined
+    ? ctx.lanes.find((l) => l.index === status.laneIndex)
+    : null) || ctx.lane;
+  await git(['bisect', 'reset'], targetLane.path);
   return loadBoard(root, { tier: 'local' });
 }

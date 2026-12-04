@@ -613,6 +613,23 @@ function assertPath(target) {
   return abs;
 }
 
+ipcMain.handle('os.savePatch', async (e, { filename, content } = {}) => {
+  const text = String(content ?? '');
+  if (!text) throw new Error('Patch is empty.');
+  const safeName = path.basename(String(filename || 'commit.patch')).replace(/[\r\n\0/\\:*?"<>|]/g, '-') || 'commit.patch';
+  const senderWin = BrowserWindow.fromWebContents(e.sender) || win;
+  const prefs = getPrefs(prefsDir());
+  const baseDir = [expandHome(prefs.lastCloneDir), expandHome(prefs.cloneDefaultPath)].find((p) => p && fs.existsSync(p));
+  const res = await dialog.showSaveDialog(senderWin, {
+    title: 'Save Patch',
+    defaultPath: baseDir ? path.join(baseDir, safeName) : safeName,
+    filters: [{ name: 'Patch files', extensions: ['patch', 'diff'] }],
+  });
+  if (res.canceled || !res.filePath) return { saved: false };
+  fs.writeFileSync(res.filePath, text, 'utf8');
+  return { saved: true, path: res.filePath };
+});
+
 ipcMain.handle('os.reveal', (_e, target) => {
   shell.showItemInFolder(assertPath(target));
 });
@@ -788,6 +805,18 @@ ipcMain.handle('lane.merge', async (e, ...args) => {
     throw err;
   }
 });
+ipcMain.handle('lane.mergeBranch', async (e, ...args) => {
+  try {
+    return await withMutatedRoot((root, laneIndex, branch) => ops.mergeBranchIntoLane(root, laneIndex, branch, {
+      onProgress: progressSender(e, 'merge', root),
+    }), ...args);
+  } catch (err) {
+    if (err.code === 'CONFLICT') {
+      return { conflict: true, conflicts: err.conflicts, operation: err.operation, conflictRoot: err.conflictRoot };
+    }
+    throw err;
+  }
+});
 ipcMain.handle('lane.finish', async (e, ...args) => {
   try {
     return await withMutatedRoot((root, laneIndex, opts) => ops.finishLane(root, laneIndex, {
@@ -848,6 +877,7 @@ ipcMain.handle('lane.cherryPick', async (_e, ...args) => {
 ipcMain.handle('lane.checkoutCommit', (_e, ...args) => withMutatedRoot(ops.checkoutCommitLane, ...args));
 ipcMain.handle('lane.branchAtCommit', (_e, ...args) => withMutatedRoot((root, idx, opts) => ops.branchAtCommit(root, idx, opts || {}), ...args));
 ipcMain.handle('lane.copyBranch', (_e, ...args) => withMutatedRoot((root, idx, opts) => ops.copyBranchLane(root, idx, opts || {}), ...args));
+ipcMain.handle('commit.formatPatch', (_e, ...args) => withRoot(ops.formatCommitPatch, ...args));
 ipcMain.handle('tag.create', (_e, ...args) => withMutatedRoot((root, idx, opts) => tags.createTag(root, idx, opts || {}), ...args));
 ipcMain.handle('tag.delete', (_e, ...args) => withMutatedRoot((root, idx, opts) => tags.deleteTag(root, idx, opts || {}), ...args));
 ipcMain.handle('tag.push', (_e, ...args) => withMutatedRoot(tags.pushTags, ...args));
@@ -878,7 +908,7 @@ ipcMain.handle('reflog.list', (_e, ...args) => withRoot((root, idx, opts) => ref
 ipcMain.handle('reflog.recover', (_e, ...args) => withMutatedRoot((root, idx, opts) => reflog.recoverFromReflog(root, idx, opts || {}), ...args));
 ipcMain.handle('bisect.status', (_e, ...args) => withRoot(async (root) => bisect.bisectStatus(root), ...args));
 ipcMain.handle('bisect.start', (_e, ...args) => withMutatedRoot((root, idx, opts) => bisect.bisectStart(root, idx, opts || {}), ...args));
-ipcMain.handle('bisect.mark', (_e, ...args) => withMutatedRoot((root, idx, which) => bisect.bisectMark(root, idx, which), ...args));
+ipcMain.handle('bisect.mark', (_e, ...args) => withMutatedRoot((root, idx, which, ref) => bisect.bisectMark(root, idx, which, ref), ...args));
 ipcMain.handle('bisect.end', (_e, ...args) => withMutatedRoot(bisect.bisectEnd, ...args));
 ipcMain.handle('submodule.status', (_e, ...args) => withRoot(submodules.submoduleStatus, ...args));
 ipcMain.handle('submodule.init', (_e, ...args) => withMutatedRoot(submodules.submoduleInit, ...args));

@@ -103,10 +103,16 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
     fs.writeFileSync(exclude, `${excludeText}${excludeText && !excludeText.endsWith('\n') ? '\n' : ''}${stamp}\n`);
   }
   const base = String(startPoint || '').trim() || ctx.teamRef;
+  if (startPoint && (base.startsWith('-') || base.includes('..') || /\s/.test(base))) {
+    throw new Error('Invalid base ref.');
+  }
   onProgress?.('Creating worktree…');
   if (existing) {
     await git(['worktree', 'add', folder, branchName], primary.path);
   } else {
+    if (startPoint) {
+      await git(['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`], primary.path);
+    }
     await git(['worktree', 'add', '-b', branchName, folder, base], primary.path);
   }
 
@@ -417,20 +423,43 @@ export async function pullLane(root, laneIndex, opts = {}) {
 export async function rebaseLane(root, laneIndex, onto, opts = {}) {
   const ctx = await resolveLaneContext(root, laneIndex, { needTeam: true });
   const lane = assertLaneObj(ctx.lane);
+  if (lane.detached || !lane.branch) throw new Error('Check out a branch on this lane before rebasing.');
   const target = String(onto || '').trim() || ctx.teamRef;
-  if (target.startsWith('-') || target.includes('..')) throw new Error('Invalid rebase target.');
+  if (target.startsWith('-') || target.includes('..') || /\s/.test(target)) throw new Error('Invalid rebase target.');
+  if (await hasAnyDirty(lane.path)) throw new Error('Lane has uncommitted work. Commit or stash before rebasing.');
   opts?.onProgress?.('Rebasing…');
   try {
     await git(['rebase', target], lane.path);
   } catch (e) {
-    const conflicts = await listConflicts(lane.path);
-    if (conflicts.length) {
-      const err = new Error('Rebase paused on conflicts.');
-      err.code = 'CONFLICT';
-      err.conflicts = conflicts;
-      err.operation = 'rebase';
-      err.conflictRoot = lane.path;
-      throw err;
+    const conflicts = await listConflictsAt(lane.path);
+    if (conflicts.length || isConflictError(e)) {
+      throw conflictPayload(lane.path, conflicts, 'rebase');
+    }
+    throw e;
+  }
+  return loadBoard(root, { tier: 'local' });
+}
+
+/** Merge any local or remote-tracking branch into a non-primary lane's current branch. */
+export async function mergeBranchIntoLane(root, laneIndex, branch, opts = {}) {
+  const ctx = await resolveLaneContext(root, laneIndex);
+  const lane = assertLaneObj(ctx.lane);
+  if (lane.detached || !lane.branch) throw new Error('Check out a branch on this lane before merging.');
+  const target = assertBranchName(branch);
+  if (target === lane.branch) throw new Error('Cannot merge a branch into itself.');
+  const active = await conflictStatusAt(lane.path);
+  if (active?.operation || active?.conflicts?.length) {
+    throw new Error('Resolve or abort the current conflict before merging.');
+  }
+  if (await hasAnyDirty(lane.path)) throw new Error('Lane has uncommitted work. Commit or stash before merging.');
+  await git(['rev-parse', '--verify', '--end-of-options', `${target}^{commit}`], lane.path);
+  opts?.onProgress?.('Merging…');
+  try {
+    await git(['-c', 'core.editor=true', 'merge', '--no-edit', target], lane.path);
+  } catch (e) {
+    const conflicts = await listConflictsAt(lane.path);
+    if (conflicts.length || isConflictError(e)) {
+      throw conflictPayload(lane.path, conflicts, 'merge');
     }
     throw e;
   }
@@ -951,19 +980,59 @@ export async function checkoutCommitLane(root, laneIndex, sha) {
   return loadBoard(root, { tier: 'local' });
 }
 
+async function resolveCommitRef(cwd, ref) {
+  const raw = String(ref || '').trim();
+  if (!raw || raw.startsWith('-') || raw.includes('..') || /\s/.test(raw)) {
+    throw new Error('Invalid commit or branch ref.');
+  }
+  const sha = (await git(['rev-parse', '--verify', '--end-of-options', `${raw}^{commit}`], cwd)).trim();
+  return assertSha(sha);
+}
+
 export async function branchAtCommit(root, laneIndex, { sha, name, checkout = true } = {}) {
   const { lane } = await resolveLaneContext(root, laneIndex);
-  const target = assertSha(sha);
+  const target = await resolveCommitRef(lane.path, sha);
   const branch = assertBranchName(name);
+  if (checkout && lane.isPrimary) {
+    throw new Error('Protected checkout stays on the primary branch. Uncheck checkout or use a lane.');
+  }
+  if (checkout && (await hasAnyDirty(lane.path))) {
+    throw new Error('Commit or stash local changes before checking out a new branch.');
+  }
   await git(['branch', branch, target], lane.path);
-  if (checkout) await git(['checkout', branch], lane.path);
+  if (checkout) {
+    try {
+      await git(['checkout', branch], lane.path);
+    } catch (e) {
+      await git(['branch', '-D', branch], lane.path).catch(() => {});
+      throw e;
+    }
+  }
   return loadBoard(root, { tier: 'local' });
 }
 
 export async function copyBranchLane(root, laneIndex, { name, sha } = {}) {
   const { lane } = await resolveLaneContext(root, laneIndex);
   const branch = assertBranchName(name);
-  const tip = sha ? assertSha(sha) : (lane.head || (await git(['rev-parse', 'HEAD'], lane.path)).trim());
+  const tip = sha ? await resolveCommitRef(lane.path, sha) : (lane.head || (await git(['rev-parse', 'HEAD'], lane.path)).trim());
   await git(['branch', branch, tip], lane.path);
   return loadBoard(root, { tier: 'local' });
+}
+
+const PATCH_MAX_BYTES = 1_500_000;
+
+export async function formatCommitPatch(root, sha) {
+  const ctx = await resolveRepoContext(root);
+  const cwd = ctx.lanes[0]?.path || root;
+  const target = assertSha(sha);
+  const patch = await git(['format-patch', '-1', target, '--stdout'], cwd);
+  if (Buffer.byteLength(patch, 'utf8') > PATCH_MAX_BYTES) {
+    throw new Error('Patch is larger than 1.5 MB; export via git format-patch in terminal.');
+  }
+  const subject = (await git(['log', '-1', '--format=%f', target], cwd)).trim()
+    .replace(/[^a-z0-9._-]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const filename = `${target.slice(0, 7)}${subject ? `-${subject}` : ''}.patch`;
+  return { patch, filename, empty: !patch.trim() };
 }

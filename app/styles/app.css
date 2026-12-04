@@ -1295,6 +1295,7 @@ button.env-link {
   position: fixed;
   z-index: 30;
   min-width: 160px;
+  max-width: min(320px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   overflow-x: hidden;
   overflow-y: auto;
@@ -1347,6 +1348,25 @@ button.env-link {
   background: var(--hairline);
   border: 0;
   pointer-events: none;
+}
+
+.field input.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.patch-preview {
+  max-height: 220px;
+  overflow: auto;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre;
 }
 
 /* Custom select — same surface language as ctx-menu, replaces native OS menus */

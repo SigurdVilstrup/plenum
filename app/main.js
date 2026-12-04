@@ -19,6 +19,7 @@ import { startTour } from './lib/tour.js';
 import { createLaneTerm } from './lib/lane-term.js';
 import { createMarkField } from './lib/mark-field.js';
 import { cloneTarget, parentDir, repoNameFromUrl } from './lib/clone-dir.js';
+import { remoteCommitUrl, remoteBranchUrl, remotePrUrl } from './lib/remote-urls.js';
 import { noteLaunch, pickNudge, markShown } from './lib/nudge.js';
 import { bindLayoutResizers } from './lib/layout-widths.js';
 import {
@@ -2678,6 +2679,13 @@ function laneDivergedFromUpstream(l) {
   return Boolean(br && (br.upstreamAhead || 0) > 0 && (br.upstreamBehind || 0) > 0);
 }
 
+/** True when a non-lane local branch actually has unpushed or diverged history on a remote. */
+function branchCanForcePush(br) {
+  if (!br || br.remote) return false;
+  if (!br.hasRemote && !br.upstream) return false;
+  return Boolean(branchHasPush(br) || (br.upstreamAhead || 0) > 0 || (br.upstreamBehind || 0) > 0);
+}
+
 function laneDetached(l) {
   return Boolean(l && (l.detached || !l.branch));
 }
@@ -4124,8 +4132,35 @@ async function openStashPopSheet(lane) {
   });
 }
 
-function branchByName(name) {
-  return (state.board?.branches || []).find((b) => b.name === name || b.short === name);
+function branchByName(name, tipSha = '') {
+  const branches = state.board?.branches || [];
+  const exact = branches.find((b) => b.name === name);
+  if (exact) return exact;
+  const raw = String(name || '');
+  if (raw.startsWith('origin/')) {
+    const short = raw.slice('origin/'.length);
+    const local = branches.find((b) => !b.remote && b.short === short);
+    if (local?.hasRemote || tipSha) {
+      const team = state.board?.teamBranch || '';
+      return {
+        name: raw,
+        short,
+        remote: true,
+        head: String(tipSha || '').trim(),
+        upstream: '',
+        upstreamAhead: 0,
+        upstreamBehind: 0,
+        hasLane: false,
+        laneIndex: null,
+        isPrimary: false,
+        isTeam: Boolean(team && short === team) || Boolean(local?.isTeam),
+        hasRemote: true,
+        ahead: 0,
+        behind: 0,
+      };
+    }
+  }
+  return branches.find((b) => b.short === name);
 }
 
 function dismissCtxMenus() {
@@ -4335,61 +4370,126 @@ function openLaneCtxMenu(x, y, lane) {
   attachCtxMenu(menu);
 }
 
-function openBranchCtxMenu(x, y, name) {
+function openBranchCtxMenu(x, y, name, opts = {}) {
   if (state.loudRefreshByTab.has(state.store.activeId)) return;
-  const br = branchByName(name);
+  const br = branchByName(name, opts.tipSha || '');
   if (!br) return;
   const lane = laneByIndex(state.selectedLane);
+  const bisecting = boardBisecting();
   const canRename = !br.remote && !br.isTeam && !br.isPrimary;
   const canDelete = !br.isTeam && !br.isPrimary && !(br.hasLane && br.laneIndex === 0);
+  const originUrl = state.board?.origin?.url || '';
+  const tipSha = String(opts.tipSha || br.head || '').trim();
+  const fromGraph = Boolean(opts.fromGraph && tipSha);
   const { menu, add, addSep } = ctxMenuAt(x, y);
   // nav
-  add(
-    br.hasLane ? 'Select worktree' : (br.remote ? 'Check out' : 'Checkout branch'),
-    () => checkoutBranchRow(br.name),
-    { icon: br.hasLane ? 'tree-structure' : 'git-branch' },
-  );
+  if (br.hasLane || !bisecting) {
+    add(
+      br.hasLane ? 'Select worktree' : (br.remote ? 'Check out' : 'Checkout branch'),
+      () => checkoutBranchRow(br.name),
+      { icon: br.hasLane ? 'tree-structure' : 'git-branch' },
+    );
+  }
   add('Overview…', () => openBranchOverview(br.name), { icon: 'magnifying-glass' });
-  add('Copy name', () => copyText(br.name, 'branch name'), { icon: 'files' });
-  // sync
-  addSep();
-  if (br.remote) {
-    add('Fetch', () => updateBranchRow(br.name), { icon: 'arrows-clockwise' });
-  } else {
-    // #139 Push for lane-backed tips via lane.push / holder; free tips via branch.push.
-    if (branchHasPush(br)) {
-      const label = `Push to ${pushRemoteName(br)}`;
-      if (br.hasLane) {
-        const holder = laneByIndex(br.laneIndex);
-        if (holder) add(label, () => handleAction('push', holder), { icon: 'arrow-up' });
-      } else {
-        add(label, () => pushBranchRow(br.name), { icon: 'arrow-up' });
-      }
+  add('Copy name', () => copyText(br.name, 'branch name'), { icon: 'git-branch' });
+  if (br.hasLane) {
+    const holder = laneByIndex(br.laneIndex);
+    if (holder) {
+      add(`Open in ${editorName()}`, () => handleAction('editor', holder), { icon: editorIcon() });
+      add(REVEAL_LABEL, () => handleAction('reveal', holder), { icon: 'folder-simple' });
     }
-    add('Pull from remote', () => {
-      if (br.hasLane) {
-        const holder = laneByIndex(br.laneIndex);
-        if (holder) handleAction('pull', holder);
-        return;
+  }
+  if (fromGraph) {
+    addSep();
+    add('Copy tip SHA', () => copyText(tipSha, 'SHA'), { icon: 'git-commit' });
+    add('Create tag…', () => openCreateTagSheet(tipSha), { icon: 'star' });
+    const head = String(lane?.head || '');
+    const onTip = Boolean(head && tipSha && (head === tipSha || head.startsWith(tipSha) || tipSha.startsWith(head)));
+    if (lane && !laneDetached(lane) && !bisecting && lane.branch !== br.name && !onTip) {
+      const targetLabel = lane.branch || lane.name;
+      add(`Reset ${targetLabel} to tip…`, () => openResetSheet(tipSha, br.name), { icon: 'arrow-counter-clockwise' });
+    }
+  }
+  // remote web
+  if (originUrl && (br.remote || br.hasRemote)) {
+    const webUrl = remoteBranchUrl(originUrl, br.name);
+    const prUrl = !br.isTeam
+      ? remotePrUrl(originUrl, br.name, { baseBranch: state.board?.teamBranch || '' })
+      : null;
+    if (webUrl || prUrl) addSep();
+    if (webUrl) {
+      add('Copy remote link', () => copyText(webUrl, 'remote link'), { icon: 'link-simple' });
+    }
+    if (prUrl) {
+      add('Start pull request…', () => {
+        invoke('os.openExternal', prUrl).catch(() => {});
+        if (!br.remote && ((br.upstreamAhead || 0) > 0 || !br.hasRemote)) {
+          toast('Opened PR page — push local commits first if needed', 'warn');
+        }
+      }, { icon: 'arrow-square-out' });
+    }
+  }
+  // sync
+  if (br.remote || !bisecting) {
+    addSep();
+    if (br.remote) {
+      add('Fetch', () => updateBranchRow(br.name), { icon: 'arrows-clockwise' });
+    } else {
+      // #139 Push for lane-backed tips via lane.push / holder; free tips via branch.push.
+      if (branchHasPush(br)) {
+        const label = `Push to ${pushRemoteName(br)}`;
+        if (br.hasLane) {
+          const holder = laneByIndex(br.laneIndex);
+          if (holder) add(label, () => handleAction('push', holder), { icon: 'arrow-up' });
+        } else {
+          add(label, () => pushBranchRow(br.name), { icon: 'arrow-up' });
+        }
       }
-      updateBranchRow(br.name);
-    }, { icon: 'cloud-arrow-down' });
-    if (!br.hasLane) {
-      add('Force push', () => pushBranchRow(br.name, { force: forcePushModePref() }), { icon: 'warning-circle' });
+      add('Pull from remote', () => {
+        if (br.hasLane) {
+          const holder = laneByIndex(br.laneIndex);
+          if (holder) handleAction('pull', holder);
+          return;
+        }
+        updateBranchRow(br.name);
+      }, { icon: 'cloud-arrow-down' });
+      if (!br.hasLane && branchCanForcePush(br)) {
+        add('Force push', () => pushBranchRow(br.name, { force: forcePushModePref() }), { icon: 'warning-circle' });
+      }
     }
   }
   // mutate
   addSep();
-  if (!br.hasLane && !br.isTeam) add('Open as lane', () => openLaneFromBranch(br.name), { icon: 'play' });
+  if (!br.hasLane && !br.isTeam && !bisecting) {
+    const localMatch = br.remote ? branchByName(br.short) : null;
+    if (!localMatch?.hasLane) {
+      add('Open as lane…', () => openLaneFromBranch(br.name), { icon: 'play' });
+    }
+  }
+  if (!bisecting && (tipSha || br.name)) {
+    add('New branch from here…', () => openBranchNameSheet({
+      mode: 'branch',
+      sha: tipSha || br.name,
+      title: `New branch from ${br.name}`,
+      defaultName: `feat/${(br.short || br.name).replace(/^feat\//, '')}-2`,
+    }), { icon: 'git-branch' });
+    add('New lane from here…', () => openCreateLane({
+      fromHead: br.name,
+      baseLabel: br.name,
+    }), { icon: 'plus' });
+  }
   const root = state.board?.root;
   add(branchPins(root).includes(br.name) ? 'Unpin' : 'Pin to top', () => { toggleBranchPin(root, br.name); paint(); }, { icon: 'push-pin' });
   if (canRename) add('Rename…', () => openRenameBranchSheet(br), { icon: 'pencil-simple' });
-  // #163 rebase: selected tip onto this row, or this row’s own tip onto…
-  if (lane && !lane.isPrimary && lane.branch !== br.name) {
-    add(`Rebase ${lane.name} on ${br.name}`, () => runConflictable('lane.rebase', lane, br.name, 'rebase',
-      `Rebased ${lane.name} onto ${br.name}`), { icon: 'arrow-counter-clockwise' });
+  // #163 rebase + merge into selected lane
+  if (lane && !lane.isPrimary && !laneDetached(lane) && lane.branch !== br.name && !bisecting) {
+    const targetLabel = lane.branch || lane.name;
+    add(`Merge ${br.name} into ${targetLabel}`, () => runConflictable('lane.mergeBranch', lane, br.name, 'merge',
+      `Merged ${br.name} into ${targetLabel}`), { icon: 'git-merge' });
+    add(`Rebase ${targetLabel} on ${br.name}`, () => runConflictable('lane.rebase', lane, br.name, 'rebase',
+      `Rebased ${targetLabel} onto ${br.name}`), { icon: 'arrow-counter-clockwise' });
   }
-  if (br.hasLane && br.laneIndex !== 0) {
+  if (br.hasLane && br.laneIndex !== 0 && !bisecting) {
     const holder = laneByIndex(br.laneIndex);
     if (holder && !holder.isPrimary) {
       add(`Rebase ${holder.name} onto…`, () => openRebaseOntoSheet(holder), { icon: 'arrow-counter-clockwise' });
@@ -4549,24 +4649,28 @@ async function openLaneFromBranch(branch) {
 function openCreateLane(opts = {}) {
   const team = state.board.teamRef;
   const fromHead = String(opts.fromHead || '').trim();
-  const baseLabel = fromHead ? fromHead.slice(0, 7) : state.board.teamBranch;
+  const isSha = /^[0-9a-f]{7,40}$/i.test(fromHead);
+  const baseLabel = String(opts.baseLabel || (fromHead ? (isSha ? fromHead.slice(0, 7) : fromHead) : state.board.teamBranch));
   const lede = opts.lede
     || (fromHead
-      ? 'Starts the new lane at this tip so Protected can fast-forward afterward.'
+      ? `Makes a linked worktree on a new branch starting from <span class="mono">${esc(baseLabel)}</span>.`
       : `Makes a linked worktree on its own branch. Leaves primary <span class="mono">${esc(state.board.teamBranch)}</span> alone.`);
+  const teamStepCopy = fromHead
+    ? `<strong>Base.</strong> Starts at <span class="mono">${esc(baseLabel)}</span>${isSha ? ' (commit)' : ''}.`
+    : `<strong>Team step.</strong> Base is <span class="mono">${esc(baseLabel)}</span>. When that tip moves, this lane shows as behind.`;
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="new-lane-title">
       <div class="eyebrow">${iconHTML('tree-structure', 'sm')}New lane</div>
-      <h1 id="new-lane-title">${fromHead ? 'From this tip' : `From latest ${esc(state.board.teamBranch)}`}</h1>
+      <h1 id="new-lane-title">${fromHead ? `From ${esc(baseLabel)}` : `From latest ${esc(state.board.teamBranch)}`}</h1>
       <p>${lede}</p>
       <label class="field">Feature name<input name="name" placeholder="invoice-pdf" required autofocus /></label>
       <label class="field">Branch<input name="branch" placeholder="feat/invoice-pdf" /></label>
       <label class="field">Base<select name="base" disabled><option>${esc(baseLabel)}</option></select></label>
       <div class="check">
         ${iconHTML('shield-check')}
-        <div><strong>Team step.</strong> Base is <span class="mono">${esc(baseLabel)}</span>${fromHead ? ' (current tip)' : ''}. When that tip moves, this lane shows as behind.</div>
+        <div>${teamStepCopy}</div>
       </div>
-      <p class="lede" style="margin:0">Already have a branch? Right-click it → <strong>Checkout branch</strong> or <strong>Open as lane</strong>.</p>
+      ${fromHead ? '' : '<p class="lede" style="margin:0">Already have a branch? Right-click it → <strong>Checkout branch</strong> or <strong>Open as lane…</strong>.</p>'}
       ${openLaneInEditorCheckHTML()}
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
@@ -10261,7 +10365,11 @@ el.graph.addEventListener('contextmenu', (e) => {
   if (ref && el.graph.contains(ref)) {
     e.preventDefault();
     e.stopPropagation();
-    openBranchCtxMenu(e.clientX, e.clientY, ref.dataset.branchName);
+    const row = ref.closest('[data-commit]');
+    openBranchCtxMenu(e.clientX, e.clientY, ref.dataset.branchName, {
+      fromGraph: true,
+      tipSha: row?.dataset.commit || '',
+    });
     return;
   }
   // Right-click on +N chrome (not a branch pill) — ignore.
@@ -10444,12 +10552,16 @@ function openCommitCtxMenu(x, y, sha) {
   const primary = Boolean(lane?.isPrimary);
   const bisecting = boardBisecting();
   const detached = laneDetached(lane);
+  const targetLabel = lane?.branch || lane?.name || 'current';
+  const commitWebUrl = remoteCommitUrl(state.board?.origin?.url || '', sha);
+  const openFilePath = state.filePane?.path || state.changes?.path || '';
   const { menu, add, addSep } = ctxMenuAt(x, y);
   add('Copy SHA', () => copyText(sha, 'SHA'), { icon: 'git-commit' });
   if (subject) add('Copy message', () => copyText(subject, 'message'), { icon: 'files' });
+  if (commitWebUrl) add('Copy remote link', () => copyText(commitWebUrl, 'remote link'), { icon: 'link-simple' });
   addSep();
   if (!primary && !bisecting) {
-    add('Check out commit…', () => checkoutCommit(sha), { icon: 'git-branch' });
+    add('Check out commit', () => checkoutCommit(sha), { icon: 'git-branch' });
   }
   if (!bisecting) {
     add('Create branch here…', () => createBranchAtCommit(sha), { icon: 'git-branch' });
@@ -10457,9 +10569,12 @@ function openCommitCtxMenu(x, y, sha) {
   if (!detached && !bisecting) {
     add('Create branch copy…', () => copyBranchAtCommit(sha), { icon: 'git-fork' });
   }
+  if (!bisecting) {
+    add('New lane from commit…', () => openCreateLane({ fromHead: sha }), { icon: 'plus' });
+  }
   addSep();
   if (!onTip && !detached && !bisecting) {
-    add('Cherry-pick onto current…', () => cherryPickCommit(sha), { icon: 'git-commit' });
+    add(`Cherry-pick onto ${targetLabel}`, () => cherryPickCommit(sha), { icon: 'git-commit' });
   }
   if (!bisecting) {
     add('Revert commit…', () => openRevertCommitSheet(sha, subject), { icon: 'git-commit' });
@@ -10469,34 +10584,43 @@ function openCommitCtxMenu(x, y, sha) {
     add('Amend…', () => amendTip(), { icon: 'pencil-simple' });
   }
   if (!bisecting && !detached) {
-    add('Reset to this commit…', () => openResetSheet(sha, subject), { icon: 'arrow-counter-clockwise' });
+    add(`Reset ${targetLabel} to here…`, () => openResetSheet(sha, subject), { icon: 'arrow-counter-clockwise' });
+  }
+  if (!primary && !onTip && !bisecting && !detached) {
+    add(`Rebase ${targetLabel} onto this commit`, () => runConflictable('lane.rebase', lane, sha, 'rebase',
+      `Rebased ${targetLabel} onto ${sha.slice(0, 7)}`), { icon: 'arrow-counter-clockwise' });
   }
   if (!primary && !bisecting && !detached) {
     add('Edit history from here…', () => openEditHistorySheet(sha), { icon: 'list' });
   }
+  if (!primary && !bisecting) {
+    add('Bisect from here…', () => openCommitBisectSheet(lane, sha), { icon: 'magnifying-glass' });
+  }
   if (bisecting) {
-    add('Bisect…', () => openBisectSheet(lane), { icon: 'magnifying-glass' });
+    const biLane = laneByIndex(state.board?.bisectLaneIndex)
+      || (lane && !lane.isPrimary ? lane : state.board?.lanes?.find((l) => !l.isPrimary))
+      || lane;
+    add('Mark Good', () => markBisectCommit(biLane, 'good', sha), { icon: 'check-circle' });
+    add('Mark Bad', () => markBisectCommit(biLane, 'bad', sha), { icon: 'warning-circle' });
+    add('Skip commit', () => markBisectCommit(biLane, 'skip', sha), { icon: 'arrows-clockwise' });
+    add('Bisect…', () => openBisectSheet(biLane), { icon: 'magnifying-glass' });
   }
   addSep();
   add('Create tag…', () => openCreateTagSheet(sha), { icon: 'star' });
+  add('Create patch…', () => openCreatePatchSheet(sha, subject), { icon: 'files' });
+  if (openFilePath && !bisecting) {
+    const base = openFilePath.split('/').pop() || openFilePath;
+    add(`Restore ${base}`, () => restoreFileAtCommit(sha, openFilePath), { icon: 'files' });
+  }
   const tagNames = (state.board?.commits?.find((c) => c.id === sha)?.refs || [])
     .filter((r) => r.tag)
     .map((r) => r.name);
-  if (tagNames.length === 1) {
-    add(`Delete tag ${tagNames[0]}…`, () => openDeleteTagSheet(tagNames[0]), { icon: 'x', danger: true });
-  } else if (tagNames.length > 1) {
+  if (tagNames.length) {
+    addSep();
     for (const name of tagNames) {
       add(`Delete tag ${name}…`, () => openDeleteTagSheet(name), { icon: 'x', danger: true });
     }
   }
-  add('Restore this file…', () => {
-    const filePath = state.filePane?.path || state.changes?.path;
-    if (!filePath) {
-      toast('Open a file diff first', 'bad');
-      return;
-    }
-    restoreFileAtCommit(sha, filePath);
-  }, { icon: 'files' });
   attachCtxMenu(menu);
 }
 
@@ -10570,6 +10694,70 @@ async function checkoutCommit(sha) {
   await runGit('lane.checkoutCommit', lane.index, `Checked out ${sha.slice(0, 7)} (detached)`, 'checkoutCommit', null, sha);
 }
 
+function openBranchNameSheet({
+  mode = 'branch',
+  sha = '',
+  title = 'Create branch',
+  eyebrow = 'Create branch',
+  iconName = 'git-branch',
+  defaultName = '',
+  submitLabel = 'Create branch',
+} = {}) {
+  const lane = requireSelectedLane();
+  if (!lane) return;
+  const tip = String(sha || lane.head || '').trim();
+  if (!tip) {
+    toast('No commit to branch from', 'bad');
+    return;
+  }
+  const canCheckout = mode === 'branch' && !lane.isPrimary && !lane.dirty && !boardBisecting();
+  const shortTip = /^[0-9a-f]{7,40}$/i.test(tip) ? tip.slice(0, 7) : tip;
+  const noCheckoutNote = mode === 'branch' && !canCheckout
+    ? (lane.isPrimary
+      ? 'Creates the branch without switching Protected.'
+      : lane.dirty
+        ? 'Creates the branch without checking out (working tree has local changes).'
+        : 'Creates the branch without checking out while bisecting.')
+    : '';
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="branch-name-title">
+      <div class="eyebrow">${iconHTML(iconName, 'sm')}${esc(eyebrow)}</div>
+      <h1 id="branch-name-title">${esc(title)}</h1>
+      <p>Starts at <span class="mono">${esc(shortTip)}</span>.</p>
+      <label class="field">Branch name<input name="name" class="input mono" value="${esc(defaultName)}" required autofocus /></label>
+      ${canCheckout ? '<label class="check"><input type="checkbox" name="checkout" checked /> Check out in this lane</label>' : ''}
+      ${noCheckoutNote ? `<p class="lede">${esc(noCheckoutNote)}</p>` : ''}
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn primary" type="submit">${esc(submitLabel)}</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form');
+  const input = form.querySelector('[name=name]');
+  const submitBtn = form.querySelector('[type=submit]');
+  input.focus();
+  input.select();
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const name = input.value.trim();
+    if (!name || submitBtn.disabled) return;
+    const checkout = canCheckout && Boolean(form.querySelector('[name=checkout]')?.checked);
+    submitBtn.disabled = true;
+    try {
+      const channel = mode === 'copy' ? 'lane.copyBranch' : 'lane.branchAtCommit';
+      const payload = mode === 'copy' ? { name, sha: tip } : { sha: tip, name, checkout };
+      const board = await invoke(channel, ...pin(lane.index, payload));
+      closeSheet();
+      if (settleBoard(state.store.activeId, state.board?.root, board)) {
+        toast(mode === 'copy' ? `Copied to ${name}` : `Created ${name}`, 'ok');
+      }
+    } catch {
+      submitBtn.disabled = false;
+      input.focus();
+    }
+  });
+}
+
 async function createBranchAtCommit(sha) {
   const lane = requireSelectedLane();
   if (!lane) return;
@@ -10578,9 +10766,15 @@ async function createBranchAtCommit(sha) {
     toast('No commit to branch from', 'bad');
     return;
   }
-  const name = window.prompt('New branch name', `feat/from-${tip.slice(0, 7)}`);
-  if (!name?.trim()) return;
-  await runGit('lane.branchAtCommit', lane.index, `Created ${name.trim()}`, 'branchAt', null, { sha: tip, name: name.trim(), checkout: true });
+  openBranchNameSheet({
+    mode: 'branch',
+    sha: tip,
+    title: `Branch at ${tip.slice(0, 7)}`,
+    eyebrow: 'Create branch',
+    iconName: 'git-branch',
+    defaultName: `feat/from-${tip.slice(0, 7)}`,
+    submitLabel: 'Create branch',
+  });
 }
 
 async function copyBranchAtCommit(sha) {
@@ -10589,9 +10783,127 @@ async function copyBranchAtCommit(sha) {
     toast('No branch to copy', 'bad');
     return;
   }
-  const name = window.prompt('Copy branch as', `${lane.branch}-copy`);
-  if (!name?.trim()) return;
-  await runGit('lane.copyBranch', lane.index, `Copied to ${name.trim()}`, 'branchCopy', null, { name: name.trim(), sha });
+  openBranchNameSheet({
+    mode: 'copy',
+    sha,
+    title: `Copy ${lane.branch}`,
+    eyebrow: 'Create branch copy',
+    iconName: 'git-fork',
+    defaultName: `${lane.branch}-copy`,
+    submitLabel: 'Create copy',
+  });
+}
+
+async function markBisectCommit(lane, which, sha) {
+  if (!lane || lane.isPrimary) return;
+  try {
+    const board = await invoke('bisect.mark', ...pin(lane.index, which, sha));
+    settleBoard(state.store.activeId, state.board?.root, board);
+    const out = board?.bisectOut || '';
+    if (/is the first bad commit|first bad commit/i.test(out)) {
+      openBisectCulpritSheet(lane, out);
+      return;
+    }
+    toast(out ? out.split('\n')[0] : `Marked ${sha.slice(0, 7)} ${which}`, 'ok');
+  } catch { /* toasted */ }
+}
+
+function openCommitBisectSheet(lane, sha) {
+  if (!lane || lane.isPrimary) return;
+  const short = sha.slice(0, 7);
+  const dirtyNote = lane.dirty
+    ? `<p class="lede bad">Commit or stash local changes on ${esc(lane.name)} before bisecting — git needs a clean tree to check out the midpoint.</p>`
+    : '';
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="commit-bisect-title">
+      <div class="eyebrow">${iconHTML('magnifying-glass', 'sm')}Bisect from commit</div>
+      <h1 id="commit-bisect-title">Mark ${esc(short)}</h1>
+      <p>Start bisecting on <span class="mono">${esc(lane.name)}</span> by marking this commit Bad or Good, then right-click a second commit to mark the opposite bound.</p>
+      ${dirtyNote}
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn" type="button" data-start-bisect="good">Mark Good &amp; start</button>
+        <button class="btn primary" type="button" data-start-bisect="bad">Mark Bad &amp; start</button>
+      </div>
+    </form>`);
+  el.sheetLayer.querySelectorAll('[data-start-bisect]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const kind = btn.dataset.startBisect;
+      closeSheet();
+      try {
+        const opts = kind === 'good' ? { good: sha } : { bad: sha };
+        const board = await invoke('bisect.start', ...pin(lane.index, opts));
+        settleBoard(state.store.activeId, state.board?.root, board);
+        toast(`Marked ${short} ${kind} — right-click a ${kind === 'good' ? 'bad' : 'good'} commit next`, 'ok');
+      } catch { /* toasted */ }
+    });
+  });
+}
+
+async function openCreatePatchSheet(sha, subject) {
+  const short = sha.slice(0, 7);
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="patch-title">
+      <div class="eyebrow">${iconHTML('files', 'sm')}Create patch</div>
+      <h1 id="patch-title">${esc(short)}${subject ? ` · ${esc(subject)}` : ''}</h1>
+      <p data-patch-status>Formatting patch…</p>
+      <pre class="patch-preview" data-patch-preview hidden></pre>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn" type="button" data-patch-copy disabled>Copy patch</button>
+        <button class="btn primary" type="button" data-patch-save disabled>Save .patch…</button>
+      </div>
+    </form>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  const statusEl = modal?.querySelector('[data-patch-status]');
+  const preEl = modal?.querySelector('[data-patch-preview]');
+  const copyBtn = modal?.querySelector('[data-patch-copy]');
+  const saveBtn = modal?.querySelector('[data-patch-save]');
+  try {
+    const res = await invoke('commit.formatPatch', ...pin(sha));
+    if (!modal?.isConnected) return;
+    if (res?.empty) {
+      if (statusEl) {
+        statusEl.className = 'lede';
+        statusEl.textContent = 'This commit has no diff (empty or merge commit).';
+      }
+      return;
+    }
+    const patchText = String(res?.patch || '');
+    const filename = String(res?.filename || `${short}.patch`);
+    if (statusEl) {
+      statusEl.className = 'mono';
+      statusEl.textContent = filename;
+    }
+    if (preEl) {
+      preEl.textContent = patchText.length > 16000 ? `${patchText.slice(0, 16000)}\n…` : patchText;
+      preEl.hidden = false;
+    }
+    if (copyBtn) {
+      copyBtn.disabled = false;
+      copyBtn.addEventListener('click', () => {
+        copyText(patchText, 'patch');
+        closeSheet();
+      });
+    }
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.addEventListener('click', async () => {
+        try {
+          const saved = await invoke('os.savePatch', { filename, content: patchText });
+          if (saved?.saved) {
+            closeSheet();
+            toast(`Saved ${filename}`, 'ok');
+          }
+        } catch { /* toasted by invoke */ }
+      });
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.className = 'lede bad';
+      statusEl.textContent = err?.message || 'Could not format patch.';
+    }
+  }
 }
 
 async function cherryPickCommit(sha) {

@@ -173,3 +173,87 @@ test('clone custom origin name', async () => {
   assert.equal(name, 'upstream');
   void root;
 });
+
+test('mergeBranchIntoLane merges local/remote refs, conflicts cleanly, and enforces guards', async () => {
+  const { root } = await fixture();
+  let board = await ops.createLane(root, { name: 'alpha', branch: 'feat/alpha' });
+  board = await ops.createLane(root, { name: 'beta', branch: 'feat/beta' });
+  const alpha = board.lanes.find((l) => l.name === 'feat/alpha');
+  const beta = board.lanes.find((l) => l.name === 'feat/beta');
+
+  fs.writeFileSync(path.join(beta.path, 'beta.txt'), 'from beta\n');
+  await ops.commitLane(root, beta.index, 'feat: beta change');
+  await ops.pushLane(root, beta.index);
+
+  // Guardrails: Protected, self-merge, invalid ref, dirty tree, detached HEAD.
+  await assert.rejects(() => ops.mergeBranchIntoLane(root, 0, 'feat/beta'), /Protected/i);
+  await assert.rejects(() => ops.mergeBranchIntoLane(root, alpha.index, 'feat/alpha'), /itself/i);
+  await assert.rejects(() => ops.mergeBranchIntoLane(root, alpha.index, '-bad'), /Invalid/i);
+
+  fs.writeFileSync(path.join(alpha.path, 'dirty.txt'), 'wip\n');
+  await assert.rejects(() => ops.mergeBranchIntoLane(root, alpha.index, 'feat/beta'), /uncommitted/i);
+  fs.rmSync(path.join(alpha.path, 'dirty.txt'));
+
+  // Clean merge of remote-tracking ref into alpha.
+  board = await ops.mergeBranchIntoLane(root, alpha.index, 'origin/feat/beta');
+  assert.equal(fs.readFileSync(path.join(alpha.path, 'beta.txt'), 'utf8'), 'from beta\n');
+
+  // Detached HEAD cannot merge.
+  const headSha = (await git(['rev-parse', 'HEAD'], alpha.path)).trim();
+  await ops.checkoutCommitLane(root, alpha.index, headSha);
+  await assert.rejects(() => ops.mergeBranchIntoLane(root, alpha.index, 'feat/beta'), /Check out a branch/i);
+
+  // Conflict returns CONFLICT payload.
+  board = await ops.createLane(root, { name: 'gamma', branch: 'feat/gamma' });
+  const gamma = board.lanes.find((l) => l.name === 'feat/gamma');
+  fs.writeFileSync(path.join(gamma.path, 'beta.txt'), 'gamma version\n');
+  await ops.commitLane(root, gamma.index, 'feat: gamma conflict');
+  await assert.rejects(
+    () => ops.mergeBranchIntoLane(root, gamma.index, 'feat/beta'),
+    (err) => err.code === 'CONFLICT' && err.operation === 'merge' && err.conflicts.includes('beta.txt'),
+  );
+  await assert.rejects(() => ops.mergeBranchIntoLane(root, gamma.index, 'feat/beta'), /Resolve or abort the current conflict/i);
+  await ops.conflictAbort(root, gamma.index);
+});
+
+test('branchAtCommit guards Protected checkout and formatCommitPatch builds patch', async () => {
+  const { root } = await fixture();
+  const board = await ops.createLane(root, { name: 'p', branch: 'feat/patch' });
+  const lane = board.lanes.find((l) => l.name === 'feat/patch');
+  fs.writeFileSync(path.join(lane.path, 'note.txt'), 'hello patch\n');
+  await ops.commitLane(root, lane.index, 'feat: add note file');
+  const sha = (await git(['rev-parse', 'HEAD'], lane.path)).trim();
+
+  await assert.rejects(() => ops.branchAtCommit(root, 0, { sha, name: 'feat/p-co', checkout: true }), /Protected/i);
+  await ops.branchAtCommit(root, 0, { sha: 'feat/patch', name: 'feat/from-ref', checkout: false });
+  const branchHead = (await git(['rev-parse', 'feat/from-ref'], root)).trim();
+  assert.equal(branchHead, sha);
+
+  const patchRes = await ops.formatCommitPatch(root, sha);
+  assert.equal(patchRes.empty, false);
+  assert.match(patchRes.filename, new RegExp(`^${sha.slice(0, 7)}-.*\\.patch$`));
+  assert.match(patchRes.patch, /Subject: \[PATCH\] feat: add note file/);
+});
+
+test('bisectStart validates refs before starting and bisectMark accepts a sha', async () => {
+  const { root } = await fixture();
+  let board = await ops.createLane(root, { name: 'bi2', branch: 'feat/bi2' });
+  const lane = board.lanes.find((l) => l.name === 'feat/bi2');
+  const c1 = (await git(['rev-parse', 'HEAD'], lane.path)).trim();
+  fs.writeFileSync(path.join(lane.path, 'b1.txt'), '1\n');
+  await ops.commitLane(root, lane.index, 'step 1');
+  const c2 = (await git(['rev-parse', 'HEAD'], lane.path)).trim();
+
+  await assert.rejects(() => bisect.bisectStart(root, lane.index, { bad: 'not-a-ref' }), /Invalid bisect/i);
+  assert.equal((await bisect.bisectStatus(root)).active, false);
+
+  board = await bisect.bisectStart(root, lane.index, { bad: c2 });
+  assert.equal(board.bisecting, true);
+  assert.equal(board.bisectLaneIndex, lane.index);
+  // Passing a different laneIndex (e.g. Protected 0) still targets the active bisect lane.
+  board = await bisect.bisectMark(root, 0, 'good', c1);
+  assert.match(board.bisectOut, /first bad commit/i);
+  board = await bisect.bisectEnd(root, 0);
+  assert.equal(board.bisecting, false);
+  assert.equal(board.bisectLaneIndex, null);
+});

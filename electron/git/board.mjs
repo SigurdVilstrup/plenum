@@ -1133,12 +1133,15 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
   // Bisect state lives in each worktree's git dir (not only Protected's) — pure fs check.
   let bisecting = false;
   let bisectCwd = null;
-  for (const tree of trees) {
+  let bisectLaneIndex = null;
+  for (let i = 0; i < trees.length; i += 1) {
+    const tree = trees[i];
     const abs = resolveGitDirFs(tree.path);
     if (!abs) continue;
     if (fs.existsSync(path.join(abs, 'BISECT_LOG')) || fs.existsSync(path.join(abs, 'BISECT_START'))) {
       bisecting = true;
       bisectCwd = tree.path;
+      bisectLaneIndex = i;
       break;
     }
   }
@@ -1254,6 +1257,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     stashCount,
     stashes,
     bisecting,
+    bisectLaneIndex,
     historyLimit: historyLimitUsed,
     historyHasMore,
     origin,
