@@ -55,8 +55,8 @@ export async function listBisectMarks(cwd) {
     const logPath = path.join(abs, 'BISECT_LOG');
     if (fs.existsSync(logPath)) {
       const log = fs.readFileSync(logPath, 'utf8');
-      const m = /^(?:#\s*)?([0-9a-f]{7,40})\s+is the first bad commit/mi.exec(log)
-        || /^# first bad commit:\s*\[([0-9a-f]{7,40})\]/mi.exec(log);
+      const m = /^(?:#\s*)?([0-9a-f]{7,40})\s+is the first '?bad'? commit/mi.exec(log)
+        || /^# first '?bad'? commit:\s*\[([0-9a-f]{7,40})\]/mi.exec(log);
       if (m?.[1]) add(m[1], 'culprit');
     }
   } catch { /* empty */ }

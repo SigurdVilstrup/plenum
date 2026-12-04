@@ -9635,7 +9635,7 @@ async function openBisectSheet(lane) {
         else board = await invoke('bisect.mark', ...pin(lane.index, which));
         settleBoard(state.store.activeId, state.board?.root, board);
         const out = board?.bisectOut || '';
-        if (/is the first bad commit|first bad commit/i.test(out)) {
+        if (/first '?bad'? commit/i.test(out)) {
           closeSheet();
           openBisectCulpritSheet(lane, out);
           return;
@@ -10915,7 +10915,7 @@ async function markBisectCommit(lane, which, sha) {
     const board = await invoke('bisect.mark', ...pin(lane.index, which, sha));
     settleBoard(state.store.activeId, state.board?.root, board);
     const out = board?.bisectOut || '';
-    if (/is the first bad commit|first bad commit/i.test(out)) {
+    if (/first '?bad'? commit/i.test(out)) {
       openBisectCulpritSheet(lane, out);
       return;
     }

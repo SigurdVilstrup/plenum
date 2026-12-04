@@ -252,8 +252,25 @@ test('bisectStart validates refs before starting and bisectMark accepts a sha', 
   assert.equal(board.bisectLaneIndex, lane.index);
   // Passing a different laneIndex (e.g. Protected 0) still targets the active bisect lane.
   board = await bisect.bisectMark(root, 0, 'good', c1);
-  assert.match(board.bisectOut, /first bad commit/i);
+  assert.match(board.bisectOut, /first '?bad'? commit/i);
   board = await bisect.bisectEnd(root, 0);
   assert.equal(board.bisecting, false);
   assert.equal(board.bisectLaneIndex, null);
+});
+
+test('listBisectMarks detects culprit from quoted and unquoted BISECT_LOG entries', async () => {
+  const { root } = await fixture();
+  const board = await ops.createLane(root, { name: 'bi-log', branch: 'feat/bi-log' });
+  const lane = board.lanes.find((l) => l.name === 'feat/bi-log');
+  const sha = (await git(['rev-parse', 'HEAD'], lane.path)).trim();
+  const gitDir = (await git(['rev-parse', '--git-dir'], lane.path)).trim();
+  const absGitDir = path.isAbsolute(gitDir) ? gitDir : path.join(lane.path, gitDir);
+
+  fs.writeFileSync(path.join(absGitDir, 'BISECT_LOG'), `# first 'bad' commit: [${sha}]\n`);
+  let marks = await bisect.listBisectMarks(lane.path);
+  assert.deepEqual(marks.get(sha), ['culprit']);
+
+  fs.writeFileSync(path.join(absGitDir, 'BISECT_LOG'), `${sha} is the first 'bad' commit\n`);
+  marks = await bisect.listBisectMarks(lane.path);
+  assert.deepEqual(marks.get(sha), ['culprit']);
 });
