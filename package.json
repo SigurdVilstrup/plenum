@@ -1,6 +1,6 @@
 {
   "name": "plenum",
-  "version": "0.4.16",
+  "version": "0.4.17",
   "private": true,
   "description": "Git client for parallel work on macOS: board, lanes, git verbs, runnable lanes, CLI, and local MCP (Windows/Linux build from source)",
   "author": "Plenum",
