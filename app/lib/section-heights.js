@@ -52,26 +52,40 @@ function isElement(node) {
   return Boolean(node) && typeof node === 'object' && typeof node.offsetHeight === 'number';
 }
 
+function measureHeight(node) {
+  if (typeof node?.getBoundingClientRect === 'function') {
+    const h = node.getBoundingClientRect().height;
+    if (Number.isFinite(h)) return h;
+  }
+  return Number(node?.offsetHeight) || 0;
+}
+
 /**
  * Space left for open `[data-section]` bodies inside `.panel-scroll`.
- * Chrome = headers, search, resize handles, closed rows — everything except open bodies.
+ * Chrome = section height minus open body height, so padding, hairlines,
+ * and zero-net-height negative-margin resize handles are counted accurately.
  */
 export function measureOpenBodyBudget(scrollEl) {
   if (!scrollEl || typeof scrollEl.clientHeight !== 'number') return 0;
+  let totalHeight = scrollEl.clientHeight;
+  if (typeof scrollEl.getBoundingClientRect === 'function') {
+    const rectH = scrollEl.getBoundingClientRect().height;
+    if (Number.isFinite(rectH) && Math.abs(rectH - totalHeight) <= 1) totalHeight = rectH;
+  }
   let chrome = 0;
   for (const section of scrollEl.children || []) {
     if (!isElement(section)) continue;
+    let bodyHeight = 0;
     for (const child of section.children || []) {
       if (!isElement(child)) continue;
       const has = typeof child.hasAttribute === 'function' ? child.hasAttribute.bind(child) : () => false;
-      if (has('data-section') && !has('hidden')) continue;
-      chrome += child.offsetHeight;
+      if (has('data-section') && !has('hidden')) {
+        bodyHeight += measureHeight(child);
+      }
     }
+    chrome += Math.max(0, measureHeight(section) - bodyHeight);
   }
-  const accordions = scrollEl.querySelectorAll?.(':scope > .section-accordion') || [];
-  const accordionCount = accordions.length ?? 0;
-  if (accordionCount > 1) chrome += accordionCount - 1; // hairline borders
-  return Math.max(0, Math.round(scrollEl.clientHeight - chrome));
+  return Math.max(0, Math.floor(totalHeight - chrome));
 }
 
 /** Open body keys currently visible under root. */
@@ -188,7 +202,7 @@ export function resizeSectionHeights(heights, key, nextPx, openKeys, budget, { m
 
 /**
  * Apply height + max-height so open bodies actually occupy their rail share
- * (last open fills down to the next section — no void between lists).
+ * (the fill section flexes to consume any remaining height — no void between lists).
  * Hidden bodies drop inline sizes so a collapsed Remote leaves no ghost pad (#186).
  */
 export function applySectionHeights(root, heights, { openKeys } = {}) {
@@ -196,21 +210,29 @@ export function applySectionHeights(root, heights, { openKeys } = {}) {
   if (!root?.querySelectorAll) return h;
   const open = openKeys || openSectionKeys(root);
   const remoteOnly = open.length === 1 && open[0] === 'remote';
+  const fillKey = [...open].reverse().find((k) => k !== 'remote') || (remoteOnly ? 'remote' : null);
   for (const el of root.querySelectorAll('[data-section]')) {
     const key = el.dataset.section;
     if (!key || h[key] == null) continue;
+    const section = typeof el.closest === 'function' ? el.closest('.section-accordion') : null;
     if (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) {
       el.style.height = '';
       el.style.maxHeight = '';
+      section?.classList?.remove?.('is-fill');
       continue;
     }
-    const px = `${h[key]}px`;
-    el.style.maxHeight = px;
-    // Short Remote lists keep content height when a sibling can absorb leftover fill.
-    if (key === 'remote' && !remoteOnly) {
+    const isFill = key === fillKey;
+    section?.classList?.toggle?.('is-fill', isFill);
+    if (isFill) {
       el.style.height = '';
+      el.style.maxHeight = '';
+    } else if (key === 'remote') {
+      el.style.height = '';
+      el.style.maxHeight = `${h[key]}px`;
     } else {
+      const px = `${h[key]}px`;
       el.style.height = px;
+      el.style.maxHeight = px;
     }
   }
   return h;

@@ -2295,6 +2295,11 @@ body.is-row-resizing * {
   flex: 0 0 auto;
   min-height: 0;
 }
+.window.app .panel .section.section-accordion.is-fill:has([aria-expanded="true"]),
+.window.app .panel .section.section-accordion.is-fill {
+  flex: 1 0 0px;
+  min-height: min-content;
+}
 .window.app .panel .section.section-accordion + .section.section-accordion {
   border-top: 1px solid var(--hairline);
   margin-top: 0;
@@ -2314,6 +2319,10 @@ body.is-row-resizing * {
   overscroll-behavior: contain;
   scrollbar-width: none;
 }
+.window.app .panel .section.section-accordion.is-fill > .section-body:not([hidden]),
+.window.app .panel .section.section-accordion.is-fill > .branch-list:not([hidden]) {
+  flex: 1 0 56px;
+}
 .window.app .panel .section-body::-webkit-scrollbar,
 .window.app .panel .branch-list::-webkit-scrollbar {
   display: none;
@@ -2328,6 +2337,10 @@ body.is-row-resizing * {
   cursor: ns-resize;
   z-index: 3;
   touch-action: none;
+}
+.window.app .panel .section.section-accordion:last-child > .section-resize {
+  margin-top: -6px;
+  margin-bottom: 0;
 }
 .window.app .panel .section-resize::after {
   content: "";

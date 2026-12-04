@@ -57,46 +57,67 @@ test('corrupt storage falls back to defaults', () => {
   assert.deepEqual(readSectionHeights(storage), { ...SECTION_HEIGHT_DEFAULTS });
 });
 
-test('applySectionHeights sets height and max-height', () => {
-  const nodes = [
-    { dataset: { section: 'lanes' }, style: {}, hasAttribute: () => false },
-    { dataset: { section: 'local' }, style: {}, hasAttribute: () => false },
-  ];
-  const root = { querySelectorAll: () => nodes };
+function mockSectionNode(key, { hidden = false, style = {} } = {}) {
+  const classes = new Set();
+  const section = {
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, force) => (force ? classes.add(c) : classes.delete(c)),
+      contains: (c) => classes.has(c),
+    },
+  };
+  return {
+    dataset: { section: key },
+    style: { ...style },
+    hasAttribute: (name) => name === 'hidden' && hidden,
+    closest: (sel) => (sel === '.section-accordion' ? section : null),
+    _section: section,
+  };
+}
+
+test('applySectionHeights sets height and max-height on non-fill siblings and marks fill section', () => {
+  const lanes = mockSectionNode('lanes');
+  const local = mockSectionNode('local');
+  const root = { querySelectorAll: () => [lanes, local] };
   applySectionHeights(root, { lanes: 96, local: 220 }, { openKeys: ['lanes', 'local'] });
-  assert.equal(nodes[0].style.height, '96px');
-  assert.equal(nodes[0].style.maxHeight, '96px');
-  assert.equal(nodes[1].style.height, '220px');
-  assert.equal(nodes[1].style.maxHeight, '220px');
+  assert.equal(lanes.style.height, '96px');
+  assert.equal(lanes.style.maxHeight, '96px');
+  assert.equal(lanes._section.classList.contains('is-fill'), false);
+  assert.equal(local.style.height, '');
+  assert.equal(local.style.maxHeight, '');
+  assert.equal(local._section.classList.contains('is-fill'), true);
 });
 
-test('applySectionHeights clears hidden bodies and skips Remote height when a sibling is open', () => {
-  const nodes = [
-    {
-      dataset: { section: 'remote' },
-      style: { height: '160px', maxHeight: '160px' },
-      hasAttribute: (name) => name === 'hidden',
-    },
-    {
-      dataset: { section: 'local' },
-      style: {},
-      hasAttribute: () => false,
-    },
-    {
-      dataset: { section: 'remote' },
-      style: {},
-      hasAttribute: () => false,
-    },
-  ];
+test('applySectionHeights clears hidden bodies, marks Local fill, and caps Remote when a sibling is open', () => {
+  const hiddenRemote = mockSectionNode('remote', {
+    hidden: true,
+    style: { height: '160px', maxHeight: '160px' },
+  });
+  hiddenRemote._section.classList.add('is-fill');
+  const local = mockSectionNode('local');
+  const openRemote = mockSectionNode('remote');
   // First node simulates a collapsed Remote still in the DOM; third is open Remote with Local.
-  const openRemote = nodes[2];
-  const root = { querySelectorAll: () => [nodes[0], nodes[1], openRemote] };
+  const root = { querySelectorAll: () => [hiddenRemote, local, openRemote] };
   applySectionHeights(root, { local: 200, remote: 160 }, { openKeys: ['local', 'remote'] });
-  assert.equal(nodes[0].style.height, '');
-  assert.equal(nodes[0].style.maxHeight, '');
-  assert.equal(nodes[1].style.height, '200px');
+  assert.equal(hiddenRemote.style.height, '');
+  assert.equal(hiddenRemote.style.maxHeight, '');
+  assert.equal(hiddenRemote._section.classList.contains('is-fill'), false);
+  assert.equal(local.style.height, '');
+  assert.equal(local.style.maxHeight, '');
+  assert.equal(local._section.classList.contains('is-fill'), true);
   assert.equal(openRemote.style.maxHeight, '160px');
   assert.equal(openRemote.style.height, ''); // #186 content-sized when sibling open
+  assert.equal(openRemote._section.classList.contains('is-fill'), false);
+});
+
+test('applySectionHeights lets solo Remote fill the rail', () => {
+  const remote = mockSectionNode('remote');
+  const root = { querySelectorAll: () => [remote] };
+  applySectionHeights(root, { remote: 300 }, { openKeys: ['remote'] });
+  assert.equal(remote.style.height, '');
+  assert.equal(remote.style.maxHeight, '');
+  assert.equal(remote._section.classList.contains('is-fill'), true);
 });
 
 test('fitHeightsToBudget shrinks proportionally and floors at min', () => {
@@ -174,23 +195,42 @@ test('resizeSectionHeights can shrink the dragged section', () => {
   assert.equal(next.lanes + next.local, 400); // sibling absorbs freed space
 });
 
-test('measureOpenBodyBudget subtracts chrome and skips open bodies', () => {
-  const header = { offsetHeight: 34, hasAttribute: () => false };
+test('measureOpenBodyBudget subtracts section chrome (padding, hairlines, zero-net resize handles)', () => {
+  const header = { offsetHeight: 28, hasAttribute: () => false };
+  const resizeHandle = { offsetHeight: 6, hasAttribute: () => false }; // -3px/+3px margins = 0 net height in section.offsetHeight
   const body = {
     offsetHeight: 200,
     hasAttribute: (n) => n === 'data-section',
   };
-  const searchChild = { offsetHeight: 40, hasAttribute: () => false };
+  const searchChild = { offsetHeight: 22, hasAttribute: () => false };
   const scroll = {
     clientHeight: 500,
     children: [
-      { offsetHeight: 40, children: [searchChild] },
-      { offsetHeight: 234, children: [header, body] },
-      { offsetHeight: 34, children: [header] },
+      { offsetHeight: 28, children: [searchChild] }, // includes 6px vertical padding
+      { offsetHeight: 229, children: [header, body, resizeHandle] }, // 1px border + 28px header + 200px body + 0px resize
+      { offsetHeight: 29, children: [header] }, // 1px border + 28px header
     ],
-    querySelectorAll: () => [{}, {}],
   };
-  assert.equal(measureOpenBodyBudget(scroll), 500 - (40 + 34 + 34 + 1));
+  assert.equal(measureOpenBodyBudget(scroll), 500 - (28 + 29 + 29));
+});
+
+test('measureOpenBodyBudget uses getBoundingClientRect subpixel heights when available', () => {
+  const body = {
+    offsetHeight: 100,
+    getBoundingClientRect: () => ({ height: 100.4 }),
+    hasAttribute: (n) => n === 'data-section',
+  };
+  const scroll = {
+    clientHeight: 400,
+    getBoundingClientRect: () => ({ height: 400.2 }),
+    children: [
+      { offsetHeight: 28, getBoundingClientRect: () => ({ height: 28.5 }), children: [] },
+      { offsetHeight: 129, getBoundingClientRect: () => ({ height: 129.4 }), children: [body] },
+      { offsetHeight: 29, getBoundingClientRect: () => ({ height: 29 }), children: [] },
+    ],
+  };
+  // 400.2 - (28.5 + (129.4 - 100.4) + 29) = 400.2 - 86.5 = 313.7 -> floor = 313
+  assert.equal(measureOpenBodyBudget(scroll), 313);
 });
 
 test('openSectionKeys lists visible data-section keys', () => {
