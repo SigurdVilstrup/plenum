@@ -90,3 +90,38 @@ test('repairLane stamps an unprepared worktree', async () => {
     fs.rmSync(wt, { recursive: true, force: true });
   }
 });
+
+test('createLane runs runSetup hook and cleans up worktree on hook failure', async () => {
+  const root = fixture();
+  try {
+    const seen = [];
+    await createLane(root, {
+      name: 'hooked',
+      branch: 'feat/hooked',
+      lanesFolder: path.join(root, '.worktrees'),
+      runSetup: async (cmd, cwd, env, meta) => {
+        seen.push({ cmd, cwd, meta });
+        fs.mkdirSync(path.join(cwd, '.plenum'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, '.plenum', 'prepared'), 'ok\n');
+      },
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].meta.label, 'feat/hooked');
+    assert.ok(seen[0].meta.laneIndex >= 1);
+
+    await assert.rejects(
+      () => createLane(root, {
+        name: 'broken',
+        branch: 'feat/broken',
+        lanesFolder: path.join(root, '.worktrees'),
+        runSetup: async () => { throw new Error('boom'); },
+      }),
+      /boom/,
+    );
+    const board = await loadBoard(root, { tier: 'local' });
+    assert.ok(!board.lanes.some((l) => l.branch === 'feat/broken'));
+    assert.ok(!fs.existsSync(path.join(root, '.worktrees', 'broken')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

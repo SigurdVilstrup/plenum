@@ -135,3 +135,21 @@ test('dumpManifest omits an empty env block', () => {
   const out = dumpManifest({ version: 1, run: 'npm run dev', env: { copy: [], set: {} }, ports: { offset: 100, expose: {} } });
   assert.ok(!out.includes('env:'), out);
 });
+
+test('manifest round-trips shared command through normalize, dump, and load', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-shared-manifest-'));
+  try {
+    const input = normalizeManifestInput({
+      setup: 'npm install',
+      shared: 'docker compose up -d',
+      run: 'npm run dev',
+    });
+    assert.equal(input.shared, 'docker compose up -d');
+    await writeManifest(root, input);
+    const loaded = await loadManifest(path.join(writeManifestDir(root), 'lane.yaml'));
+    assert.equal(loaded.shared, 'docker compose up -d');
+    assert.equal(loaded.run, 'npm run dev');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

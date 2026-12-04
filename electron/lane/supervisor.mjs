@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { git } from '../git/run.mjs';
+import { listWorktrees, resolvePortSlot } from '../git/board.mjs';
 import { loadManifest, resolvePorts, renderTemplate } from './manifest.mjs';
 import { driftError, listPendingMigrations, usesSharedData } from './drift.mjs';
 import { manifestPath, runDir } from '../paths.mjs';
@@ -258,38 +258,115 @@ export function clearLogs(root, laneIndex) {
   return readLogs(top, laneIndex);
 }
 
-async function prepareLane(root, laneIndex) {
-  const { top, paths } = await resolveLanes(root);
+async function prepareLane(root, laneIndex, { includeIndex = null } = {}) {
+  const { top, trees, paths } = await resolveLanes(root);
   const cwd = paths[laneIndex];
   if (!cwd) throw new Error(`lane ${laneIndex} not found`);
 
   const manifest = await loadManifest(manifestPath(paths[0]));
-  const ports = resolvePorts(manifest ?? { ports: { offset: 0, expose: {} } }, laneIndex);
-  const offset = (manifest?.ports?.offset ?? 0) * laneIndex;
+  const portSlot = resolvePortSlot(trees, manifest, laneIndex, { includeIndex });
+  const ports = resolvePorts(manifest ?? { ports: { offset: 0, expose: {} } }, portSlot);
+  const offset = (manifest?.ports?.offset ?? 0) * portSlot;
   const urls = Object.fromEntries(
     Object.entries(ports).map(([name, port]) => [name, `http://127.0.0.1:${port}`]),
   );
-  const ctx = { offset, lane: laneIndex, port: ports, ports };
+  const ctx = { offset, lane: portSlot, slot: portSlot, port: ports, ports };
   const env = {
     ...process.env,
-    PLENUM_LANE: String(laneIndex),
+    PLENUM_LANE: String(portSlot),
     PLENUM_OFFSET: String(offset),
   };
   for (const [k, v] of Object.entries(manifest?.env?.set ?? {})) {
     env[k] = renderTemplate(String(v), ctx);
   }
-  return { top, cwd, manifest, ports, offset, urls, ctx, env };
+  return { top, cwd, manifest, ports, portSlot, offset, urls, ctx, env };
 }
 
 async function resolveLanes(root) {
-  const abs = path.resolve(root);
-  const top = path.resolve((await git(['rev-parse', '--show-toplevel'], abs)).trim());
-  const text = await git(['worktree', 'list', '--porcelain'], top);
-  const paths = [];
-  for (const line of text.split('\n')) {
-    if (line.startsWith('worktree ')) paths.push(line.slice('worktree '.length));
+  const { trees } = await listWorktrees(root);
+  if (!trees.length) throw new Error(`${path.resolve(root)} is not a git repository.`);
+  return { top: path.resolve(trees[0].path), trees, paths: trees.map((t) => t.path) };
+}
+
+function shQuote(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+/** True when any other lane for this repo currently has a live registered process. */
+export function hasOtherRunningLane(top, laneIndex) {
+  const data = readReg(top);
+  for (const [idx, entry] of Object.entries(data.lanes || {})) {
+    if (Number(idx) === Number(laneIndex)) continue;
+    if (entry?.pid && alive(entry.pid)) return true;
   }
-  return { top, paths };
+  return false;
+}
+
+function selfPgid() {
+  try {
+    const out = spawnSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' });
+    const n = Number(String(out.stdout || '').trim());
+    return Number.isFinite(n) && n > 1 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Snapshot a process and all its descendants + distinct non-Plenum process groups. */
+export function collectProcessTree(rootPid) {
+  const pid = Number(rootPid);
+  if (!Number.isFinite(pid) || pid <= 1) return { pids: [], pgids: [] };
+  if (process.platform === 'win32') return { pids: [pid], pgids: [] };
+  const byParent = new Map();
+  const pgidByPid = new Map();
+  try {
+    const out = spawnSync('ps', ['-eo', 'pid=,ppid=,pgid='], { encoding: 'utf8' });
+    for (const line of String(out.stdout || '').split(/\r?\n/)) {
+      const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)$/);
+      if (!m) continue;
+      const p = Number(m[1]);
+      const pp = Number(m[2]);
+      const pg = Number(m[3]);
+      pgidByPid.set(p, pg);
+      let arr = byParent.get(pp);
+      if (!arr) { arr = []; byParent.set(pp, arr); }
+      arr.push(p);
+    }
+  } catch { /* ps unavailable */ }
+  const seen = new Set();
+  const queue = [pid];
+  while (queue.length) {
+    const cur = queue.shift();
+    if (seen.has(cur) || cur <= 1 || cur === process.pid) continue;
+    seen.add(cur);
+    for (const kid of byParent.get(cur) || []) queue.push(kid);
+  }
+  const myPgid = selfPgid();
+  const myPid = process.pid;
+  const myParent = process.ppid;
+  const pids = [...seen];
+  const pgids = [];
+  const pgSeen = new Set();
+  for (const p of pids) {
+    const pg = pgidByPid.get(p);
+    if (pg && pg > 1 && pg !== myPgid && pg !== myPid && pg !== myParent && !pgSeen.has(pg)) {
+      pgSeen.add(pg);
+      pgids.push(pg);
+    }
+  }
+  return { pids, pgids };
+}
+
+function killTargets({ pids, pgids }, signal, { hupPid = null } = {}) {
+  if (hupPid && hupPid > 1) {
+    try { process.kill(hupPid, 'SIGHUP'); } catch { /* already gone */ }
+  }
+  for (const pg of pgids) {
+    try { process.kill(-pg, signal); } catch { /* group gone */ }
+  }
+  for (const p of pids) {
+    try { process.kill(p, signal); } catch { /* already gone */ }
+  }
 }
 
 export function killGroup(pid, signal, { hup = false } = {}) {
@@ -406,7 +483,19 @@ export async function prepareUp(root, laneIndex, { force = false } = {}) {
   // Windows lane recipes assume a POSIX shell — require Git Bash up front.
   if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
 
-  return { ...prep, command: renderTemplate(String(manifest.run), ctx) };
+  const runCmd = renderTemplate(String(manifest.run), ctx);
+  let command = runCmd;
+  let displayCommand = runCmd;
+  const sharedRaw = typeof manifest.shared === 'string' ? manifest.shared.trim() : '';
+  if (sharedRaw && !hasOtherRunningLane(top, laneIndex)) {
+    const sharedPorts = resolvePorts(manifest, 0);
+    const sharedCtx = { offset: 0, lane: 0, slot: 0, port: sharedPorts, ports: sharedPorts };
+    const sharedCmd = renderTemplate(sharedRaw, sharedCtx);
+    command = `cd ${shQuote(top)} && ( ${sharedCmd}\n ) && cd ${shQuote(cwd)} && ( ${runCmd}\n )`;
+    displayCommand = `${sharedCmd} → ${runCmd}`;
+  }
+
+  return { ...prep, command, displayCommand };
 }
 
 /** Fresh (truncated) run log for a new session. */
@@ -449,7 +538,7 @@ export function register(top, laneIndex, { pid, command, urls, child = null, hup
 export async function up(root, laneIndex, opts = {}) {
   const prep = await prepareUp(root, laneIndex, opts);
   if (prep.existing) return prep.existing;
-  const { top, cwd, urls, env, command } = prep;
+  const { top, cwd, urls, env, command, displayCommand } = prep;
 
   // Durable timestamped log via log-tee (survives CLI `up` exit). Truncate only on new spawn.
   const logFile = resetLog(top, laneIndex);
@@ -480,7 +569,7 @@ export async function up(root, laneIndex, opts = {}) {
 
   if (child.pid == null) throw new Error('spawn produced no pid');
 
-  const reg = register(top, laneIndex, { pid: child.pid, command, urls, child });
+  const reg = register(top, laneIndex, { pid: child.pid, command: displayCommand || command, urls, child });
   child.on('error', reg.exited);
   child.on('exit', reg.exited);
   // CLI must exit after up; unref so the child does not pin the event loop.
@@ -505,42 +594,45 @@ export async function down(root, laneIndex) {
 
   const local = children.get(key);
   const { pid } = stored;
-  if (!alive(pid)) {
+  const tree = collectProcessTree(pid);
+  const allPids = tree.pids.length ? tree.pids : [pid];
+  if (!allPids.some(alive)) {
     clearStored(top, laneIndex);
     children.delete(key);
     return snapshot(stored, local, { running: false });
   }
 
-  killGroup(pid, 'SIGTERM', { hup: stored.hup });
+  if (process.platform === 'win32') {
+    killGroup(pid, 'SIGTERM', { hup: stored.hup });
+  } else {
+    killTargets(tree, 'SIGTERM', { hupPid: stored.hup ? pid : null });
+  }
 
   await new Promise((resolve) => {
-    const child = local?.child;
     const done = () => resolve();
+    const anyAlive = () => allPids.some(alive);
+    if (!anyAlive()) {
+      done();
+      return;
+    }
+    let iv = null;
     const t = setTimeout(() => {
-      if (alive(pid)) killGroup(pid, 'SIGKILL');
+      clearInterval(iv);
+      if (process.platform === 'win32') {
+        if (anyAlive()) killGroup(pid, 'SIGKILL');
+      } else {
+        const fresh = collectProcessTree(pid);
+        const merged = {
+          pids: [...new Set([...allPids, ...fresh.pids])].filter(alive),
+          pgids: [...new Set([...tree.pgids, ...fresh.pgids])],
+        };
+        if (merged.pids.length || merged.pgids.length) killTargets(merged, 'SIGKILL');
+      }
       done();
     }, 5000);
 
-    if (child) {
-      if (child.exitCode != null || child.signalCode != null || child.killed || !alive(pid)) {
-        clearTimeout(t);
-        done();
-        return;
-      }
-      child.once('exit', () => {
-        clearTimeout(t);
-        done();
-      });
-      if (child.exitCode != null || child.signalCode != null || child.killed || !alive(pid)) {
-        clearTimeout(t);
-        done();
-      }
-      return;
-    }
-
-    // Cross-process: no child handle - poll until dead or timeout fires
-    const iv = setInterval(() => {
-      if (!alive(pid)) {
+    iv = setInterval(() => {
+      if (!anyAlive()) {
         clearInterval(iv);
         clearTimeout(t);
         done();
@@ -639,7 +731,12 @@ export async function test(root, laneIndex, { timeoutMs = TEST_TIMEOUT_MS } = {}
 /** Force-stop every process this runtime spawned (app quit). */
 export function stopAll() {
   for (const local of children.values()) {
-    if (alive(local.pid)) killGroup(local.pid, 'SIGKILL');
+    if (process.platform === 'win32') {
+      if (alive(local.pid)) killGroup(local.pid, 'SIGKILL');
+    } else {
+      const tree = collectProcessTree(local.pid);
+      if (tree.pids.length || tree.pgids.length) killTargets(tree, 'SIGKILL');
+    }
     clearStored(local.root, local.laneIndex);
   }
   children.clear();

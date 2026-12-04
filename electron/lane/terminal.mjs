@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { prepareUp, register, resetLog } from './supervisor.mjs';
-import { findGitBash } from './shell.mjs';
+import { collectProcessTree, prepareUp, register, resetLog } from './supervisor.mjs';
+import { findGitBash, missingGitBashError } from './shell.mjs';
 
 const RING_BYTES = 256 * 1024;
 const require = createRequire(import.meta.url);
@@ -96,20 +96,32 @@ function shellSpec(file) {
 }
 
 class Session {
-  constructor({ top, laneIndex, pty, logFile, shellName }) {
+  constructor({ top, laneIndex, pty, logFile, shellName, mode = 'run' }) {
     this.top = top;
     this.laneIndex = laneIndex;
     this.pty = pty;
     this.shellName = shellName;
+    this.mode = mode;
     this.ring = '';
     /** Total chars ever produced; `attach` hands out an offset so replay and live chunks never overlap. */
     this.offset = 0;
     this.pending = '';
     this.flushTimer = null;
+    this.quietTimer = null;
+    this.giveUpTimer = null;
     this.lineBuf = '';
+    this.logEnded = false;
     this.log = fs.createWriteStream(logFile, { flags: 'a' });
     this.log.on('error', () => { /* log file gone; the terminal keeps working */ });
     this.exit = null;
+    this.stopping = false;
+    this.destroyed = false;
+  }
+
+  endLog() {
+    if (this.logEnded) return;
+    this.logEnded = true;
+    try { this.log.end(); } catch { /* log gone */ }
   }
 
   push(data) {
@@ -182,7 +194,7 @@ export async function start(root, laneIndex, opts = {}) {
 async function startSession(root, laneIndex, key, pty, opts) {
   const prep = await prepareUp(root, laneIndex, opts);
   if (prep.existing) return prep.existing;
-  const { top, cwd, urls, env, command } = prep;
+  const { top, cwd, urls, env, command, displayCommand } = prep;
   const old = sessions.get(key);
   if (old && !old.exit) old.pty.kill('SIGHUP');
 
@@ -202,48 +214,145 @@ async function startSession(root, laneIndex, key, pty, opts) {
     pty: p,
     logFile,
     shellName: path.basename(shell.file).replace(/\.exe$/i, ''),
+    mode: 'run',
   });
-  session.command = command;
+  session.command = displayCommand || command;
   sessions.set(key, session);
 
-  const reg = register(top, laneIndex, { pid: p.pid, command, urls, hup: true });
+  const reg = register(top, laneIndex, { pid: p.pid, command: displayCommand || command, urls, hup: true });
   // Type the command once the shell has printed its prompt (output quiet for a moment). Typing
   // earlier makes the tty echo it before the prompt and the line editor echo it again after.
   // `cd` first: rc files that change directory must not move the lane's command.
   let typed = false;
-  let quiet = null;
   const type = () => {
-    if (typed || session.exit) return;
+    if (typed || session.exit || session.destroyed) return;
     typed = true;
-    clearTimeout(quiet);
-    clearTimeout(giveUp);
+    clearTimeout(session.quietTimer);
+    clearTimeout(session.giveUpTimer);
     p.write(`cd ${shQuote(cwd)} && ${command}\r`);
   };
-  const giveUp = setTimeout(type, 4000);
+  session.giveUpTimer = setTimeout(type, 4000);
   p.onData((d) => {
+    if (session.destroyed) return;
     session.push(d);
     if (!typed) {
-      clearTimeout(quiet);
-      quiet = setTimeout(type, 150);
+      clearTimeout(session.quietTimer);
+      session.quietTimer = setTimeout(type, 150);
     }
   });
   p.onExit(({ exitCode, signal }) => {
+    clearTimeout(session.quietTimer);
+    clearTimeout(session.giveUpTimer);
     if (session.lineBuf) session.tee('\n');
     session.exit = { code: exitCode, signal: signal || null };
+    session.endLog();
+    reg.exited();
+    if (session.destroyed) return;
     // A hangup from Stop makes zsh/bash exit normally, so remember who ended it.
     const label = session.stopping || signal ? 'stopped' : `exited ${exitCode}`;
     session.push(`\r\n\u001b[2m[${label}]\u001b[0m\r\n`);
     session.flush();
-    session.log.end();
-    clearTimeout(quiet);
-    clearTimeout(giveUp);
-    reg.exited();
     // A replaced session's exit is not news: the lane's current terminal is still running.
     if (sessions.get(key) !== session) return;
     emit('term.exit', { root: session.top, laneIndex: Number(laneIndex), ...session.exit });
   });
 
   return reg.snapshot;
+}
+
+/**
+ * Run a lane's one-shot `setup` command in a live interactive terminal so the user can watch
+ * progress, follow prompts (e.g. login), and click links. Exits the shell with the command status.
+ */
+export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, shell: shellOpt, onReady } = {}) {
+  const pty = loadPty();
+  if (!pty) throw Object.assign(new Error(`Terminal unavailable: ${ptyError?.message || 'node-pty failed to load'}`), { code: 'NO_PTY' });
+  if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
+
+  let top = path.resolve(String(root));
+  try { top = fs.realpathSync(top); } catch { /* keep resolved */ }
+  const key = keyFor(root, laneIndex);
+  const old = sessions.get(key);
+  if (old) {
+    old.destroyed = true;
+    clearTimeout(old.quietTimer);
+    clearTimeout(old.giveUpTimer);
+    clearTimeout(old.flushTimer);
+    if (!old.exit) try { old.pty.kill('SIGHUP'); } catch { /* gone */ }
+    old.endLog();
+  }
+
+  const picked = shellPath && fs.existsSync(shellPath) ? shellPath : systemShell();
+  const shell = shellOpt || shellSpec(picked);
+  const logFile = resetLog(top, laneIndex);
+  const p = pty.spawn(shell.file, shell.args, {
+    name: 'xterm-256color',
+    cwd,
+    cols: 120,
+    rows: 24,
+    env: { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+  });
+  const session = new Session({
+    top: path.resolve(String(root)),
+    laneIndex: Number(laneIndex),
+    pty: p,
+    logFile,
+    shellName: path.basename(shell.file).replace(/\.exe$/i, ''),
+    mode: 'setup',
+  });
+  session.command = command;
+  sessions.set(key, session);
+  // Notify caller after registering so `term.attach` never races ahead of `sessions.set`.
+  try { onReady?.(); } catch { /* ignore listener error */ }
+
+  return new Promise((resolve, reject) => {
+    let typed = false;
+    const type = () => {
+      if (typed || session.exit || session.destroyed) return;
+      typed = true;
+      clearTimeout(session.quietTimer);
+      clearTimeout(session.giveUpTimer);
+      p.write(`cd ${shQuote(cwd)} && ( ${command}\n ); exit $?\r`);
+    };
+    session.giveUpTimer = setTimeout(type, 4000);
+    p.onData((d) => {
+      if (session.destroyed) return;
+      session.push(d);
+      if (!typed) {
+        clearTimeout(session.quietTimer);
+        session.quietTimer = setTimeout(type, 150);
+      }
+    });
+    p.onExit(({ exitCode, signal }) => {
+      clearTimeout(session.quietTimer);
+      clearTimeout(session.giveUpTimer);
+      if (session.lineBuf) session.tee('\n');
+      session.exit = { code: exitCode, signal: signal || null };
+      session.endLog();
+      if (!session.destroyed) {
+        const ok = exitCode === 0 && !signal;
+        const label = ok ? 'setup finished' : (session.stopping || signal ? 'setup stopped' : `setup failed (exit ${exitCode})`);
+        session.push(`\r\n\u001b[2m[${label}]\u001b[0m\r\n`);
+        session.flush();
+        if (sessions.get(key) === session) {
+          emit('term.exit', { root: session.top, laneIndex: Number(laneIndex), ...session.exit, mode: 'setup' });
+        }
+      }
+      // Reap any stray setup grandchildren in the PTY process group before worktree rollback removes `cwd`.
+      if (process.platform !== 'win32') {
+        try { process.kill(-p.pid, 'SIGTERM'); } catch { /* gone */ }
+        const tree = collectProcessTree(p.pid);
+        for (const pg of tree.pgids) {
+          try { process.kill(-pg, 'SIGTERM'); } catch { /* gone */ }
+        }
+        for (const pid of tree.pids) {
+          if (pid !== p.pid) try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ }
+        }
+      }
+      if (exitCode === 0 && !signal && !session.destroyed) resolve();
+      else reject(new Error(session.destroyed ? 'setup cancelled' : `setup failed (exit ${exitCode ?? signal})`));
+    });
+  });
 }
 
 function sessionFor(top, laneIndex) {
@@ -253,9 +362,9 @@ function sessionFor(top, laneIndex) {
 /** Replay buffer + whether this app owns a live terminal for the lane. */
 export function attach(top, laneIndex) {
   const s = sessionFor(top, laneIndex);
-  if (!s) return { owned: false, live: false, buffer: '', offset: 0, idle: false };
+  if (!s) return { owned: false, live: false, buffer: '', offset: 0, idle: false, mode: null };
   s.flush();
-  return { owned: true, live: !s.exit, buffer: s.ring, offset: s.offset, idle: !s.exit && s.idle };
+  return { owned: true, live: !s.exit, buffer: s.ring, offset: s.offset, idle: !s.exit && s.idle, mode: s.mode };
 }
 
 export function write(top, laneIndex, data) {
@@ -281,6 +390,48 @@ export function markStopping(root, laneIndex) {
   if (s) s.stopping = true;
 }
 
+/** Destroy a lane's terminal session (kills PTY if still live, clears replay, notifies renderer). */
+export function destroy(root, laneIndex) {
+  const key = keyFor(root, laneIndex);
+  const s = sessions.get(key);
+  if (!s) return false;
+  s.stopping = true;
+  s.destroyed = true;
+  clearTimeout(s.quietTimer);
+  clearTimeout(s.giveUpTimer);
+  clearTimeout(s.flushTimer);
+  s.pending = '';
+  if (!s.exit) {
+    if (process.platform !== 'win32') {
+      const tree = collectProcessTree(s.pty.pid);
+      for (const pg of tree.pgids) {
+        try { process.kill(-pg, 'SIGTERM'); } catch { /* gone */ }
+      }
+      for (const pid of tree.pids) {
+        if (pid !== s.pty.pid) try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ }
+      }
+    }
+    try { s.pty.kill('SIGHUP'); } catch { /* already gone */ }
+  }
+  s.endLog();
+  sessions.delete(key);
+  emit('term.exit', {
+    root: s.top,
+    laneIndex: Number(laneIndex),
+    code: s.exit?.code ?? null,
+    signal: s.exit?.signal ?? null,
+    destroyed: true,
+  });
+  return true;
+}
+
+/** Destroy every active terminal session on app quit. */
+export function destroyAll() {
+  for (const [, s] of [...sessions.entries()]) {
+    destroy(s.top, s.laneIndex);
+  }
+}
+
 /** Clear the replay buffer (the log file is truncated by supervisor.clearLogs). */
 export function clear(top, laneIndex) {
   const s = sessionFor(top, laneIndex);
@@ -291,5 +442,5 @@ export function clear(top, laneIndex) {
 export function status(top, laneIndex) {
   const s = sessionFor(top, laneIndex);
   if (!s) return null;
-  return { live: !s.exit, idle: !s.exit && s.idle, exit: s.exit, command: s.command };
+  return { live: !s.exit, idle: !s.exit && s.idle, exit: s.exit, command: s.command, mode: s.mode };
 }

@@ -2185,6 +2185,9 @@ body.is-row-resizing * {
 .window.app .run-log-meta .dot.on {
   background: var(--success);
 }
+.window.app .run-log-meta .dot.bad {
+  background: var(--danger);
+}
 .window.app .run-log-head .spacer { flex: 1; }
 .window.app .run-log-acts {
   display: inline-flex;

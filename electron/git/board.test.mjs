@@ -647,3 +647,68 @@ test('postRemoteBoard uses local tier and parses origin URL without network ls-r
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('loadBoard: unprepared plain worktrees do not consume port slots for prepared lanes', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-slots-'));
+  const wtUnprepared = path.join(os.tmpdir(), `plenum-unprep-${Date.now()}`);
+  const wtPrepared = path.join(os.tmpdir(), `plenum-prep-${Date.now()}`);
+  try {
+    git(['init', '-b', 'main', root]);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'hello');
+    git(['add', 'README'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['worktree', 'add', '-b', 'feat/plain', wtUnprepared], root);
+    git(['worktree', 'add', '-b', 'feat/lane', wtPrepared], root);
+
+    const plenum = path.join(root, '.plenum');
+    fs.mkdirSync(plenum);
+    fs.writeFileSync(
+      path.join(plenum, 'lane.yaml'),
+      'version: 1\nsetup: echo ok\nrun: echo run\nports:\n  offset: 100\n  expose:\n    web: 5001\n',
+    );
+    fs.mkdirSync(path.join(wtPrepared, '.plenum'), { recursive: true });
+    fs.writeFileSync(path.join(wtPrepared, '.plenum', 'prepared'), 'now\n');
+
+    const board = await loadBoard(root, { tier: 'local' });
+    const plain = board.lanes.find((l) => l.branch === 'feat/plain');
+    const lane = board.lanes.find((l) => l.branch === 'feat/lane');
+    assert.equal(plain.prepared, false);
+    assert.equal(lane.prepared, true);
+    // Unprepared worktree is skipped, so the first prepared lane gets slot 1 (+100), not slot 2 (+200).
+    assert.deepEqual(lane.urls, { web: 'http://127.0.0.1:5101' });
+  } finally {
+    fs.rmSync(wtUnprepared, { recursive: true, force: true });
+    fs.rmSync(wtPrepared, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('loadBoard: prunable worktree dirs are filtered out of lanes', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-prunable-'));
+  const wtDead = path.join(os.tmpdir(), `plenum-dead-${Date.now()}`);
+  const wtLive = path.join(os.tmpdir(), `plenum-live-${Date.now()}`);
+  try {
+    git(['init', '-b', 'main', root]);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'hello');
+    git(['add', 'README'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['worktree', 'add', '-b', 'feat/dead', wtDead], root);
+    git(['worktree', 'add', '-b', 'feat/live', wtLive], root);
+    fs.rmSync(wtDead, { recursive: true, force: true });
+
+    const board = await loadBoard(root, { tier: 'local' });
+    assert.equal(board.lanes.length, 2);
+    assert.ok(!board.lanes.some((l) => l.branch === 'feat/dead'));
+    assert.equal(board.lanes[1].branch, 'feat/live');
+  } finally {
+    fs.rmSync(wtDead, { recursive: true, force: true });
+    fs.rmSync(wtLive, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

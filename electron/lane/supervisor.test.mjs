@@ -479,3 +479,99 @@ test('clearLogs truncates durable file while keeping meta', async () => {
     fs.rmSync(wt, { recursive: true, force: true });
   }
 });
+
+test('shared command runs only for the first running lane in primary checkout', async () => {
+  const { root, wt } = await fixture();
+  const wt2 = path.join(os.tmpdir(), `ovl-sup-wt2-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  try {
+    sh(['worktree', 'add', '-b', 'feat/two', wt2], root);
+    const marker = path.join(root, 'shared-count.txt');
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        `shared: node -e "require('fs').appendFileSync('${marker.replace(/\\/g, '\\\\')}', process.cwd()+'\\n')"`,
+        'run: node -e "setInterval(()=>{}, 1000)"',
+        'ports:',
+        '  offset: 100',
+        '  expose:',
+        '    web: 5001',
+        '',
+      ].join('\n'),
+    );
+    await supervisor.up(root, 1);
+    for (let i = 0; i < 60 && !fs.existsSync(marker); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 1);
+    assert.equal(fs.realpathSync(fs.readFileSync(marker, 'utf8').trim()), fs.realpathSync(root));
+
+    // Second lane starts while lane 1 is running: shared must not run again.
+    await supervisor.up(root, 2);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 1);
+  } finally {
+    await supervisor.down(root, 1).catch(() => {});
+    await supervisor.down(root, 2).catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(wt2, { recursive: true, force: true });
+  }
+});
+
+test('down terminates spawned descendant processes cleanly', async () => {
+  const { root, wt } = await fixture();
+  const pidFile = path.join(wt, 'grandchild.pid');
+  try {
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        `run: node -e "const { spawn } = require('child_process'); const c = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)'], { detached: true, stdio: 'ignore' }); require('fs').writeFileSync('${pidFile.replace(/\\/g, '\\\\')}', String(c.pid)); c.unref(); setInterval(()=>{}, 1000)"`,
+        '',
+      ].join('\n'),
+    );
+    await supervisor.up(root, 1);
+    let grandchildPid = 0;
+    for (let i = 0; i < 80; i++) {
+      if (fs.existsSync(pidFile)) {
+        grandchildPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+        if (grandchildPid > 0) break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(grandchildPid > 0 && alive(grandchildPid), 'grandchild should be running');
+    await supervisor.down(root, 1);
+    assert.equal(alive(grandchildPid), false, 'grandchild must be terminated on down');
+  } finally {
+    try {
+      if (fs.existsSync(pidFile)) process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
+    } catch { /* gone */ }
+    await supervisor.down(root, 1).catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('failing shared command aborts run even with semicolon operators in run', async () => {
+  const { root, wt } = await fixture();
+  const leaked = path.join(root, 'leaked.txt');
+  try {
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        'shared: exit 1',
+        `run: "true; node -e \\"require('fs').writeFileSync('${leaked.replace(/\\/g, '\\\\')}', 'ran')\\""`,
+        '',
+      ].join('\n'),
+    );
+    await supervisor.up(root, 1);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(fs.existsSync(leaked), false, 'run must not execute when shared fails');
+  } finally {
+    await supervisor.down(root, 1).catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});

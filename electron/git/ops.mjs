@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { git, gitOk } from './run.mjs';
-import { loadBoard, postRemoteBoard, postWorktreeBoard, PREPARED_STAMP, resolveLaneContext, resolveRepoContext } from './board.mjs';
+import { listWorktrees, loadBoard, postRemoteBoard, postWorktreeBoard, PREPARED_STAMP, resolveLaneContext, resolvePortSlot, resolveRepoContext } from './board.mjs';
 import { loadManifest, resolvePorts, renderTemplate } from '../lane/manifest.mjs';
 import { down, getProc } from '../lane/supervisor.mjs';
 import { spawnShellAsync } from '../lane/shell.mjs';
@@ -56,7 +56,7 @@ function assertFeatureName(name) {
 }
 
 /** `lanesFolder`: relative to the primary checkout, or absolute. */
-export async function createLane(root, { name, branch, lanesFolder, existing = false, startPoint = null, onProgress } = {}) {
+export async function createLane(root, { name, branch, lanesFolder, existing = false, startPoint = null, onProgress, runSetup: runSetupHook } = {}) {
   const ctx = await resolveRepoContext(root, { needTeam: true });
   const primary = ctx.lanes[0];
   let branchName = (branch || '').trim();
@@ -128,27 +128,40 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
         fs.copyFileSync(src, dest);
       }
       if (manifest.setup) {
-        onProgress?.('Running setup…');
-        const after = await resolveRepoContext(root);
-        const lane = after.lanes.find((l) => path.resolve(l.path) === path.resolve(folder));
-        const laneIndex = lane?.index ?? after.lanes.length - 1;
-        const ports = resolvePorts(manifest, laneIndex);
-        const offset = (manifest.ports?.offset ?? 0) * laneIndex;
-        const ctxVars = { offset, lane: laneIndex, port: ports, ports };
+        const { trees } = await listWorktrees(primary.path);
+        const laneIndex = trees.findIndex((t) => path.resolve(t.path) === path.resolve(folder));
+        const resolvedIdx = laneIndex >= 0 ? laneIndex : trees.length - 1;
+        const portSlot = resolvePortSlot(trees, manifest, resolvedIdx, { includeIndex: resolvedIdx });
+        const ports = resolvePorts(manifest, portSlot);
+        const offset = (manifest.ports?.offset ?? 0) * portSlot;
+        const ctxVars = { offset, lane: portSlot, slot: portSlot, port: ports, ports };
         const env = {
           ...process.env,
-          PLENUM_LANE: String(laneIndex),
+          PLENUM_LANE: String(portSlot),
           PLENUM_OFFSET: String(offset),
         };
         for (const [k, v] of Object.entries(manifest.env.set ?? {})) {
           env[k] = renderTemplate(String(v), ctxVars);
         }
-        await runSetup(renderTemplate(String(manifest.setup), ctxVars), folder, env);
+        const setupCmd = renderTemplate(String(manifest.setup), ctxVars);
+        if (runSetupHook) {
+          await runSetupHook(setupCmd, folder, env, { root: primary.path, laneIndex: resolvedIdx, label: branchName });
+        } else {
+          onProgress?.('Running setup…');
+          await runSetup(setupCmd, folder, env);
+        }
       }
       writePreparedStamp(folder);
     }
   } catch (err) {
-    await git(['worktree', 'remove', '--force', folder], primary.path).catch(() => {});
+    let removed = false;
+    try {
+      await git(['worktree', 'remove', '--force', folder], primary.path);
+      removed = true;
+    } catch {
+      try { fs.rmSync(folder, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+    if (!removed) await git(['worktree', 'prune'], primary.path).catch(() => {});
     if (!existing) await git(['branch', '-D', branchName], primary.path).catch(() => {});
     throw err;
   }
@@ -697,7 +710,7 @@ export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into,
 }
 
 /** Merge → stop → remove. `remove: false` keeps the worktree after merge. */
-export async function finishLane(root, laneIndex, { mode = 'merge', into, remove = true, onProgress } = {}) {
+export async function finishLane(root, laneIndex, { mode = 'merge', into, remove = true, onProgress, onStop, onDestroy } = {}) {
   const { lane } = await resolveLaneContext(root, laneIndex);
   const branch = lane.branch;
   const lanePath = lane.path;
@@ -707,19 +720,23 @@ export async function finishLane(root, laneIndex, { mode = 'merge', into, remove
   const idx = still?.index ?? laneIndex;
   if (still && getProc(after.root, idx)?.running) {
     onProgress?.('Stopping lane…');
+    onStop?.(after.root, idx);
     await down(after.root, idx).catch(() => {});
+    onDestroy?.(after.root, idx);
   }
   if (remove && still && !still.isPrimary) {
     onProgress?.('Removing lane…');
-    return removeLane(root, still.index, { force: true });
+    const board = await removeLane(root, still.index, { force: true });
+    onDestroy?.(after.root, still.index);
+    return board;
   }
   return loadBoard(root, { tier: 'local' });
 }
 
 /** Re-apply env.copy + setup for an existing worktree (Repair / Open as lane). */
-export async function repairLane(root, laneIndex) {
+export async function repairLane(root, laneIndex, { onProgress, runSetup: runSetupHook } = {}) {
   const ctx = await resolveLaneContext(root, laneIndex);
-  const { lane } = ctx;
+  const { lane, trees } = ctx;
   const primary = ctx.lanes[0];
   const manifest = await loadManifest(manifestPath(primary.path));
   if (!manifest) throw new Error('No .plenum/lane.yaml — run Lane setup first.');
@@ -731,18 +748,25 @@ export async function repairLane(root, laneIndex) {
     fs.copyFileSync(src, dest);
   }
   if (manifest.setup) {
-    const ports = resolvePorts(manifest, laneIndex);
-    const offset = (manifest.ports?.offset ?? 0) * laneIndex;
-    const ctxVars = { offset, lane: laneIndex, port: ports, ports };
+    const portSlot = resolvePortSlot(trees, manifest, laneIndex, { includeIndex: laneIndex });
+    const ports = resolvePorts(manifest, portSlot);
+    const offset = (manifest.ports?.offset ?? 0) * portSlot;
+    const ctxVars = { offset, lane: portSlot, slot: portSlot, port: ports, ports };
     const env = {
       ...process.env,
-      PLENUM_LANE: String(laneIndex),
+      PLENUM_LANE: String(portSlot),
       PLENUM_OFFSET: String(offset),
     };
     for (const [k, v] of Object.entries(manifest.env.set ?? {})) {
       env[k] = renderTemplate(String(v), ctxVars);
     }
-    await runSetup(renderTemplate(String(manifest.setup), ctxVars), lane.path, env);
+    const setupCmd = renderTemplate(String(manifest.setup), ctxVars);
+    if (runSetupHook) {
+      await runSetupHook(setupCmd, lane.path, env, { root: primary.path, laneIndex, label: lane.name });
+    } else {
+      onProgress?.('Running setup…');
+      await runSetup(setupCmd, lane.path, env);
+    }
   }
   writePreparedStamp(lane.path);
   return loadBoard(root, { tier: 'local' });

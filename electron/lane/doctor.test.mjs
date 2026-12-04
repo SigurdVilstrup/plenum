@@ -342,3 +342,34 @@ test('acceptManifest without createOnly still replaces an existing lane.yaml', a
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('doctor only proposes VITE_API_URL when Vite is detected', async () => {
+  const nonVite = fixtureRepo({
+    scripts: { dev: 'node web.js --port 3000 & node api.js --port 4000', test: 'node --test' },
+    compose: false,
+    makefile: false,
+    apphost: false,
+    envFile: null,
+  });
+  const vite = fixtureRepo({
+    scripts: { dev: 'concurrently "vite --port 5173" "node api.js --port 4000"', test: 'node --test' },
+    compose: false,
+    makefile: false,
+    apphost: false,
+    envFile: null,
+  });
+  try {
+    const resNonVite = await doctor(nonVite);
+    assert.equal(resNonVite.proposed.ports.expose.api, 4000);
+    assert.equal(resNonVite.proposed.env.set.VITE_API_URL, undefined);
+    assert.ok(!resNonVite.agentPrompt.includes('VITE_API_URL'));
+
+    const resVite = await doctor(vite);
+    assert.equal(resVite.proposed.ports.expose.api, 4000);
+    assert.equal(resVite.proposed.env.set.VITE_API_URL, 'http://127.0.0.1:{port.api}');
+    assert.ok(resVite.agentPrompt.includes('VITE_API_URL'));
+  } finally {
+    fs.rmSync(nonVite, { recursive: true, force: true });
+    fs.rmSync(vite, { recursive: true, force: true });
+  }
+});

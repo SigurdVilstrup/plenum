@@ -97,9 +97,11 @@ function parseWorktrees(text) {
     }
     if (line.startsWith('worktree ')) {
       flush();
-      cur = { path: line.slice(9), head: '', branch: null, bare: false };
+      cur = { path: line.slice(9), head: '', branch: null, bare: false, prunable: false };
     } else if (line === 'bare' && cur) {
       cur.bare = true;
+    } else if ((line === 'prunable' || line.startsWith('prunable ')) && cur) {
+      cur.prunable = true;
     } else if (line.startsWith('HEAD ') && cur) {
       cur.head = line.slice(5);
     } else if (line.startsWith('branch ') && cur) {
@@ -136,7 +138,7 @@ export async function listWorktrees(repoPath) {
       const realOpened = fs.realpathSync.native(opened);
       const trees = parseWorktrees(await git(['worktree', 'list', '--porcelain'], realOpened));
       if (trees.length && !trees[0].bare) {
-        return { top: realOpened, trees };
+        return { top: realOpened, trees: trees.filter((t) => !t.bare && !t.prunable) };
       }
     } catch { /* fall back to rev-parse below */ }
   }
@@ -145,7 +147,26 @@ export async function listWorktrees(repoPath) {
   if (lines[0] !== 'true' || !lines[1]) throw new Error(`${opened} is not a git repository.`);
   const top = lines[1].trim();
   const trees = parseWorktrees(await git(['worktree', 'list', '--porcelain'], top));
-  return { top, trees };
+  return { top, trees: trees.filter((t) => !t.bare && !t.prunable) };
+}
+
+/**
+ * Port slot for a lane: Protected (0) is always 0; prepared non-primary lanes get 1, 2, 3…
+ * so unprepared plain worktrees never consume port offsets. Unprepared targets never get 0.
+ */
+export function resolvePortSlot(trees, manifest, laneIndex, { includeIndex = null } = {}) {
+  const idx = Number(laneIndex);
+  if (idx <= 0) return 0;
+  if (!manifest || !Array.isArray(trees) || !trees[idx]) return idx;
+  const targetPrepared = includeIndex === idx || isLanePrepared(manifest, trees[idx].path, false);
+  if (!targetPrepared) return idx;
+  let slot = 0;
+  for (let i = 1; i <= idx && i < trees.length; i += 1) {
+    if (i === includeIndex || isLanePrepared(manifest, trees[i].path, false)) {
+      slot += 1;
+    }
+  }
+  return Math.max(1, slot);
 }
 
 /**
@@ -1126,7 +1147,9 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       alert,
       agents: agentsInLane(tree.path, agents, treePaths),
       prepared: isLanePrepared(manifest, tree.path, index === 0),
-      ...laneStatus(manifest, index, getProc(top, index), getLastTest(top, index)),
+      ...laneStatus(manifest, index, getProc(top, index), getLastTest(top, index), {
+        portSlot: resolvePortSlot(trees, manifest, index),
+      }),
     };
   });
 

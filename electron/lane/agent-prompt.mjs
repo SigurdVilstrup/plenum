@@ -109,7 +109,8 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('');
   lines.push('1. Ensure `.plenum/lane.yaml` has `run`, named `ports.expose`, and `env.set` entries that inject those ports.');
   lines.push('2. For each hit (or each service that listens/calls a port), teach the code to read the matching env var with the current hard-coded value as default.');
-  lines.push('3. Keep frontends pointing at backends via env (e.g. `VITE_API_URL` → `http://127.0.0.1:{port.api}`), not fixed localhost ports.');
+  const apiExample = ctx.isVite ? 'VITE_API_URL' : 'API_URL';
+  lines.push(`3. Keep frontends pointing at backends via env (e.g. \`${apiExample}\` → \`http://127.0.0.1:{port.api}\`), not fixed localhost ports.`);
   lines.push('4. Aspire / docker-compose: pin host ports from the same env names; do not leave free-port allocation that ignores the recipe.');
   lines.push('5. Confirm without Plenum: usual start still works. Confirm with Plenum: lane 0 uses base ports; lane 1 uses base + offset.');
   lines.push('');

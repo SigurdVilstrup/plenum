@@ -3062,7 +3062,14 @@ async function handleAction(act, lane, url) {
       return runUp(lane);
     }
     if (act === 'down') {
-      return runGit('lane.down', lane.index, `Stopped ${lane.name}`, 'down');
+      const ok = await runGit('lane.down', lane.index, `Stopped ${lane.name}`, 'down');
+      if (state.runLog?.laneIndex === lane.index) {
+        laneTerm?.reset({ input: false });
+        termView = null;
+        closeRunLog();
+        paint();
+      }
+      return ok;
     }
     if (act === 'logs') {
       // Select first so paint() retarget does not snap back to the prior lane.
@@ -4638,10 +4645,23 @@ async function openLaneFromBranch(branch) {
       const created = board.lanes.find((l) => l.branch === name) || board.lanes[board.lanes.length - 1];
       pushCreateLaneUndo(tabId, created, { newBranch: false });
       if (settleBoard(tabId, root, board, { selectLane: created?.index, enterLane: created?.index })) {
+        if (state.runLog?.setupActive || state.runLog?.setupLabel) {
+          state.runLog.setupActive = false;
+          state.runLog.setupFailed = false;
+          state.runLog.setupLabel = '';
+          if (created?.index != null) state.runLog.laneIndex = created.index;
+          paintRunLog().catch(() => {});
+        }
         toast(`Lane ${created?.name || name} opened`, 'ok', { undo: Boolean(created) });
         if (created && openInEditor) invoke('os.openEditor', created.path).catch(() => {});
       }
-    } catch { /* toasted */ }
+    } catch {
+      if (state.runLog?.setupActive) {
+        state.runLog.setupActive = false;
+        state.runLog.setupFailed = true;
+        paintRunLog().catch(() => {});
+      }
+    }
     finally { endOp(tabId, 'create'); }
   });
 }
@@ -4705,10 +4725,23 @@ function openCreateLane(opts = {}) {
         || board.lanes[board.lanes.length - 1];
       pushCreateLaneUndo(tabId, created, { newBranch: true });
       if (settleBoard(tabId, root, board, { selectLane: created?.index, enterLane: created?.index })) {
+        if (state.runLog?.setupActive || state.runLog?.setupLabel) {
+          state.runLog.setupActive = false;
+          state.runLog.setupFailed = false;
+          state.runLog.setupLabel = '';
+          if (created?.index != null) state.runLog.laneIndex = created.index;
+          paintRunLog().catch(() => {});
+        }
         toast(`Lane ${created?.name || name} created`, 'ok', { undo: Boolean(created) });
         if (created && openInEditor) invoke('os.openEditor', created.path).catch(() => {});
       }
-    } catch { /* toasted */ }
+    } catch {
+      if (state.runLog?.setupActive) {
+        state.runLog.setupActive = false;
+        state.runLog.setupFailed = true;
+        paintRunLog().catch(() => {});
+      }
+    }
     finally { endOp(tabId, 'create'); }
   });
   nameInput.focus();
@@ -5108,6 +5141,9 @@ function ensureRunLogShell() {
       if (!termView?.owned || !termView.live) return;
       invoke('term.resize', termView.laneIndex, cols, rows, { __root: termView.root }).catch(() => {});
     },
+    onOpenLink: (url) => {
+      invoke('os.openExternal', url).catch(() => {});
+    },
   });
 }
 
@@ -5145,7 +5181,7 @@ async function attachTerm(laneIndex) {
     laneTerm.write(att.buffer);
     for (const p of view.pending) if (p.offset > view.offset) { laneTerm.write(p.data); view.offset = p.offset; }
     view.pending = null;
-    setTermEmpty(att.buffer ? '' : 'No output yet.');
+    setTermEmpty(att.buffer ? '' : (state.runLog?.setupActive ? 'Running setup…' : 'No output yet.'));
     laneTerm.refit();
     if (att.live) {
       const { cols, rows } = laneTerm.term;
@@ -5200,8 +5236,24 @@ api?.onTerm?.((kind, p) => {
     return;
   }
   if (kind === 'exit') {
+    if (p?.destroyed) {
+      if (v) {
+        laneTerm?.reset({ input: false });
+        termView = null;
+      }
+      if (state.runLog && state.runLog.laneIndex === Number(p.laneIndex)) {
+        closeRunLog();
+      }
+      refresh().catch(() => {});
+      paint();
+      return;
+    }
     v.live = false;
     laneTerm.term.options.disableStdin = true;
+    if (p?.mode === 'setup' && state.runLog && state.runLog.laneIndex === Number(p.laneIndex)) {
+      state.runLog.setupActive = false;
+      if ((p.code != null && p.code !== 0) || p.signal) state.runLog.setupFailed = true;
+    }
     refresh().catch(() => {});
     paintRunLog().catch(() => {});
   }
@@ -5222,16 +5274,30 @@ function closeRunLog() {
   el.body?.classList.remove('with-run-log');
 }
 
-function openRunLog(laneIndex) {
+function openRunLog(laneIndex, opts = {}) {
   const idx = Number(laneIndex);
-  state.runLog = { laneIndex: idx };
+  if (opts.setupActive && state.runLog?.setupActive && state.runLog.laneIndex === idx && !el.runLog?.hidden) {
+    if (opts.setupLabel) state.runLog.setupLabel = opts.setupLabel;
+    paintRunLog().catch(() => {});
+    return;
+  }
+  const setupMode = Boolean(opts.setupActive || opts.setupLabel);
+  state.runLog = {
+    laneIndex: idx,
+    setupLabel: opts.setupLabel || '',
+    setupActive: Boolean(opts.setupActive),
+    setupFailed: false,
+  };
   applyRunLogHeight();
   el.body.classList.add('with-run-log');
   if (!el.runLog) return;
   el.runLog.hidden = false;
   ensureRunLogShell();
-  if (!termView || termView.laneIndex !== idx || termView.root !== state.board?.root) attachTerm(idx).catch(() => {});
-  else requestAnimationFrame(() => laneTerm?.refit());
+  if (setupMode || !termView || termView.laneIndex !== idx || termView.root !== state.board?.root) {
+    attachTerm(idx).catch(() => {});
+  } else {
+    requestAnimationFrame(() => laneTerm?.refit());
+  }
   if (runLogTimer) clearInterval(runLogTimer);
   runLogTimer = setInterval(() => { paintRunLog().catch(() => {}); }, 750);
   paintRunLog().catch(() => {});
@@ -5248,8 +5314,13 @@ function toggleRunLog(laneIndex) {
 function runLogLaneOptions(cur) {
   const lanes = (state.board?.lanes || []).filter((l) => l.runnable && (l.prepared !== false || l.isPrimary));
   const list = lanes.length ? lanes : (state.board?.lanes || []);
-  return list.map((l) =>
-    `<option value="${l.index}"${Number(l.index) === Number(cur) ? ' selected' : ''}>${esc(l.name)}</option>`).join('');
+  const hasCur = list.some((l) => Number(l.index) === Number(cur));
+  const opts = list.map((l) =>
+    `<option value="${l.index}"${Number(l.index) === Number(cur) ? ' selected' : ''}>${esc(l.name)}</option>`);
+  if (!hasCur && state.runLog?.setupLabel) {
+    opts.unshift(`<option value="${cur}" selected>${esc(state.runLog.setupLabel)}</option>`);
+  }
+  return opts.join('');
 }
 
 /** Start/Stop · Test · services — same as the lane panel row, for the drawer header. */
@@ -5338,9 +5409,9 @@ async function paintRunLog() {
   const elsewhere = running && !tstat?.live;
   // Switched to another repo tab with the drawer open: the view still points at the old repo.
   const otherRepo = view && view.root !== state.board?.root;
-  if (view && !view.pending && (otherRepo || (view.laneIndex === laneIndex
-    && (!!tstat?.live !== (view.owned && view.live) || (elsewhere && view.owned))))) {
-    if (otherRepo || tstat?.live || view.owned) await attachTerm(laneIndex);
+  if (view && !view.pending && (otherRepo || view.laneIndex !== laneIndex
+    || (!!tstat?.live !== (view.owned && view.live) || (elsewhere && view.owned)))) {
+    if (otherRepo || view.laneIndex !== laneIndex || tstat?.live || view.owned) await attachTerm(laneIndex);
   } else if (view && !view.pending && !view.owned && view.laneIndex === laneIndex) {
     await tailLogIntoTerm(view);
   }
@@ -5348,14 +5419,26 @@ async function paintRunLog() {
 
   const boardLane = laneByIndex(laneIndex);
   const owned = !!termView?.owned && termView.laneIndex === laneIndex;
+  const isSetup = Boolean(state.runLog?.setupActive || state.runLog?.setupFailed || tstat?.mode === 'setup');
+  const setupLive = isSetup && ((owned && tstat?.live) || state.runLog?.setupActive);
+  const setupMissingLane = !boardLane && (state.runLog?.setupActive || state.runLog?.setupFailed);
   const cmd = (owned ? tstat?.command : termView?.command) || '';
-  const status = running
-    ? (owned ? (tstat?.idle ? 'command ended · shell open' : 'running') : 'started outside Plenum · output only')
-    : (owned || termView?.logText ? 'stopped' : '');
+  const status = setupLive
+    ? 'running setup'
+    : state.runLog?.setupFailed
+      ? 'setup failed'
+      : running
+        ? (owned ? (tstat?.idle ? 'command ended · shell open' : 'running') : 'started outside Plenum · output only')
+        : (owned && tstat?.mode === 'setup')
+          ? 'setup complete'
+          : (owned || termView?.logText ? 'stopped' : '');
+  const dotOn = setupLive || (running && !(owned && tstat?.idle));
+  const dotBad = Boolean(state.runLog?.setupFailed);
   const metaBits = [status, cmd].filter(Boolean);
   const metaHtml = metaBits.length
-    ? `<span class="run-log-meta" title="${esc(metaBits.join(' · '))}"><span class="dot${running && !(owned && tstat?.idle) ? ' on' : ''}" aria-hidden="true"></span>${metaBits.map(esc).join(' · ')}</span>`
+    ? `<span class="run-log-meta" title="${esc(metaBits.join(' · '))}"><span class="dot${dotBad ? ' bad' : (dotOn ? ' on' : '')}" aria-hidden="true"></span>${metaBits.map(esc).join(' · ')}</span>`
     : '';
+  const clearBtn = setupMissingLane ? '' : '<button class="btn" type="button" data-clear-run-log title="Clear the terminal and the run log">Clear</button>';
   const head = `
       <div class="title">Terminal</div>
       <label class="run-log-lane">
@@ -5364,7 +5447,7 @@ async function paintRunLog() {
       ${metaHtml}
       <span class="spacer"></span>
       ${runLogActsHTML(boardLane)}
-      <button class="btn" type="button" data-clear-run-log title="Clear the terminal and the run log">Clear</button>
+      ${clearBtn}
       <button class="iconbtn" type="button" data-close-run-log title="Close" aria-label="Close">${iconHTML('x')}</button>`;
   const headNode = el.runLog.querySelector('.run-log-head');
   if (headNode.dataset.html === head) return;
@@ -6388,9 +6471,21 @@ async function repairSelectedLane(lane, { opened = false } = {}) {
     await drainWipBeforeOp(tabId, lane.index);
     const board = await invoke('lane.repair', ...pin(lane.index));
     if (settleBoard(tabId, root, board, { selectLane: lane.index })) {
+      if (state.runLog) {
+        state.runLog.setupActive = false;
+        state.runLog.setupFailed = false;
+        state.runLog.setupLabel = '';
+        paintRunLog().catch(() => {});
+      }
       toast(opened ? `Opened ${lane.name} as a lane` : `Repaired ${lane.name}`, 'ok');
     }
-  } catch { /* toasted */ }
+  } catch {
+    if (state.runLog?.setupActive) {
+      state.runLog.setupActive = false;
+      state.runLog.setupFailed = true;
+      paintRunLog().catch(() => {});
+    }
+  }
   finally { endOp(tabId, 'repair'); }
 }
 
@@ -6878,6 +6973,7 @@ function manifestToDraft(m) {
   const services = m?.services && typeof m.services === 'object' ? m.services : {};
   return {
     setup: m?.setup || '',
+    shared: m?.shared || '',
     run: m?.run || '',
     test: m?.test || '',
     env: {
@@ -6915,6 +7011,7 @@ function draftToWritePayload(d) {
   return {
     version: 1,
     setup: d.setup || undefined,
+    shared: d.shared || undefined,
     run: d.run || undefined,
     test: d.test || undefined,
     env: {
@@ -7053,7 +7150,7 @@ function lanePageHTML() {
     : `<div class="lane-empty">None yet — copy untracked env files into each lane on prepare.</div>`;
   const setEntries = Object.entries(d.env.set || {});
   const setRows = (setEntries.length ? setEntries : [['', '']]).map(([k, v], i) =>
-    `<div class="setup-port-row pair"><input class="input mono" data-lane-set-key="${i}" value="${esc(k)}" placeholder="VITE_API_URL" aria-label="Env key ${i + 1}" /><input class="input mono" data-lane-set-val="${i}" value="${esc(v)}" placeholder="http://127.0.0.1:{port.api}" aria-label="Env value ${i + 1}" /><button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('');
+    `<div class="setup-port-row pair"><input class="input mono" data-lane-set-key="${i}" value="${esc(k)}" placeholder="API_URL" aria-label="Env key ${i + 1}" /><input class="input mono" data-lane-set-val="${i}" value="${esc(v)}" placeholder="http://127.0.0.1:{port.api}" aria-label="Env value ${i + 1}" /><button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('');
   const svcRows = (d.services || []).map((svc, i) => {
     const mode = svc.mode || 'shared';
     const modeSel = `<select class="select" data-lane-svc-mode="${i}" aria-label="Mode for ${esc(svc.name || `service ${i + 1}`)}">${[['shared', 'shared'], ['snapshot', 'snapshot'], ['isolated', 'isolated']].map(([v, t]) => `<option value="${v}"${mode === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
@@ -7070,6 +7167,7 @@ function lanePageHTML() {
     <div class="group-head">Commands</div>
     <div class="list">
       ${settingsRow('play', 'run', 'Required — Start', '', `<input class="input mono" data-lane-field="run" value="${esc(d.run || '')}" placeholder="npm run dev -- --port {port.web}" aria-label="run" />`, 'What Plenum runs when you press Start. Use {port.web} for the lane port.')}
+      ${settingsRow('database', 'shared', 'Optional — Before first Start', '', `<input class="input mono" data-lane-field="shared" value="${esc(d.shared || '')}" placeholder="docker compose up -d" aria-label="shared" />`, 'Runs in Protected before the first lane starts (when no other lane is running). Use a detached command like docker compose up -d.')}
       ${settingsRow('check-circle', 'test', 'Optional', '', `<input class="input mono" data-lane-field="test" value="${esc(d.test || '')}" placeholder="npm test" aria-label="test" />`, 'Lane Test button / lane.test.')}
       ${settingsRow('gear-six', 'setup', 'On create / Open as lane', '', `<input class="input mono" data-lane-field="setup" value="${esc(d.setup || '')}" placeholder="npm install" aria-label="setup" />`, 'Runs once when preparing a worktree.')}
     </div>
@@ -7104,6 +7202,7 @@ function syncLaneDraftFromDom(root) {
   const d = lane.draft;
   const field = (key) => root.querySelector(`[data-lane-field="${key}"]`);
   if (field('run')) d.run = field('run').value;
+  if (field('shared')) d.shared = field('shared').value;
   if (field('test')) d.test = field('test').value;
   if (field('setup')) d.setup = field('setup').value;
   if (field('offset')) d.ports.offset = Number(field('offset').value) || 0;
@@ -7308,6 +7407,7 @@ async function loadSetup(root) {
       canAccept: !!res.canAccept,
       draft: state.setup.draft || {
         run: proposed.run || '',
+        shared: proposed.shared || '',
         test: proposed.test || '',
         setup: proposed.setup || '',
         offset: proposed.ports?.offset ?? 100,
@@ -7329,6 +7429,7 @@ function setupYamlHasRun(text) {
 function draftToYaml(d) {
   const lines = ['version: 1'];
   if (d.setup) lines.push(`setup: ${JSON.stringify(d.setup)}`);
+  if (d.shared) lines.push(`shared: ${JSON.stringify(d.shared)}`);
   if (d.run) lines.push(`run: ${JSON.stringify(d.run)}`);
   if (d.test) lines.push(`test: ${JSON.stringify(d.test)}`);
   lines.push('env:', '  copy:');
@@ -7374,7 +7475,8 @@ function setupWizardHTML() {
     body = `<h1>Start command</h1>
       <p class="lede">What Plenum runs when you press Start. Use <span class="mono">{'{port.web}'}</span> if the process should bind the lane’s port.</p>
       <label class="field">run<input class="input mono" data-draft="run" value="${esc(d.run || '')}" placeholder="npm run dev -- --port {port.web}" /></label>
-      <label class="field">test <span class="muted">(optional)</span><input class="input mono" data-draft="test" value="${esc(d.test || '')}" placeholder="npm test" /></label>`;
+      <label class="field"><span>shared <span class="muted">(optional — runs in Protected before first lane starts)</span></span><input class="input mono" data-draft="shared" value="${esc(d.shared || '')}" placeholder="docker compose up -d" /></label>
+      <label class="field"><span>test <span class="muted">(optional)</span></span><input class="input mono" data-draft="test" value="${esc(d.test || '')}" placeholder="npm test" /></label>`;
   } else if (step === 2) {
     const exposeRows = Object.entries(d.expose || {}).map(([name, port], i) =>
       `<div class="setup-port-row"><input class="input mono" data-expose-name="${i}" value="${esc(name)}" placeholder="web" /><input class="input mono" data-expose-port="${i}" value="${esc(port)}" placeholder="5173" /></div>`).join('')
@@ -7393,7 +7495,7 @@ function setupWizardHTML() {
           <div class="name"><span class="mono">${esc(h.path)}:${h.line}</span><small class="mono">${esc(h.snippet)}</small></div>
           <button class="btn" type="button" data-allow-hit>Allowlist</button>
         </div>`).join('')
-      : `<div class="list-row compact"><div class="name">No open port hits</div></div>`;
+      : `<div class="list-row compact">${iconHTML('check-circle')}<div class="name">No open port hits</div></div>`;
     const wires = Object.entries(d.envSet || {}).map(([k, v]) =>
       `<div class="setup-port-row"><input class="input mono" data-wire-key value="${esc(k)}" /><input class="input mono" data-wire-val value="${esc(v)}" /></div>`).join('');
     const proposed = s.wiring?.proposedWires || {};
@@ -7406,7 +7508,7 @@ function setupWizardHTML() {
       <div class="col-head">Open hits</div>
       <div class="list">${hitRows}</div>
       <div class="col-head">env.set wires</div>
-      <div class="setup-ports" data-wire-list>${wires || `<div class="setup-port-row"><input class="input mono" data-wire-key placeholder="VITE_API_URL" /><input class="input mono" data-wire-val placeholder="http://127.0.0.1:{port.api}" /></div>`}</div>
+      <div class="setup-ports" data-wire-list>${wires || `<div class="setup-port-row"><input class="input mono" data-wire-key placeholder="API_URL" /><input class="input mono" data-wire-val placeholder="http://127.0.0.1:{port.api}" /></div>`}</div>
       <div class="row-end">
         ${Object.keys(proposed).length ? `<button class="btn" type="button" data-apply-wires>Apply proposed wires</button>` : ''}
         <button class="btn" type="button" data-add-wire>${iconHTML('plus', 'sm')}Add wire</button>
@@ -10257,6 +10359,14 @@ async function boot() {
     api.onOpProgress((payload) => {
       if (payload?.root && payload.root !== state.board?.root) return;
       if (payload?.act && payload.phase) setOpProgress(payload.act, payload.phase);
+      if ((payload?.act === 'create' || payload?.act === 'repair')
+          && payload.laneIndex != null
+          && /setup/i.test(String(payload.phase || ''))) {
+        openRunLog(payload.laneIndex, {
+          setupLabel: payload.label ? `Setup · ${payload.label}` : `Setup · lane ${payload.laneIndex}`,
+          setupActive: true,
+        });
+      }
     });
   }
   if (typeof ResizeObserver !== 'undefined' && el.titlebar) {

@@ -177,9 +177,11 @@ export function filterHits(hits, allowlist) {
 /**
  * Check that each exposed port name is referenced from run or env.set; propose wires.
  * @param {object|null} manifest
+ * @param {Array} [openHits]
+ * @param {{ isVite?: boolean }} [opts]
  * @returns {{ unused: string[], unreferencedHits: number, proposedWires: Record<string, string> }}
  */
-export function wiringChecks(manifest, openHits = []) {
+export function wiringChecks(manifest, openHits = [], { isVite = false } = {}) {
   const expose = manifest?.ports?.expose && typeof manifest.ports.expose === 'object'
     ? Object.keys(manifest.ports.expose)
     : [];
@@ -190,7 +192,7 @@ export function wiringChecks(manifest, openHits = []) {
   const unused = expose.filter((name) => !blob.includes(`{port.${name}}`) && !blob.includes(`{ports.${name}}`));
   const proposedWires = {};
   const hasApiWire = Object.values(envSet).some((v) => String(v).includes('{port.api}'));
-  if (expose.includes('api') && !hasApiWire) {
+  if (isVite && expose.includes('api') && !hasApiWire) {
     proposedWires.VITE_API_URL = 'http://127.0.0.1:{port.api}';
   }
   for (const name of unused) {

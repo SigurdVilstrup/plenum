@@ -6,6 +6,7 @@ dist/
 release/
 tmp/
 .worktrees/
+.plenum/prepared
 *.log
 
 # Local secrets / machine config (see .env.example).

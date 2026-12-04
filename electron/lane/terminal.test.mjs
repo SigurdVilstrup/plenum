@@ -142,3 +142,61 @@ test('two starts at once give one session that Stop can still end', { skip }, as
     cleanup(fx);
   }
 });
+
+test('destroy kills live terminal, clears session, and emits destroyed exit', { skip }, async () => {
+  const fx = fixture('sleep 60');
+  const events = [];
+  terminal.setEmitter((ev, p) => events.push([ev, p]));
+  try {
+    const snap = await terminal.start(fx.root, 1, { shell: SH });
+    assert.equal(terminal.attach(fx.root, 1).owned, true);
+    terminal.markStopping(fx.root, 1);
+    await supervisor.down(fx.root, 1);
+    const destroyed = terminal.destroy(fx.root, 1);
+    assert.equal(destroyed, true);
+    assert.equal(terminal.attach(fx.root, 1).owned, false);
+    assert.equal(terminal.status(fx.root, 1), null);
+    assert.ok(events.some(([ev, p]) => ev === 'term.exit' && p.destroyed === true));
+    assert.ok(!alive(snap.pid));
+  } finally {
+    await supervisor.down(fx.root, 1).catch(() => {});
+    terminal.setEmitter(null);
+    cleanup(fx);
+  }
+});
+
+test('runSetup streams setup output and resolves/rejects by exit code', { skip }, async () => {
+  const fx = fixture('sleep 60');
+  const events = [];
+  terminal.setEmitter((ev, p) => events.push([ev, p]));
+  try {
+    let readyCalled = false;
+    await terminal.runSetup(fx.root, 1, {
+      cwd: fx.wt,
+      env: process.env,
+      command: 'echo SETUP-STREAM-OK',
+      shell: SH,
+      onReady: () => {
+        readyCalled = true;
+        assert.equal(terminal.attach(fx.root, 1).owned, true);
+      },
+    });
+    assert.equal(readyCalled, true);
+    assert.ok(terminal.attach(fx.root, 1).buffer.includes('SETUP-STREAM-OK'));
+    assert.ok(events.some(([ev, p]) => ev === 'term.exit' && p.mode === 'setup' && p.code === 0));
+
+    await assert.rejects(
+      () => terminal.runSetup(fx.root, 1, {
+        cwd: fx.wt,
+        env: process.env,
+        command: 'echo SETUP-FAIL && exit 2',
+        shell: SH,
+      }),
+      /setup failed \(exit 2\)/,
+    );
+  } finally {
+    terminal.destroy(fx.root, 1);
+    terminal.setEmitter(null);
+    cleanup(fx);
+  }
+});

@@ -1,78 +1,82 @@
-# Feature plan: ctx-menu-parity
+# Feature plan: lane-setup-and-terminals
 
 ## Goal
 
-Bring Plenum's commit and branch right-click context menus (`openCommitCtxMenu`, `openBranchCtxMenu`) to full workflow parity with modern Mac git clients while staying native to Plenum's Protected/Lanes/Worktrees model. Wires already-implemented backend capabilities (lane creation from commit/branch, rebase lane onto commit, start bisect from commit, editor/Finder actions for lane-backed branches), adds missing daily git & forge actions (merge branch into lane, remote commit/branch links + PR launch, commit patch export, tip shortcuts on graph pills), and fixes rough edges (`Restore this file…` visibility, `Force push` gating, target branch naming, and replacing broken `window.prompt` calls in branch creation from commits).
+Fix the lane setup wizard, Lane settings UI, setup streaming, terminal lifecycle (stop/destroy, selection contrast, clickable links), port-slot stability across failed/unprepared worktrees, and shared DB startup in one cohesive pass.
 
 ## User-visible behavior
 
-- **Commit right-click (`openCommitCtxMenu`):**
-  - Keep existing actions (`Copy SHA`, `Copy message`, `Check out commit…`, `Create branch here…`, `Create branch copy…`, `Cherry-pick onto <target>`, `Revert commit…`, `Amend…`, `Reset <target> to here…`, `Edit history from here…`, `Create tag…`, `Delete tag <name>…`).
-  - **Target-named labels & `…` consistency:** `Cherry-pick onto <target>` (no `…`, runs directly) and `Reset <target> to here…` name the selected lane's branch (or lane name).
-  - **Sheet instead of `window.prompt`:** `Create branch here…` and `Create branch copy…` open a standard Plenum sheet (`openBranchNameSheet`) with autofocused/selected name input, Enter/Esc support, and a "Check out" checkbox hidden/forced off on Protected (`lane.isPrimary`), dirty trees, or during bisect.
-  - **New lane from commit…:** Opens `openCreateLane({ fromHead: sha })` (existing sheet + `lane.create` `startPoint`). Hidden during bisect.
-  - **Rebase `<lane.name>` onto this commit:** Shown when a non-primary, attached lane is selected, not on tip, and not bisecting; runs `runConflictable('lane.rebase', lane, sha, 'rebase', ...)`.
-  - **Bisect flow:** Hidden when Protected (`primary`) is selected. When not bisecting, `Bisect from here…` opens a compact sheet (`Mark Bad & start` / `Mark Good & start`) calling `bisect.start` and then opening `openBisectSheet(lane)` so the user immediately sees next-step guidance for the second bound. While `boardBisecting()` is true, `openCommitCtxMenu` offers `Mark Good`, `Mark Bad`, `Skip`, and `Bisect…` directly.
-  - **Copy remote link:** Shown when a supported remote web URL resolves from `board.origin`, copying e.g. `https://github.com/owner/repo/commit/<sha>`.
-  - **Create patch…:** Opens a compact patch sheet (`commit.formatPatch`) with **Save `.patch`…** (native save dialog via `os.savePatch` defaulting to `<sha7>-<slug>.patch`) and **Copy patch** (`clipboard.write`), handling empty patches cleanly.
-  - **Restore `<basename>`:** Only shown when a file diff is currently open (`state.filePane?.path || state.changes?.path`) and `!bisecting`, displaying the filename without `…` (direct action).
+### 1. Setup & Lane settings UI fixes
+- **Stop auto-proposing `VITE_API_URL` for non-Vite repos (`doctor.mjs`, `port-scour.mjs`, `agent-prompt.mjs`, `app/main.js`):**
+  - Detect Vite via `isViteRepo(root, hits)` (checks `vite` in `package.json` dependencies/devDependencies, `vite.config.*`, or `VITE_` in hits / `.env*`). Pass `{ isVite }` synchronously to `wiringChecks(manifest, hits, { isVite })`.
+  - Only propose `VITE_API_URL` when `isVite` is true; otherwise omit Vite-specific wires in `doctor()` / `wiringChecks()`, keep `agent-prompt.mjs` example matched to the stack (`API_URL` when non-Vite), and use neutral `API_URL` placeholder in `app/main.js` Settings → Lane and Setup wizard step 3.
+- **Fix `"No open port hits"` word-by-word line wrapping (`app/main.js`, `app/styles/mock.css`):**
+  - Add `${iconHTML('check-circle')}` in column 1 of `<div class="list-row compact">` (`No open port hits`) and set `min-width: 0` on `.list-row.compact .name`.
+- **Larger Agent prompt view (`app/styles/mock.css`):**
+  - Set `max-height: none; min-height: 0;` on `.setup .setup-agent-prompt` so `.settings-body` scrolls as one page and users see the whole prompt.
+- **Give Lane settings inputs full available space (`app/styles/mock.css`):**
+  - Replace `.settings-body.lane .list-row > .input { width: 420px; }` with `.settings-body.lane .list-row:has(> .input)` spanning the unused middle column (`grid-template-columns: 20px 160px minmax(0, 1fr) auto;`, `.detail:empty { display: none; }`, `> .input { width: 100%; min-width: 0; }`), keeping numeric `[data-lane-field="offset"]` compact (`width: 120px; min-width: 0;`).
 
-- **Branch right-click (`openBranchCtxMenu`):**
-  - Keep existing actions (`Checkout branch` / `Check out` / `Select worktree`, `Overview…`, `Copy name`, `Fetch`, `Push to <remote>`, `Pull from remote`, `Open as lane…`, `Pin to top`/`Unpin`, `Rename…`, `Rebase <lane> on <branch>`, `Rebase <holder> onto…`, `Delete…`), with Mutate actions gated on `!boardBisecting()`.
-  - **Graph-pill tip actions:** When `openBranchCtxMenu` is triggered from a graph ref pill (`tipSha` from `[data-commit]` or `br.head`), insert a compact `.ctx-sep` group right after `Copy name` (always above `Delete…`) with `Copy tip SHA`, `Create tag…`, and (when `!onTip && lane?.branch !== br.name && !detached && !bisecting`) `Reset <target> to tip…`.
-  - **Open in `<editor>` / Reveal in Finder:** Shown for lane-backed branches (`br.hasLane`, resolving `holder = laneByIndex(br.laneIndex)`), matching `openLaneCtxMenu`.
-  - **New branch from here… / New lane from here…:**
-    - `New branch from here…` opens `openBranchNameSheet` targeting `br.head || br.name` (supports creating a branch off any local/remote tip without checking it out first; checkout option disabled on Protected/dirty/bisecting).
-    - `New lane from here…` opens `openCreateLane({ fromHead: br.name, baseLabel: br.name, lede: ... })` (fixes `openCreateLane` so non-SHA `fromHead` values are not truncated to 7 chars and receive branch-appropriate copy).
-  - **Merge `<br.name>` into `<lane.name>`:** Shown when `lane && !lane.isPrimary && lane.branch !== br.name && !boardBisecting()`, running `runConflictable('lane.mergeBranch', lane, br.name, 'merge', ...)` directly onto the selected lane.
-  - **Remote link & Start PR:** When remote web URL resolves (`board.origin?.url` or upstream remote):
-    - `Copy remote link` (shown when `br.remote || br.hasRemote`).
-    - `Start pull request…` (shown for non-team branches when `br.remote || br.hasRemote` — opens `os.openExternal(prUrl)` pointing at compare/PR URL; notes if local has unpushed commits).
-  - **Force push gating:** Only show `Force push` on non-lane local branches when `(br.hasRemote || Boolean(br.upstream)) && (branchHasPush(br) || branchIsDiverged(br) || (br.upstreamBehind || 0) > 0)`.
+### 2. Stream lane `setup` live in the inline terminal
+- `lane.create` and `lane.repair` (`electron/git/ops.mjs`, `electron/main.mjs`) accept an optional `runSetup` hook and pass `{ phase: 'Running setup…', laneIndex, label }` in `onProgress`.
+- `terminal.runSetup(top, laneIndex, { cwd, env, command, shellPath, onReady })`:
+  - Spawns an interactive login PTY session (`mode: 'setup'`), registers it synchronously in `sessions` before calling `onReady()` (so `Running setup…` never races ahead of `term.attach`), and executes `cd ${shQuote(cwd)} && ( ${command}\n ); exit $?\r` so the PTY returns the command's exact exit code while supporting interactive prompts (e.g. `az login`) and ANSI colors.
+  - Falls back to child-process `runSetup` when `node-pty` is unavailable (`NO_PTY`) or invoked via CLI/MCP.
+- In `app/main.js`:
+  - On `op.progress` with `Running setup…` and `laneIndex != null`, open the terminal drawer in setup mode (`openRunLog(laneIndex, { setupLabel, setupActive: true })`).
+  - `runLogLaneOptions` / `paintRunLog` renders the setup label in the header even before `state.board.lanes` includes the new lane, treats `tstat?.live` as active (green dot + `running setup`), and on setup failure keeps the replay output visible in the drawer (`Setup failed` state, hiding Start/Test/Clear actions for rolled-back lanes). On setup success, transitions smoothly to the newly created lane's header (with Start button ready).
 
-- **Empty / first-run / offline:** Repos without an `origin` remote or with non-forge local paths simply omit remote link / PR items (no broken links or disabled clutter).
-- **Errors / conflicts:** `lane.mergeBranch` uses `conflictPayload` and feeds the existing conflict walk (`runConflictable`) identically to `lane.rebase`. Dirty-tree checks block unsafe merges with a clear error message.
-- **Keyboard / shortcuts:** Standard `ctx-menu` dismissal (Esc / click outside) unchanged; sheets support Enter to submit and Esc to close.
+### 3. Reliable process shutdown & terminal destruction on Stop / Remove / Finish
+- **Full descendant & process-group termination (`electron/lane/supervisor.mjs`):**
+  - Before signalling `pid`, snapshot all descendant PIDs and their PGIDs via `ps -eo pid=,ppid=,pgid=` (excluding `<= 1`, `process.pid`, and Plenum's own PGID; `taskkill /T /F` on Windows).
+  - Send `SIGTERM` to collected PGIDs/PIDs (and `SIGHUP` to the shell when `hup: true`), and wait until **all** collected PIDs exit (not short-circuiting on `child.once('exit')`), escalating to `SIGKILL` after 5s.
+- **Destroy terminal on Stop / Remove / Finish (`electron/lane/terminal.mjs`, `electron/main.mjs`, `app/main.js`):**
+  - Attach `quietTimer` and `giveUpTimer` onto `Session`, guard `session.log.end()`, and add `terminal.destroy(root, laneIndex)` (kills live PTY, clears timers, removes from `sessions`, emits `term.exit` with `destroyed: true`) plus `terminal.destroyAll()` for `app.on('will-quit')`.
+  - Call `terminal.markStopping` → `supervisor.down` → `terminal.destroy` on `lane.down`, `terminal.destroy` after successful `ops.removeLane` in `lane.remove`, and `terminal.markStopping` / `terminal.destroy` around `lane.finish`.
+  - In `app/main.js`: on `term.exit` with `destroyed: true` or when `lane.down` finishes for the lane shown in the drawer, reset `laneTerm`, clear `termView`, and close the terminal drawer (natural crash exits keep output open for inspection).
+
+### 4. Prevent port / slot over-incrementing
+- Unify worktree parsing (`listWorktrees` in `board.mjs`, used by `board.mjs`, `supervisor.mjs`, `ops.mjs`) so `prunable` / missing-dir worktrees are filtered consistently.
+- In `createLane` failure rollback, kill any setup descendants first, remove the worktree, and run `git worktree prune` if removal falls back.
+- Compute `portSlot` via shared `resolvePortSlot(trees, manifest, laneIndex, { includeIndex })`: Protected (`0`) stays `0`, prepared non-primary lanes count sequentially (`1, 2, 3, …`) ignoring unprepared plain worktrees (never returning `0` for non-primary).
+- In `laneStatus`, when `proc?.running` is true, prefer `proc.urls` (the actual ports the process started with) so preparing an older worktree doesn't shift a running lane's displayed URLs.
+
+### 5. Shared DB / services startup command on first running lane
+- Add top-level optional `shared` command to `.plenum/lane.yaml` v1 (`manifest.mjs` parse/dump/normalize, plus `manifestToDraft`, `draftToWritePayload`, `loadSetup`, `draftToYaml` in `app/main.js`).
+- Surface `shared` in Settings → Lane under **Commands** (`database` icon, `Optional — Before first Start`, placeholder `docker compose up -d`) and Setup wizard step 1 (`Start command`).
+- In `prepareUp` (`supervisor.mjs`): check `hasOtherRunningLane(top, laneIndex)` verifying `alive(entry.pid)` on `readReg(top)`. When `manifest.shared` is set and no other lane is running, template `shared` with lane `0` context and run `cd <top> && ( <sharedCmd>\n ) && cd <cwd> && ( <runCmd>\n )`.
+
+### 6. Terminal selection clarity & clickable links in system browser
+- In `app/lib/lane-term.js`: convert CSS Color 4 `color(srgb r g b / a)` and `<canvas>` 2D colors in `resolveColor()` to `rgb(...)` / `rgba(...)` strings xterm v6 parses, and set `selectionBackground` (42% primary mix) and `selectionInactiveBackground` (24% primary mix) for crisp selection in light and dark themes.
+- Wire `term.options.linkHandler = { activate: (_e, uri) => safeOpen(uri) }` for OSC 8 links AND `term.registerLinkProvider(...)` for plain-text `http(s)://` URLs (trimming unbalanced trailing punctuation `.`, `,`, `:`, `;`, `)`, `]`, `'`, `"`), opening via `invoke('os.openExternal', url)`.
 
 ## Scope
 
 | In | Out |
 | --- | --- |
-| Commit & branch right-click menu additions and rough-edge fixes | GitKraken-specific Cloud Patch |
-| `lane.mergeBranch` IPC + `ops.mjs` implementation + conflict walk | Graph-column visibility filters (`Hide`, `Pin to Left`, `Solo`) |
-| `commit.formatPatch` + `os.savePatch` (copy or save `.patch`) | Full in-app PR creation API/form (opens forge compare/PR page externally) |
-| Pure remote web-URL builder (`app/lib/remote-urls.js`) + tests | Changing `openLaneCtxMenu` or tag context menu beyond consistency |
-| Replace `window.prompt` in `createBranchAtCommit` / `copyBranchAtCommit` | Changing `window.prompt` in unrelated Settings/Reflog tabs |
+| Setup wizard `VITE_API_URL`, line-break, prompt height, and Lane settings input width fixes | Rewriting `.plenum/lane.yaml` YAML parser beyond adding `shared` |
+| Streaming `setup` in inline terminal (`lane.create` & `lane.repair`) | Changing CLI `plenum create` non-TTY output format |
+| Full process-tree stop + `terminal.destroy` on `lane.down`, `lane.remove`, `lane.finish` | Changing detached CLI `log-tee` behavior when stopped on crash |
+| Prepared-lane `portSlot` allocation + `prunable` worktree filtering | Dynamic port probing/rewriting of `.plenum/lane.yaml` |
+| `shared` first-lane DB startup command in `lane.yaml`, UI, and `prepareUp` | Auto-teardown of shared DBs on last-lane stop |
+| `lane-term.js` `rgba()` color resolution, selection contrast, and system browser link opening | Adding external npm deps (`registerLinkProvider` works natively in `@xterm/xterm` v6) |
 
 ## Touch list
 
-- `app/lib/remote-urls.js` (new) — pure parser for GitHub, GitLab, Bitbucket, and Gitea/Forgejo SSH/HTTPS remote URLs → `commitUrl`, `branchUrl`, `comparePrUrl`, `hostLabel`.
-- `app/lib/remote-urls.test.mjs` (new) — unit tests for SSH/HTTPS/custom-port/subgroup URLs & edge cases.
-- `app/main.js` — update `openCommitCtxMenu`, `openBranchCtxMenu`, `el.graph` `contextmenu` handler; add `openBranchNameSheet`, `openCommitBisectSheet`, `openCreatePatchSheet`; gate `Restore this file…` and `Force push`; wire `New lane`, `Rebase onto commit`, `Merge into lane`, remote links, PR link, editor/Finder on lane-backed branch rows.
-- `app/styles/app.css` — optional `.ctx-subhead` tiny label style if used for the graph-pill tip section (or plain `.ctx-sep` to keep menu height minimal).
-- `electron/git/ops.mjs` — add `mergeBranchIntoLane(root, laneIndex, branch, opts)` and `formatCommitPatch(root, laneIndex, sha)` (plus `branchAtCommit` accepting any valid commit/branch ref or branch helper).
-- `electron/main.mjs` & `electron/preload.cjs` — expose `lane.mergeBranch`, `commit.formatPatch`, `os.savePatch` (save dialog + write `.patch`).
-- `electron/git/more-ops.test.mjs` — tests for `mergeBranchIntoLane` (clean merge, conflict payload, protected guard, dirty guard) and `formatCommitPatch`.
-
-## Risks
-
-- **Regressions:**
-  - `openCommitCtxMenu` / `openBranchCtxMenu` getting too tall on small windows (`.ctx-menu` already has `max-height: calc(100vh - 16px); overflow-y: auto;`, and grouping `Create patch…` + `Bisect from here…` as single entries keeps item count reasonable).
-  - Non-SHA refs passed to `branchAtCommit` if `assertSha` rejects branch names — resolve via `git rev-parse --verify` or pass `br.head` (or allow ref resolution safely in `ops.mjs` rejecting `-` / `..`).
-- **Lane / protected assumptions:**
-  - `mergeBranchIntoLane` refuses `lane.isPrimary` (Protected merges stay on `Finish…` / `mergeLaneIntoMain` so Protected guardrails remain intact).
-  - `bisect.start` already refuses Protected; UI hides or clearly explains when Protected is selected.
-- **MCP / CLI surface:** No MCP tool schema changes needed; `lane.mergeBranch` is UI-only and never bypasses agent `force` restrictions.
+- `electron/lane/manifest.mjs` & `electron/lane/manifest.test.mjs`
+- `electron/lane/doctor.mjs`, `electron/lane/port-scour.mjs`, `electron/lane/agent-prompt.mjs` (+ tests)
+- `electron/lane/status.mjs` & `electron/lane/status.test.mjs`
+- `electron/lane/supervisor.mjs` & `electron/lane/supervisor.test.mjs`
+- `electron/lane/terminal.mjs` & `electron/lane/terminal.test.mjs`
+- `electron/git/board.mjs` & `electron/git/board.test.mjs`
+- `electron/git/ops.mjs` & `electron/git/ops.test.mjs`
+- `electron/main.mjs`
+- `app/lib/lane-term.js` (+ `app/lib/lane-term.test.mjs`)
+- `app/main.js`
+- `app/styles/mock.css`
 
 ## Verify
 
-- [ ] Manual UI walk in `npm run dev` on `tmp/smoke-repo` / test repo:
-  - Right-click commit on Protected and on a feature lane (verify labels, `New lane`, `Rebase onto commit`, `Bisect from here…`, `Create patch…`, `Copy remote link`, `Restore <file>…` hidden when no diff open, `Create branch here…` sheet works).
-  - Right-click branch in sidebar (local, remote, lane-backed) and on graph branch pills (verify `Open in editor` / `Reveal`, `New branch from here…`, `New lane from here…`, `Merge into <lane>`, `Copy remote link`, `Start pull request…`, `Force push` hidden when clean/synced, graph-pill tip shortcuts).
-- [ ] `npm test` + `node .agents/skills/plenum-dev/scripts/feature-check.mjs 2`
-- [ ] UX edge cases: dirty worktree merge error, merge conflict walk triggers cleanly, repo with no `origin` hides remote/PR items, detached HEAD hides invalid mutations.
-- [ ] Technical review notes addressed.
-
-## Open questions
-
-- None blocking.
+- [ ] `npm test` passes with unit tests for `shared` manifest, Vite-gated `VITE_API_URL`, descendant `killGroup`, `terminal.destroy`, `terminal.runSetup`, `portSlot` with unprepared/prunable worktrees, and `lane-term.js` color/link helpers.
+- [ ] `node .agents/skills/plenum-dev/scripts/feature-check.mjs 2` passes.
+- [ ] Visual pass in `npm run dev` on `tmp/smoke-repo` (light and dark themes).

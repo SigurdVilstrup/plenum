@@ -48,13 +48,20 @@ test('allowlist silences a hit', async () => {
   }
 });
 
-test('wiringChecks flags unused expose names', () => {
-  const w = wiringChecks({
+test('wiringChecks flags unused expose names and gates VITE_API_URL on isVite', () => {
+  const nonVite = wiringChecks({
     run: 'npm run dev',
     ports: { expose: { web: 5173, api: 3001 } },
     env: { set: {} },
   });
-  assert.ok(w.unused.includes('web'));
-  assert.ok(w.unused.includes('api'));
-  assert.equal(w.proposedWires.VITE_API_URL, 'http://127.0.0.1:{port.api}');
+  assert.ok(nonVite.unused.includes('web'));
+  assert.ok(nonVite.unused.includes('api'));
+  assert.equal(nonVite.proposedWires.VITE_API_URL, undefined);
+
+  const vite = wiringChecks({
+    run: 'npm run dev',
+    ports: { expose: { web: 5173, api: 3001 } },
+    env: { set: {} },
+  }, [], { isVite: true });
+  assert.equal(vite.proposedWires.VITE_API_URL, 'http://127.0.0.1:{port.api}');
 });

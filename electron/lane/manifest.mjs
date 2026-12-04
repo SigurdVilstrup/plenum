@@ -89,6 +89,7 @@ export async function loadManifest(filePath) {
   return {
     version: 1,
     setup: raw.setup ?? undefined,
+    shared: raw.shared ?? undefined,
     run: raw.run ?? undefined,
     test: raw.test ?? undefined,
     env: {
@@ -152,6 +153,7 @@ export function renderTemplate(str, ctx) {
 export function dumpManifest(m) {
   const lines = [`version: ${m.version ?? 1}`];
   if (m.setup) lines.push(`setup: ${yamlScalar(m.setup)}`);
+  if (m.shared) lines.push(`shared: ${yamlScalar(m.shared)}`);
   if (m.run) lines.push(`run: ${yamlScalar(m.run)}`);
   if (m.test) lines.push(`test: ${yamlScalar(m.test)}`);
   const copy = m.env?.copy || [];
@@ -250,6 +252,7 @@ export function normalizeManifestInput(obj) {
   return {
     version: 1,
     setup: raw.setup || undefined,
+    shared: raw.shared || undefined,
     run: raw.run || undefined,
     test: raw.test || undefined,
     env: {

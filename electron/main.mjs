@@ -254,6 +254,7 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
   updates?.stop();
+  terminal.destroyAll();
   supervisor.stopAll();
   stopAllWatches();
 });
@@ -694,14 +695,58 @@ async function withMutatedRoot(fn, ...args) {
 
 function progressSender(e, act, root) {
   return (phase) => {
-    try { e.sender.send('op.progress', { act, phase, root }); } catch { /* gone */ }
+    const payload = phase && typeof phase === 'object'
+      ? { act, root, ...phase }
+      : { act, phase, root };
+    try { e.sender.send('op.progress', payload); } catch { /* gone */ }
+  };
+}
+
+function setupRunnerFor(e, act, root) {
+  const send = progressSender(e, act, root);
+  return async (command, cwd, env, meta = {}) => {
+    try {
+      await terminal.runSetup(meta.root || root, meta.laneIndex, {
+        cwd,
+        env,
+        command,
+        shellPath: getPrefs(prefsDir()).shellPath,
+        onReady: () => send({
+          phase: 'Running setup…',
+          laneIndex: meta.laneIndex,
+          label: meta.label,
+          root: meta.root || root,
+        }),
+      });
+    } catch (err) {
+      if (err?.code !== 'NO_PTY') throw err;
+      send('Running setup…');
+      // Fall back to quiet child execution when node-pty is unavailable.
+      const { spawnShellAsync } = await import('./lane/shell.mjs');
+      await new Promise((resolve, reject) => {
+        const child = spawnShellAsync(command, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        let stderr = '';
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (d) => { stderr += d; });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`setup failed (exit ${code}): ${stderr.trim() || '(no stderr)'}`));
+        });
+      });
+    }
   };
 }
 
 ipcMain.handle('lane.create', (e, ...args) => withMutatedRoot((root, p) => {
   const prefs = getPrefs(prefsDir());
   const lanesFolder = expandHome(prefs.repoOverrides?.[root]?.lanesFolder || prefs.defaultLanesFolder);
-  return ops.createLane(root, { ...p, lanesFolder, onProgress: progressSender(e, 'create', root) });
+  return ops.createLane(root, {
+    ...p,
+    lanesFolder,
+    onProgress: progressSender(e, 'create', root),
+    runSetup: setupRunnerFor(e, 'create', root),
+  });
 }, ...args));
 async function accountsList() {
   return {
@@ -743,7 +788,9 @@ ipcMain.handle('git.identity.get', () => getIdentity(activePath()));
 ipcMain.handle('git.identity.set', (_e, payload) => setIdentity(activePath(), payload || {}));
 ipcMain.handle('lane.remove', (_e, ...args) => withMutatedRoot(async (root, idx, opts) => {
   const { lane } = await resolveLaneContext(root, idx);
+  if (lane) terminal.markStopping(root, idx);
   const board = await ops.removeLane(root, idx, opts);
+  terminal.destroy(root, idx);
   if (lane) undo.rememberLane(root, lane);
   return board;
 }, ...args));
@@ -822,6 +869,8 @@ ipcMain.handle('lane.finish', async (e, ...args) => {
     return await withMutatedRoot((root, laneIndex, opts) => ops.finishLane(root, laneIndex, {
       ...(opts && typeof opts === 'object' ? opts : {}),
       onProgress: progressSender(e, 'finish', root),
+      onStop: (stopRoot, stopIdx) => terminal.markStopping(stopRoot, stopIdx),
+      onDestroy: (stopRoot, stopIdx) => terminal.destroy(stopRoot, stopIdx),
     }), ...args);
   } catch (err) {
     if (err.code === 'CONFLICT') {
@@ -830,7 +879,10 @@ ipcMain.handle('lane.finish', async (e, ...args) => {
     throw err;
   }
 });
-ipcMain.handle('lane.repair', (_e, ...args) => withMutatedRoot(ops.repairLane, ...args));
+ipcMain.handle('lane.repair', (e, ...args) => withMutatedRoot((root, idx) => ops.repairLane(root, idx, {
+  onProgress: progressSender(e, 'repair', root),
+  runSetup: setupRunnerFor(e, 'repair', root),
+}), ...args));
 ipcMain.handle('lane.conflicts', (_e, ...args) => withRoot(ops.conflictStatus, ...args));
 ipcMain.handle('lane.conflictStage', (_e, ...args) => withMutatedRoot(ops.conflictStage, ...args));
 ipcMain.handle('lane.conflictContinue', (_e, ...args) => withMutatedRoot(ops.conflictContinue, ...args));
@@ -940,6 +992,7 @@ ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
 ipcMain.handle('lane.down', (_e, ...args) => withRoot(async (root, idx) => {
   terminal.markStopping(root, idx);
   await supervisor.down(root, idx);
+  terminal.destroy(root, idx);
   return boardCoord.load(root, { tier: 'light' });
 }, ...args));
 ipcMain.handle('lane.status', (_e, ...args) => withRoot((root, idx) => supervisor.getProc(root, idx), ...args));

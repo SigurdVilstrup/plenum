@@ -135,14 +135,15 @@ export async function doctor(repoPath) {
     existing = await loadManifest(manifestPath(root));
   } catch { /* ignore */ }
   const forWiring = existing || proposed;
-  // Only propose wires for ports that exist on the proposal we would write.
+  const isVite = await detectVite(root, pkg, hits);
+  // Only propose Vite wires when Vite is actually used in the repo.
   const proposeExpose = proposed.ports?.expose || {};
-  if (Object.keys(proposeExpose).includes('api') && !proposed.env?.set?.VITE_API_URL) {
+  if (isVite && Object.keys(proposeExpose).includes('api') && !proposed.env?.set?.VITE_API_URL) {
     proposed.env = proposed.env || { copy: [], set: {} };
     proposed.env.set = { ...(proposed.env.set || {}), VITE_API_URL: 'http://127.0.0.1:{port.api}' };
     findings.push('proposed wire: VITE_API_URL → http://127.0.0.1:{port.api}');
   }
-  const wiring = wiringChecks(forWiring, hits);
+  const wiring = wiringChecks(forWiring, hits, { isVite });
   if (wiring.unused.length) {
     findings.push(`exposed ports unused in run/env.set: ${wiring.unused.join(', ')}`);
   }
@@ -162,6 +163,7 @@ export async function doctor(repoPath) {
     wiring,
     canAccept,
     hasManifest: !!existing,
+    isVite,
   });
 
   return {
@@ -375,4 +377,15 @@ async function exists(file) {
   } catch {
     return false;
   }
+}
+
+async function detectVite(root, pkg, hits) {
+  if (pkg?.dependencies?.vite || pkg?.devDependencies?.vite) return true;
+  const scripts = pkg?.scripts && typeof pkg.scripts === 'object' ? Object.values(pkg.scripts) : [];
+  if (scripts.some((s) => typeof s === 'string' && /\bvite\b|VITE_/.test(s))) return true;
+  for (const cfg of ['vite.config.js', 'vite.config.ts', 'vite.config.mjs', 'vite.config.mts', 'vite.config.cjs', 'vite.config.cts']) {
+    if (await exists(path.join(root, cfg))) return true;
+  }
+  if ((hits || []).some((h) => /VITE_/.test(String(h?.snippet || '')))) return true;
+  return false;
 }

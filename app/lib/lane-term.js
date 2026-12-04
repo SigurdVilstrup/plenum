@@ -2,26 +2,30 @@
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
+import { findUrlMatches, findWrappedBufferLinks, normalizeCssColor, safeOpenHttpUrl } from './lane-term-helpers.js';
+
+export { findUrlMatches, findWrappedBufferLinks, normalizeCssColor, safeOpenHttpUrl };
 
 function mix(a, b, pct) {
   return `color-mix(in srgb, ${a} ${pct}%, ${b})`;
 }
 
-/** Resolve any CSS colour (incl. color-mix / var) to rgb() via the browser. */
-function resolveColor(probe, value) {
+/** Resolve any CSS colour (incl. color-mix / var) to rgb()/rgba() via the browser. */
+function resolveColor(probe, value, ctx2d) {
   probe.style.color = '';
   probe.style.color = value;
-  return getComputedStyle(probe).color || value;
+  const computed = getComputedStyle(probe).color || value;
+  return normalizeCssColor(computed, ctx2d);
 }
 
 /** xterm theme from tokens. ANSI hues come from the status colours; whites/blacks from ink + surfaces. */
-export function themeFromTokens(probe) {
+export function themeFromTokens(probe, ctx2d = null) {
   const cs = getComputedStyle(document.documentElement);
   const t = (name) => cs.getPropertyValue(name).trim();
-  const light = resolveColor(probe, t('--canvas')).match(/\d+/g)?.slice(0, 3).reduce((s, n) => s + Number(n), 0) > 382;
+  const c = (v) => resolveColor(probe, v, ctx2d);
+  const light = c(t('--canvas')).match(/\d+/g)?.slice(0, 3).reduce((s, n) => s + Number(n), 0) > 382;
   const ink = t('--ink');
   const bg = t('--surface-1');
-  const c = (v) => resolveColor(probe, v);
   // On a light canvas, darken the bright hues so yellow / white stay readable.
   const tone = (v) => (light ? mix(v, '#000', 72) : v);
   // Fixed ANSI hues (lane colours change per theme, and programs colour output by meaning).
@@ -32,7 +36,8 @@ export function themeFromTokens(probe) {
     foreground: c(t('--ink-muted')),
     cursor: c(ink),
     cursorAccent: c(bg),
-    selectionBackground: c(mix(t('--primary'), 'transparent', 35)),
+    selectionBackground: c(mix(t('--primary'), 'transparent', light ? 38 : 44)),
+    selectionInactiveBackground: c(mix(t('--primary'), 'transparent', light ? 22 : 26)),
     black: c(light ? t('--ink-muted') : t('--surface-3')),
     brightBlack: c(light ? t('--ink-subtle') : t('--ink-tertiary')),
     red: c(tone(t('--danger'))),
@@ -54,12 +59,13 @@ export function themeFromTokens(probe) {
 
 /**
  * @param {HTMLElement} host
- * @param {{ onInput: (data: string) => void, onResize: (cols: number, rows: number) => void }} hooks
+ * @param {{ onInput: (data: string) => void, onResize: (cols: number, rows: number) => void, onOpenLink?: (url: string) => void }} hooks
  */
-export function createLaneTerm(host, { onInput, onResize }) {
+export function createLaneTerm(host, { onInput, onResize, onOpenLink }) {
   const probe = document.createElement('span');
   probe.hidden = true;
   host.parentElement.appendChild(probe);
+  const ctx2d = document.createElement('canvas').getContext('2d');
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const cs = getComputedStyle(document.documentElement);
   const term = new Terminal({
@@ -70,11 +76,45 @@ export function createLaneTerm(host, { onInput, onResize }) {
     cursorBlink: !reduced.matches,
     allowProposedApi: false,
     macOptionIsMeta: true,
-    theme: themeFromTokens(probe),
+    theme: themeFromTokens(probe, ctx2d),
+    linkHandler: {
+      activate: (_event, uri) => safeOpenHttpUrl(uri, onOpenLink),
+    },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(host);
+  term.registerLinkProvider({
+    provideLinks(bufferLineNumber, callback) {
+      const buf = term.buffer.active;
+      const cur = buf.getLine(bufferLineNumber - 1);
+      if (!cur) { callback(undefined); return; }
+      // Emit links once on the first line of any wrapped block so wrapped URLs stay whole.
+      if (cur.isWrapped) { callback(undefined); return; }
+      const rows = [];
+      let y = bufferLineNumber;
+      while (y <= buf.length) {
+        const line = buf.getLine(y - 1);
+        if (!line) break;
+        if (y > bufferLineNumber && !line.isWrapped) break;
+        const cells = [];
+        for (let col = 0; col < line.length; col += 1) {
+          const cell = line.getCell(col);
+          cells.push({ chars: cell ? cell.getChars() : '', width: cell ? cell.getWidth() : 1 });
+        }
+        rows.push({ y, cells });
+        y += 1;
+      }
+      const links = findWrappedBufferLinks(rows);
+      if (!links.length) { callback(undefined); return; }
+      callback(links.map((l) => ({
+        range: l.range,
+        text: l.text,
+        decorations: { pointerCursor: true, underline: true },
+        activate: (_event, uri) => safeOpenHttpUrl(uri, onOpenLink),
+      })));
+    },
+  });
   term.onData((d) => onInput(d));
   term.onResize(({ cols, rows }) => onResize(cols, rows));
   // ⌘ shortcuts belong to the app (palette, tabs, menu copy/paste); let them bubble.
@@ -88,7 +128,7 @@ export function createLaneTerm(host, { onInput, onResize }) {
   const ro = new ResizeObserver(refit);
   ro.observe(host);
   const retheme = () => {
-    term.options.theme = themeFromTokens(probe);
+    term.options.theme = themeFromTokens(probe, ctx2d);
     term.options.fontFamily = getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'monospace';
   };
   const mo = new MutationObserver(retheme);
