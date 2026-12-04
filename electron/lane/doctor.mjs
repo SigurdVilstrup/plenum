@@ -13,6 +13,12 @@ import {
 } from './port-scour.mjs';
 import { buildAgentPrompt } from './agent-prompt.mjs';
 
+/** Per-worktree / local marker files under `.plenum/` that belong in `.gitignore` (never ignore all of `.plenum/`). */
+export const LOCAL_GITIGNORE_ENTRIES = [
+  '.plenum/prepared',
+  '.plenum/applied-migrations',
+];
+
 /**
  * Read-only lane doctor. Proposes a v1 manifest; writes nothing.
  * @param {string} repoPath
@@ -103,6 +109,16 @@ export async function doctor(repoPath) {
     findings.push(`untracked .env file(s): ${envFiles.join(', ')}`);
   }
 
+  const gitignore = await inspectGitignore(root);
+  if (gitignore.ignoresManifest) {
+    findings.push(
+      '.gitignore ignores .plenum/lane.yaml — unignore it and ignore only .plenum/prepared and .plenum/applied-migrations',
+    );
+  }
+  if (gitignore.missing.length) {
+    findings.push(`missing from .gitignore: ${gitignore.missing.join(', ')}`);
+  }
+
   const rawHits = await scourPortHits(root);
   const allowlist = await loadAllowlist(root);
   const hits = filterHits(rawHits, allowlist);
@@ -164,6 +180,8 @@ export async function doctor(repoPath) {
     canAccept,
     hasManifest: !!existing,
     isVite,
+    missingIgnores: gitignore.missing,
+    ignoresManifest: gitignore.ignoresManifest,
   });
 
   return {
@@ -179,8 +197,9 @@ export async function doctor(repoPath) {
 }
 
 /**
- * Write accepted doctor YAML to `<repo>/.plenum/lane.yaml` only.
- * Validates via loadManifest before replacing the dest file.
+ * Write accepted doctor YAML to `<repo>/.plenum/lane.yaml` and ensure local `.plenum`
+ * markers (`.plenum/prepared`, `.plenum/applied-migrations`) are listed in `<repo>/.gitignore`.
+ * Validates via loadManifest before touching disk.
  * @param {string} repoPath
  * @param {string} yaml
  */
@@ -191,6 +210,7 @@ export async function acceptManifest(repoPath, yaml, opts = {}) {
   const root = path.resolve(repoPath);
   const dir = writeManifestDir(root);
   const dest = path.join(dir, 'lane.yaml');
+  const gitignorePath = path.join(root, '.gitignore');
   if (!dest.startsWith(root + path.sep) || !dir.startsWith(root + path.sep)) {
     throw new Error('path escape rejected');
   }
@@ -210,7 +230,11 @@ export async function acceptManifest(repoPath, yaml, opts = {}) {
   }
   await fs.unlink(tmp).catch(() => {});
 
-  // ponytail: fixed single-file write; multi-file accept if doctor ever proposes more
+  const giStat = await fs.lstat(gitignorePath).catch(() => null);
+  if (giStat && giStat.isSymbolicLink()) {
+    throw new Error('Refused: .gitignore must not be a symlink.');
+  }
+
   if (opts.createOnly) {
     for (const p of [dir, dest]) {
       const st = await fs.lstat(p).catch(() => null);
@@ -228,10 +252,12 @@ export async function acceptManifest(repoPath, yaml, opts = {}) {
       }
       throw err;
     }
+    await ensureGitignoreEntries(root);
     return dest;
   }
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(dest, text, 'utf8');
+  await ensureGitignoreEntries(root);
   return dest;
 }
 
@@ -388,4 +414,73 @@ async function detectVite(root, pkg, hits) {
   }
   if ((hits || []).some((h) => /VITE_/.test(String(h?.snippet || '')))) return true;
   return false;
+}
+
+/** Evaluate whether `relPath` (e.g. `.plenum/prepared`) is ignored by `<repo>/.gitignore` text. */
+export function isIgnoredInGitignore(text, relPath) {
+  const [topDir] = relPath.split('/');
+  const basename = path.posix.basename(relPath);
+  let dirIgnored = false;
+  let fileIgnored = false;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    let p = raw.replace(/(?<!\\)\s+$/, '');
+    if (!p || p.startsWith('#')) continue;
+    let negated = false;
+    if (p.startsWith('!')) {
+      negated = true;
+      p = p.slice(1);
+      if (!p) continue;
+    }
+    const dirOnly = p.endsWith('/');
+    if (dirOnly) p = p.replace(/\/+$/, '');
+    const anchored = p.startsWith('/');
+    if (anchored) p = p.replace(/^\/+/, '');
+    if (!p) continue;
+
+    const hasSlash = p.includes('/');
+    if (p === topDir) {
+      dirIgnored = !negated;
+      fileIgnored = !negated;
+      continue;
+    }
+    // Git cannot re-include a file inside an ignored parent directory.
+    if (dirIgnored && negated) continue;
+
+    let matched = false;
+    if (!hasSlash && !anchored && !dirOnly) {
+      matched = p === basename;
+    } else if (!dirOnly) {
+      matched = p === relPath || p === `${topDir}/*` || p === `${topDir}/**`;
+    }
+    if (matched) fileIgnored = !negated;
+  }
+  return dirIgnored || fileIgnored;
+}
+
+async function inspectGitignore(root) {
+  let text = '';
+  try {
+    text = await fs.readFile(path.join(root, '.gitignore'), 'utf8');
+  } catch { /* missing .gitignore */ }
+  return {
+    missing: LOCAL_GITIGNORE_ENTRIES.filter((entry) => !isIgnoredInGitignore(text, entry)),
+    ignoresManifest: isIgnoredInGitignore(text, '.plenum/lane.yaml'),
+  };
+}
+
+async function ensureGitignoreEntries(root) {
+  const file = path.join(root, '.gitignore');
+  const st = await fs.lstat(file).catch(() => null);
+  if (st && st.isSymbolicLink()) {
+    throw new Error('Refused: .gitignore must not be a symlink.');
+  }
+  let existing = '';
+  if (st) {
+    existing = await fs.readFile(file, 'utf8');
+  }
+  const missing = LOCAL_GITIGNORE_ENTRIES.filter((entry) => !isIgnoredInGitignore(existing, entry));
+  if (!missing.length) return;
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const prefix = existing && !existing.endsWith('\n') ? eol : '';
+  await fs.writeFile(file, `${existing}${prefix}${missing.join(eol)}${eol}`, 'utf8');
 }

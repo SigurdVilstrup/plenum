@@ -8073,7 +8073,7 @@ function setupWizardHTML() {
   let body = '';
   if (step === 0) {
     body = `<h1>What setup does</h1>
-      <p class="lede">Writes one recipe (<span class="mono">.plenum/lane.yaml</span>) so Plenum can Start, Stop, and Test each worktree on its own ports — without switching Protected’s checkout.</p>
+      <p class="lede">Writes one recipe (<span class="mono">.plenum/lane.yaml</span>) and adds local lane markers (<span class="mono">.plenum/prepared</span>, <span class="mono">.plenum/applied-migrations</span>) to <span class="mono">.gitignore</span> so Plenum can Start, Stop, and Test each worktree on its own ports — without switching Protected’s checkout.</p>
       <p class="lede">Worktrees with the recipe applied show under Lanes; the rest stay under Worktrees until you Open as lane. Data is shared by default (local throwaway DBs only); isolation needs a snapshot seed.</p>`;
   } else if (step === 1) {
     body = `<h1>Start command</h1>
@@ -8135,7 +8135,7 @@ function setupWizardHTML() {
   } else {
     const yaml = s.proposedYaml || draftToYaml(d);
     body = `<h1>Review & write</h1>
-      <p class="lede">Shared data is the default. Confirm you understand, then write the recipe. The recipe does not wire the app — use Port hits & wires → Copy if an agent still needs to teach the stack to read those ports.</p>
+      <p class="lede">Shared data is the default. Confirm you understand, then write the recipe — Plenum also ensures <span class="mono">.plenum/prepared</span> and <span class="mono">.plenum/applied-migrations</span> are in <span class="mono">.gitignore</span>. The recipe does not wire the app — use Port hits & wires → Copy if an agent still needs to teach the stack to read those ports.</p>
       <label class="check"><input type="checkbox" data-shared-ack${s.sharedAck ? ' checked' : ''} /> I understand lanes share one local throwaway database by default — not staging or production.</label>
       <details class="setup-advanced"${s.showYaml ? ' open' : ''}>
         <summary>Advanced YAML</summary>

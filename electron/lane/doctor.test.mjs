@@ -205,19 +205,27 @@ test('doctor agentPrompt lists hits and dual-use wiring rules', async () => {
   }
 });
 
-test('doctor writes nothing; acceptManifest writes only .plenum/lane.yaml', async () => {
+test('doctor writes nothing; acceptManifest writes .plenum/lane.yaml and updates .gitignore', async () => {
   const root = fixtureRepo({ compose: false, makefile: false, apphost: false });
   try {
     const before = fs.readdirSync(root);
-    const { proposedYaml } = await doctor(root);
+    const { proposedYaml, findings, agentPrompt } = await doctor(root);
     assert.ok(!fs.existsSync(path.join(root, '.plenum')));
     assert.deepEqual(fs.readdirSync(root).sort(), before.sort());
+    assert.ok(findings.some((f) => /missing from \.gitignore.*\.plenum\/prepared.*\.plenum\/applied-migrations/.test(f)));
+    assert.match(agentPrompt, /Missing from `\.gitignore`.*\.plenum\/prepared/);
 
     const dest = await acceptManifest(root, proposedYaml);
     assert.equal(dest, path.join(root, '.plenum', 'lane.yaml'));
     const m = await loadManifest(dest);
     assert.equal(m.version, 1);
     assert.equal(m.run, 'npm run dev');
+    const gi = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
+    assert.equal(gi, '.plenum/prepared\n.plenum/applied-migrations\n');
+
+    const after = await doctor(root);
+    assert.ok(!after.findings.some((f) => /missing from \.gitignore/.test(f)));
+    assert.doesNotMatch(after.agentPrompt, /Missing from `\.gitignore`/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -297,6 +305,7 @@ test('acceptManifest createOnly refuses to replace an existing lane.yaml', async
     fs.writeFileSync(dest, 'version: 1\nrun: original\n');
     await assert.rejects(() => acceptManifest(root, OK_YAML, { createOnly: true }), EXISTS_MSG);
     assert.equal(fs.readFileSync(dest, 'utf8'), 'version: 1\nrun: original\n');
+    assert.ok(!fs.existsSync(path.join(root, '.gitignore')));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -371,5 +380,57 @@ test('doctor only proposes VITE_API_URL when Vite is detected', async () => {
   } finally {
     fs.rmSync(nonVite, { recursive: true, force: true });
     fs.rmSync(vite, { recursive: true, force: true });
+  }
+});
+
+test('acceptManifest appends only missing .gitignore entries and stays idempotent', async () => {
+  const root = bareRoot();
+  try {
+    fs.writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n.plenum/prepared');
+    await acceptManifest(root, OK_YAML);
+    assert.equal(
+      fs.readFileSync(path.join(root, '.gitignore'), 'utf8'),
+      'node_modules/\n.plenum/prepared\n.plenum/applied-migrations\n',
+    );
+    await acceptManifest(root, OK_YAML);
+    assert.equal(
+      fs.readFileSync(path.join(root, '.gitignore'), 'utf8'),
+      'node_modules/\n.plenum/prepared\n.plenum/applied-migrations\n',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('doctor warns when .gitignore ignores .plenum/lane.yaml and accepts .plenum/* negation', async () => {
+  const root = fixtureRepo({ compose: false, makefile: false, apphost: false, envFile: null });
+  try {
+    fs.writeFileSync(path.join(root, '.gitignore'), '.plenum/\n!.plenum/lane.yaml\n');
+    const bad = await doctor(root);
+    assert.ok(bad.findings.some((f) => /\.gitignore ignores \.plenum\/lane\.yaml/.test(f)));
+    assert.match(bad.agentPrompt, /`\.gitignore` currently ignores `\.plenum\/lane\.yaml`/);
+
+    fs.writeFileSync(path.join(root, '.gitignore'), '.plenum/*\n!.plenum/lane.yaml\n');
+    const good = await doctor(root);
+    assert.ok(!good.findings.some((f) => /\.gitignore ignores \.plenum\/lane\.yaml/.test(f)));
+    assert.ok(!good.findings.some((f) => /missing from \.gitignore/.test(f)));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('acceptManifest refuses a symlinked .gitignore', async () => {
+  const root = bareRoot();
+  const outside = bareRoot();
+  try {
+    const target = path.join(outside, 'outside-ignore');
+    fs.writeFileSync(target, 'keep\n');
+    fs.symlinkSync(target, path.join(root, '.gitignore'));
+    await assert.rejects(() => acceptManifest(root, OK_YAML), SYMLINK_MSG);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
+    assert.ok(!fs.existsSync(path.join(root, '.plenum', 'lane.yaml')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
   }
 });

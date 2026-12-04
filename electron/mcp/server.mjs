@@ -21,12 +21,12 @@ const TOOLS = [
   {
     name: 'repo.doctor',
     description:
-      'Scan the repo and propose a lane manifest plus an agentPrompt. Always read agentPrompt after this call — the recipe alone does not make parallel lanes work; follow the prompt to wire the app (env vars with non-Plenum defaults). Writes nothing unless write is true, and then only when the repo has no lane.yaml yet.',
+      'Scan the repo and propose a lane manifest plus an agentPrompt. Always read agentPrompt after this call — the recipe alone does not make parallel lanes work; follow the prompt to wire the app (env vars with non-Plenum defaults). Writes nothing unless write is true, and then only when the repo has no lane.yaml yet (writes .plenum/lane.yaml and ensures local .plenum markers are in .gitignore).',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Repo root (default: cwd)' },
-        write: { type: 'boolean', description: 'Write the proposed lane.yaml (only if none exists and the user allows it)' },
+        write: { type: 'boolean', description: 'Write the proposed lane.yaml and ensure local .plenum markers are in .gitignore (only if none exists and the user allows it)' },
       },
     },
   },

@@ -9,6 +9,8 @@
  *   wiring?: { unused?: string[], proposedWires?: Record<string, string>, unreferencedHits?: number },
  *   canAccept?: boolean,
  *   hasManifest?: boolean,
+ *   missingIgnores?: string[],
+ *   ignoresManifest?: boolean,
  * }} ctx
  * @returns {string}
  */
@@ -27,6 +29,7 @@ export function buildAgentPrompt(ctx = {}) {
     ? proposed.env.set
     : {};
   const findings = Array.isArray(ctx.findings) ? ctx.findings : [];
+  const missingIgnores = Array.isArray(ctx.missingIgnores) ? ctx.missingIgnores : [];
 
   const lines = [];
   lines.push('# Plenum lane wiring');
@@ -41,6 +44,7 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('- Match `env.set` in `.plenum/lane.yaml` to the env names the code reads. Use `{port.<name>}`, `{offset}`, `{lane}` templates where needed.');
   lines.push('- Plenum Start sets `PLENUM_LANE`, `PLENUM_OFFSET`, plus `env.set`, then runs the recipe `run` command as-is (placeholders in that string are substituted). It does not rewrite package.json, Aspire, or compose.');
   lines.push('- If a hit is intentional and must stay fixed, allowlist it under `.plenum/port-allowlist` instead of fighting it.');
+  lines.push('- Keep `.plenum/lane.yaml` (and `.plenum/port-allowlist` if used) tracked in git; ignore local markers (`.plenum/prepared`, `.plenum/applied-migrations`) in `.gitignore` — never ignore all of `.plenum/`.');
   lines.push('');
   lines.push('## Recipe snapshot');
   lines.push('');
@@ -91,6 +95,12 @@ export function buildAgentPrompt(ctx = {}) {
   if (unused.length) {
     lines.push(`- Exposed but unused in run/env.set: ${unused.map((n) => `\`${n}\``).join(', ')}`);
   }
+  if (ctx.ignoresManifest) {
+    lines.push('- **Warning**: `.gitignore` currently ignores `.plenum/lane.yaml` — narrow the ignore rule to `.plenum/prepared` and `.plenum/applied-migrations`.');
+  }
+  if (missingIgnores.length) {
+    lines.push(`- Missing from \`.gitignore\`: ${missingIgnores.map((p) => `\`${p}\``).join(', ')}`);
+  }
   lines.push('');
   lines.push('## Port hits to fix or allowlist');
   lines.push('');
@@ -107,7 +117,7 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('');
   lines.push('## What to do');
   lines.push('');
-  lines.push('1. Ensure `.plenum/lane.yaml` has `run`, named `ports.expose`, and `env.set` entries that inject those ports.');
+  lines.push('1. Ensure `.plenum/lane.yaml` has `run`, named `ports.expose`, and `env.set` entries that inject those ports, and ensure `.gitignore` ignores `.plenum/prepared` and `.plenum/applied-migrations` (not all of `.plenum/`).');
   lines.push('2. For each hit (or each service that listens/calls a port), teach the code to read the matching env var with the current hard-coded value as default.');
   const apiExample = ctx.isVite ? 'VITE_API_URL' : 'API_URL';
   lines.push(`3. Keep frontends pointing at backends via env (e.g. \`${apiExample}\` → \`http://127.0.0.1:{port.api}\`), not fixed localhost ports.`);
@@ -119,6 +129,7 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('- Parallel lanes do not collide on web/api (and any other exposed) ports.');
   lines.push('- Non-Plenum developers can still start the stack with the existing scripts.');
   lines.push('- Remaining hard-coded ports are either env-backed or intentionally allowlisted.');
+  lines.push('- `.plenum/lane.yaml` is tracked while `.plenum/prepared` and `.plenum/applied-migrations` are gitignored.');
   if (findings.some((f) => /apphost|aspire|docker-compose|compose\./i.test(f))) {
     lines.push('');
     lines.push('## Note');

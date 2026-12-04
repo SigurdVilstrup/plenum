@@ -56,3 +56,15 @@ test('buildAgentPrompt suggests expose from hits when recipe expose empty', () =
   assert.match(text, /`web`: 5100/);
   assert.match(text, /`api`: 6100/);
 });
+
+test('buildAgentPrompt surfaces missing .gitignore entries and broad .plenum/ warning', () => {
+  const text = buildAgentPrompt({
+    canAccept: true,
+    proposed: { run: 'npm run dev', ports: { offset: 100, expose: {} }, env: { set: {} } },
+    missingIgnores: ['.plenum/prepared', '.plenum/applied-migrations'],
+    ignoresManifest: true,
+  });
+  assert.match(text, /never ignore all of `\.plenum\/`/);
+  assert.match(text, /Missing from `\.gitignore`: `\.plenum\/prepared`, `\.plenum\/applied-migrations`/);
+  assert.match(text, /`\.gitignore` currently ignores `\.plenum\/lane\.yaml`/);
+});
