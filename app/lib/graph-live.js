@@ -64,7 +64,7 @@ const labelsCellHTML = (shownPillsHTML, overflowHTML = '') => (
   `<span class="labels-pills">${shownPillsHTML}</span>${overflowHTML}`
 );
 
-const refPill = (r, { running = false, current = false, readonly = false } = {}) => {
+const refPill = (r, { current = false, readonly = false } = {}) => {
   const drifted = (Number(r.driftAhead) || 0) > 0 || (Number(r.driftBehind) || 0) > 0;
   const bisect = r.bisect ? String(r.bisect) : '';
   const cls = [
@@ -74,7 +74,6 @@ const refPill = (r, { running = false, current = false, readonly = false } = {})
     r.tag && 'tag',
     bisect && `bisect bisect-${bisect}`,
     r.worktree && 'worktree',
-    running && 'running',
     current && 'current',
     drifted && 'drift',
     isShortRef(r) && 'ref-short',
@@ -87,9 +86,8 @@ const refPill = (r, { running = false, current = false, readonly = false } = {})
         : r.primary ? 'shield-check'
           : r.worktree ? 'tree-structure'
             : 'git-branch';
-  const dot = running ? '<i class="run-dot" title="Running"></i>' : '';
   const drift = driftSuffix(r);
-  const body = `${icon(ic)}<span class="ref-name">${esc(r.name)}</span>${drift ? `<span class="ref-drift mono">${esc(drift.trim())}</span>` : ''}${dot}`;
+  const body = `${icon(ic)}<span class="ref-name">${esc(r.name)}</span>${drift ? `<span class="ref-drift mono">${esc(drift.trim())}</span>` : ''}`;
   // Bisect marks are facts only (not interactive).
   if (bisect) {
     return `<span class="${cls}" title="Bisect ${esc(bisect)}">${body}</span>`;
@@ -137,12 +135,41 @@ export function layoutGraphRows(commits) {
   return { rows, height: Math.max(ROW, commits.length * ROW) };
 }
 
+/** True when `commit` is the checked-out HEAD of the selected lane. */
+const isCurrentCommit = (commit, { currentHead = null, currentBranch = null } = {}) => {
+  if (!commit || commit.isWIP) return false;
+  if (currentHead) return commit.id === currentHead;
+  return Boolean(
+    currentBranch
+    && (commit.refs || []).some((r) => !r.tag && !r.remote && r.name === currentBranch),
+  );
+};
+
+/** Emit SVG ref-stub only when Branch/Tag sits directly before Graph. */
+const hasAdjacentRefStub = (cols) => {
+  const vis = visibleColumns(cols);
+  const labelsIdx = vis.findIndex((c) => c.id === 'labels');
+  const graphIdx = vis.findIndex((c) => c.id === 'graph');
+  return labelsIdx !== -1 && graphIdx === labelsIdx + 1;
+};
+
+const refStubSvg = (cx, cy, { isCurrent = false, dim = '' } = {}) => (
+  isCurrent
+    ? `<path class="edge ref-stub current-tip" d="M0 ${cy} H${cx}" stroke="var(--primary)" stroke-width="2"/>`
+    : `<path class="edge ref-stub${dim}" d="M0 ${cy} H${cx}" stroke="var(--hairline-strong)" stroke-width="1"/>`
+);
+
+const currentTargetNodeSvg = (cx, cy) => (
+  `<circle class="node tip-ring" cx="${cx}" cy="${cy}" r="8" fill="var(--canvas)" stroke="var(--primary)" stroke-opacity="0.55" stroke-width="1.5"/>`
+  + `<circle class="node tip current-tip" cx="${cx}" cy="${cy}" r="5.5" fill="var(--primary)" stroke="var(--canvas)" stroke-width="1.5"/>`
+);
+
 export function renderGraph(root, {
   commits,
   selectedLane = 0,
   selectedCommit = null,
-  runningLanes = new Set(),
   currentBranch = null,
+  currentHead = null,
   upstream = null,
   upstreamAhead = 0,
   upstreamBehind = 0,
@@ -156,6 +183,7 @@ export function renderGraph(root, {
   const scrollTop = rowsEl.scrollTop;
   const cols = normalizeGraphColumns(columns ?? defaultGraphColumns());
   const showSvg = visibleColumns(cols).some((c) => c.id === 'graph');
+  const showRefStub = showSvg && hasAdjacentRefStub(cols);
   const index = new Map(commits.map((c, i) => [c.id, i]));
   // Canvas matches column width; lane x stays absolute (wider = slack, never scale).
   const width = graphSvgWidth(root);
@@ -201,16 +229,19 @@ export function renderGraph(root, {
     commits.forEach((c, i) => {
       const cx = x(gcol[i]);
       const cy = y(i);
-      const dim = c.lane !== selectedLane ? ' dim' : '';
+      const isCur = isCurrentCommit(c, { currentHead, currentBranch });
+      const dim = !isCur && c.lane !== selectedLane ? ' dim' : '';
       // #178 short stub from the labels column edge into the commit node when refs exist.
-      if (!c.isWIP && (c.refs || []).length) {
-        edges += `<path class="edge ref-stub${dim}" d="M0 ${cy} H${cx}" stroke="var(--hairline-strong)" stroke-width="1"/>`;
+      if (showRefStub && !c.isWIP && (c.refs || []).length) {
+        edges += refStubSvg(cx, cy, { isCurrent: isCur, dim });
       }
       if (c.isWIP) {
         const col = c.danger
           ? 'color-mix(in srgb, var(--danger) 65%, var(--ink-muted))'
           : 'color-mix(in srgb, var(--warning) 65%, var(--ink-muted))';
         nodes += `<circle class="node wip${dim}" cx="${cx}" cy="${cy}" r="5" fill="var(--canvas)" stroke="${col}" stroke-width="1.5" stroke-dasharray="2.5 2"/>`;
+      } else if (isCur) {
+        nodes += currentTargetNodeSvg(cx, cy);
       } else if (c.isMerge) {
         nodes += `<circle class="node${dim}" cx="${cx}" cy="${cy}" r="4" fill="var(--canvas)" stroke="${laneColor(c.lane)}" stroke-width="1.5"/>`;
       } else if (c.unpushed && !tips.has(c.id)) {
@@ -269,7 +300,6 @@ export function renderGraph(root, {
       ? ranked.filter((r) => !shown.includes(r))
       : [];
     const pillOpts = (r) => ({
-      running: r.worktree && !r.primary && runningLanes.has(c.lane),
       current: !!currentBranch && !r.tag && !r.remote && r.name === currentBranch,
     });
     const overflowHTML = overflow
@@ -295,6 +325,8 @@ export function renderGraph(root, {
     const who = `<span class="who-mark" aria-hidden="true"><span class="avatar" style="--avatar-hue:${hue}">${img}${esc(authorInitial(c.author))}</span>${badge}</span>`;
     const sha = esc(String(c.id || '').slice(0, 7));
     const on = selectedCommit === c.id ? ' active-commit' : '';
+    const isCur = isCurrentCommit(c, { currentHead, currentBranch });
+    const curCls = isCur ? ' current-tip' : '';
     const unpushed = c.unpushed ? ' unpushed' : '';
     const laneStyle = on ? ` style="--row-lane: ${laneColor(c.lane)}"` : '';
     const whenTitle = c.at
@@ -302,7 +334,7 @@ export function renderGraph(root, {
       : (c.unpushed ? 'Not on remote · Show commit changes' : 'Show commit changes');
     // Keep author tooltip on `.who` only - a title on the row steals hover from the avatar.
     // Refs: clipped pills + optional +N (hover menu of the rest).
-    parts.push(`<div class="row clickable${sel}${on}${unpushed}"${laneStyle} role="button" tabindex="0" data-commit="${esc(c.id)}">${rowCells(cols, {
+    parts.push(`<div class="row clickable${sel}${on}${curCls}${unpushed}"${laneStyle} role="button" tabindex="0" data-commit="${esc(c.id)}">${rowCells(cols, {
       labels: refs,
       graph: '',
       author: who,
@@ -335,7 +367,7 @@ export function renderLinearHistory(root, {
   commits = [],
   selectedCommit = null,
   currentBranch = null,
-  runningLanes = new Set(),
+  currentHead = null,
   refPriority = null,
   labelsWidth = 0,
   gravatar = true,
@@ -344,6 +376,7 @@ export function renderLinearHistory(root, {
   const rowsEl = root.querySelector('.rows') || root;
   const cols = normalizeGraphColumns(columns ?? defaultGraphColumns());
   const showSvg = visibleColumns(cols).some((c) => c.id === 'graph');
+  const showRefStub = showSvg && hasAdjacentRefStub(cols);
   const width = 28;
   const { rows: layout, height } = layoutGraphRows(commits);
   const y = (i) => layout[i].cy;
@@ -353,15 +386,18 @@ export function renderLinearHistory(root, {
   let nodes = '';
   if (showSvg) {
     commits.forEach((c, i) => {
+      const isCur = isCurrentCommit(c, { currentHead, currentBranch });
       if (i < commits.length - 1) {
         edges += `<path class="edge" d="M${cx} ${y(i)} V${y(i + 1)}" stroke="${color}"/>`;
       } else {
         edges += `<path class="edge" d="M${cx} ${y(i)} V${height + ROW}" stroke="${color}"/>`;
       }
-      if ((c.refs || []).length) {
-        edges += `<path class="edge ref-stub" d="M0 ${y(i)} H${cx}" stroke="var(--hairline-strong)" stroke-width="1"/>`;
+      if (showRefStub && (c.refs || []).length) {
+        edges += refStubSvg(cx, y(i), { isCurrent: isCur });
       }
-      if (i === 0) {
+      if (isCur) {
+        nodes += currentTargetNodeSvg(cx, y(i));
+      } else if (i === 0) {
         nodes += `<circle class="node tip" cx="${cx}" cy="${y(i)}" r="5.5" fill="${color}" stroke="var(--canvas)" stroke-width="1.5"/>`;
       } else {
         nodes += `<circle class="node" cx="${cx}" cy="${y(i)}" r="3.5" fill="${color}"/>`;
@@ -386,7 +422,6 @@ export function renderLinearHistory(root, {
     });
     const hidden = overflow ? ranked.filter((r) => !shown.includes(r)) : [];
     const pillOpts = (r) => ({
-      running: r.worktree && !r.primary && runningLanes.has(c.lane),
       current: !!currentBranch && !r.tag && !r.remote && r.name === currentBranch,
       readonly: true,
     });
@@ -412,11 +447,13 @@ export function renderLinearHistory(root, {
     const who = `<span class="who-mark" aria-hidden="true"><span class="avatar" style="--avatar-hue:${hue}">${img}${esc(authorInitial(c.author))}</span>${badge}</span>`;
     const sha = esc(String(c.id || '').slice(0, 7));
     const on = selectedCommit === c.id ? ' active-commit' : '';
+    const isCur = isCurrentCommit(c, { currentHead, currentBranch });
+    const curCls = isCur ? ' current-tip' : '';
     const laneStyle = on ? ` style="--row-lane: ${color}"` : '';
     const whenTitle = c.at
       ? `${new Date(c.at * 1000).toISOString()} · Show commit on board`
       : 'Show commit on board';
-    return `<div class="row clickable selected-lane${on}"${laneStyle} role="button" tabindex="0" data-overview-commit="${esc(c.id)}">${rowCells(cols, {
+    return `<div class="row clickable selected-lane${on}${curCls}"${laneStyle} role="button" tabindex="0" data-overview-commit="${esc(c.id)}">${rowCells(cols, {
       labels: refs,
       graph: '',
       author: who,

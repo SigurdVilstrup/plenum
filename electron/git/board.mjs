@@ -844,14 +844,12 @@ async function historyBase(cwd, lanes, team, teamRef, { limit = 120, refSnap = n
   if (raw == null) return { baseRows: [], scanned: 0 };
 
   const localHeads = new Set();
-  const allLocals = new Set();
-  for (const [name, info] of snap.locals) {
-    allLocals.add(name);
+  for (const [, info] of snap.locals) {
     if (info.sha) localHeads.add(info.sha);
   }
 
   const heads = new Set([...lanes.map((l) => l.head).filter(Boolean), ...localHeads]);
-  const laneBranches = allLocals.size ? allLocals : new Set(lanes.map((l) => l.branch).filter(Boolean));
+  const laneBranches = new Set(lanes.map((l) => l.branch).filter(Boolean));
   const primaryBranch = lanes[0]?.branch;
   const rows = [];
 

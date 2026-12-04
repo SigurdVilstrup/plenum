@@ -131,3 +131,160 @@ test('renderGraph marks short ref pills with ref-short and renderLinearHistory r
   assert.deepEqual(names, ['master']);
   assert.match(l.rowsEl.innerHTML, /\+2/);
 });
+
+test('renderGraph highlights current HEAD with lit ref-stub, double-ring target node, and no run-dot', async () => {
+  const { renderGraph } = await import('./graph-live.js');
+  const makeRoot = () => {
+    const rowsEl = { innerHTML: '', scrollTop: 0, querySelectorAll: () => [] };
+    return { rowsEl, root: { querySelector: () => rowsEl } };
+  };
+  const commits = [
+    {
+      id: 'mainsha1',
+      parents: ['featsha2'],
+      lane: 0,
+      subject: 'Main ahead',
+      author: 'Ada',
+      email: 'ada@example.com',
+      when: '1m',
+      refs: [{ name: 'main', primary: true }],
+    },
+    {
+      id: 'featsha2',
+      parents: ['basesha3'],
+      lane: 0,
+      subject: 'Feature merge HEAD',
+      author: 'Sigurd',
+      email: 's@example.com',
+      when: '2m',
+      isMerge: true,
+      refs: [{ name: 'plan/wrapped', worktree: true }],
+    },
+    {
+      id: 'basesha3',
+      parents: [],
+      lane: 0,
+      subject: 'Base',
+      author: 'Ada',
+      email: 'ada@example.com',
+      when: '3m',
+      refs: [],
+    },
+  ];
+  const g = makeRoot();
+  // selectedLane = 2 differs from c.lane = 0; HEAD must still stay un-dimmed with target ring.
+  renderGraph(g.root, {
+    commits,
+    selectedLane: 2,
+    currentBranch: 'plan/wrapped',
+    currentHead: 'featsha2',
+    labelsWidth: 220,
+  });
+  const html = g.rowsEl.innerHTML;
+  assert.doesNotMatch(html, /run-dot/);
+  assert.match(html, /<path class="edge ref-stub current-tip" d="M0 45 H14" stroke="var\(--primary\)" stroke-width="2"\/>/);
+  assert.match(html, /<circle class="node tip-ring" cx="14" cy="45" r="8" fill="var\(--canvas\)" stroke="var\(--primary\)"/);
+  assert.match(html, /<circle class="node tip current-tip" cx="14" cy="45" r="5\.5" fill="var\(--primary\)"/);
+  assert.match(html, /class="row clickable dim current-tip"[^>]*data-commit="featsha2"/);
+  assert.doesNotMatch(html, /class="row clickable[^"]*current-tip"[^>]*data-commit="mainsha1"/);
+});
+
+test('renderGraph handles detached HEAD without dangling ref-stub and skips ref-stub when Graph precedes Branch/Tag', async () => {
+  const { renderGraph } = await import('./graph-live.js');
+  const makeRoot = () => {
+    const rowsEl = { innerHTML: '', scrollTop: 0, querySelectorAll: () => [] };
+    return { rowsEl, root: { querySelector: () => rowsEl } };
+  };
+  const commits = [
+    {
+      id: 'det1234',
+      parents: [],
+      lane: 0,
+      subject: 'Detached work',
+      author: 'Ada',
+      email: 'ada@example.com',
+      when: '1m',
+      refs: [],
+    },
+  ];
+  const g = makeRoot();
+  renderGraph(g.root, {
+    commits,
+    selectedLane: 1,
+    currentBranch: null,
+    currentHead: 'det1234',
+    labelsWidth: 200,
+  });
+  assert.match(g.rowsEl.innerHTML, /class="row clickable dim current-tip"[^>]*data-commit="det1234"/);
+  assert.match(g.rowsEl.innerHTML, /<circle class="node tip-ring"/);
+  assert.doesNotMatch(g.rowsEl.innerHTML, /ref-stub/);
+
+  const gReordered = makeRoot();
+  renderGraph(gReordered.root, {
+    commits: [{ ...commits[0], refs: [{ name: 'main', primary: true }] }],
+    selectedLane: 0,
+    currentBranch: 'main',
+    currentHead: 'det1234',
+    labelsWidth: 200,
+    columns: [
+      { id: 'graph', visible: true },
+      { id: 'labels', visible: true },
+      { id: 'author', visible: true },
+      { id: 'commit', visible: true },
+      { id: 'when', visible: true },
+    ],
+  });
+  assert.doesNotMatch(gReordered.rowsEl.innerHTML, /ref-stub/);
+});
+
+test('renderLinearHistory marks only matching HEAD with target ring and keeps non-HEAD tip standard', async () => {
+  const { renderLinearHistory } = await import('./graph-live.js');
+  const makeRoot = () => {
+    const rowsEl = { innerHTML: '', scrollTop: 0, querySelectorAll: () => [] };
+    return { rowsEl, root: { querySelector: () => rowsEl } };
+  };
+  const commits = [
+    {
+      id: 'other1',
+      parents: ['cur2'],
+      lane: 0,
+      subject: 'Other tip',
+      author: 'Ada',
+      email: 'ada@example.com',
+      when: '1m',
+      refs: [{ name: 'feat/other', worktree: true }],
+    },
+    {
+      id: 'cur2',
+      parents: [],
+      lane: 0,
+      subject: 'Current HEAD',
+      author: 'Sigurd',
+      email: 's@example.com',
+      when: '2m',
+      refs: [{ name: 'plan/wrapped', worktree: true }],
+    },
+  ];
+  const l = makeRoot();
+  renderLinearHistory(l.root, {
+    commits,
+    currentBranch: 'plan/wrapped',
+    currentHead: 'cur2',
+    labelsWidth: 220,
+  });
+  assert.doesNotMatch(l.rowsEl.innerHTML, /run-dot/);
+  assert.match(l.rowsEl.innerHTML, /<circle class="node tip" cx="14" cy="15"/);
+  assert.match(l.rowsEl.innerHTML, /<circle class="node tip-ring" cx="14" cy="45"/);
+  assert.match(l.rowsEl.innerHTML, /<path class="edge ref-stub current-tip" d="M0 45 H14"/);
+  assert.match(l.rowsEl.innerHTML, /class="row clickable selected-lane current-tip"[^>]*data-overview-commit="cur2"/);
+
+  const lOther = makeRoot();
+  renderLinearHistory(lOther.root, {
+    commits: [commits[0]],
+    currentBranch: 'plan/wrapped',
+    currentHead: 'cur2',
+    labelsWidth: 220,
+  });
+  assert.doesNotMatch(lOther.rowsEl.innerHTML, /tip-ring/);
+  assert.doesNotMatch(lOther.rowsEl.innerHTML, /current-tip/);
+});

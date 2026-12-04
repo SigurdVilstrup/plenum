@@ -322,8 +322,8 @@ function paintBoardGraph() {
     commits,
     selectedLane: state.selectedLane,
     selectedCommit,
-    runningLanes: new Set(state.board.lanes.filter((l) => l.running).map((l) => l.index)),
     currentBranch: lane?.branch || null,
+    currentHead: lane?.head || null,
     upstream: tip?.upstream || null,
     upstreamAhead: tip?.upstreamAhead || 0,
     upstreamBehind: tip?.upstreamBehind || 0,
@@ -9047,11 +9047,12 @@ function bindOverviewList(root = el.branchOverviewBody) {
     const labelsWidth = labelsCol?.getBoundingClientRect?.().width
       || parseFloat(getComputedStyle(graph).getPropertyValue('--graph-labels-w'))
       || 148;
+    const activeLane = laneByIndex(state.selectedLane);
     renderLinearHistory(graph, {
       commits,
       selectedCommit: ov.selectedSha,
-      currentBranch: laneByIndex(state.selectedLane)?.branch || null,
-      runningLanes: new Set((board?.lanes || []).filter((l) => l.running).map((l) => l.index)),
+      currentBranch: activeLane?.branch || null,
+      currentHead: activeLane?.head || null,
       refPriority: state.prefs.graphRefPriority,
       labelsWidth,
       gravatar: state.prefs.gravatar !== false,

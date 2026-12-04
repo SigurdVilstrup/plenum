@@ -1,58 +1,76 @@
-# infra-tree
+# Feature plan: head-graph-highlight
 
 ## Goal
 
-The repo-level `shared:` service row in the Lanes panel becomes **Infra**: a compact one-line root at the top of Lanes, with tree lines to Protected and every prepared lane, so it reads as "every lane sits on this". It becomes a selectable target with its own run strip. Run state (running / starting / stopped / failed) becomes obvious on every row. The per-lane agent CLI mark is removed.
+Make the commit where the selected lane's `HEAD` is located stand out immediately in the commit graph (Issue #192) using Option 3 (**lit ref-stub + double-ring target node**, with quiet `main` and crisper current-row weight), while removing the broken `.run-dot` indicator from graph ref pills and fixing `worktree` pill detection so plain local branches are no longer mislabeled as worktrees.
 
 ## User-visible behavior
 
-1. **Infra root row** (only when `board.shared.configured`):
-   - First row inside Lanes, above Protected. One line (same density as today's shared row, ~30px).
-   - Database icon with a state badge; name `Infra`; right-aligned state word (Running / Starting… / Stopped / Failed / External). Failed also shows `warning-circle`.
-   - Tooltip: `Infrastructure · <command>` + ready checks + error text if failed.
-   - Click → targets Infra (`state.infraSelected = true`). The selected lane keeps driving header + graph; only the panel strip moves. Clicking any lane row clears it. Keyboard: it's a `<button>` with `aria-pressed`.
-   - Right-click → existing ctx menu (renamed strings).
-2. **Infra strip** (when targeted), same height as a lane's `.lane-run`:
-   - Start/Stop toggle (existing `sharedToggleBtnHTML` rules), Terminal toggle, and a **Checks ▾** dropdown (`plugs-connected` + caret).
-   - Dropdown: because we don't know how many services a `shared.run` starts, list what we actually know — each ready check (port → `:5432`, URL, or command), then the `run` command (and `stop` if set), and "Edit in Settings…". No invented per-service status.
-   - Only one strip is shown in Lanes: Infra's when targeted, otherwise the selected lane's. Reserve strip behavior unchanged.
-3. **Tree lines**: Protected + prepared lane rows get an elbow connector from the Infra icon column when Infra exists. Lines are hairline-strong (neutral). No lines when Infra isn't configured. Lines stop at the last lane; reserve strip has none.
-4. **Run state on every row**:
-   - Lane / Protected mark gets a small run badge (bottom-right of the mark) when runnable: green Running, amber pulsing Starting, red Failed. Stopped = no badge (calm). Replaces the current green ring (`.mark.running::before`).
-   - Failed lanes also show a trailing `warning-circle` (danger) with title "Last run failed".
-   - Protected subtitle gains `Failed` alongside Running/Starting.
-5. **Rename** user-facing "Shared service/Shared terminal/Shared: …" to **Infra / Infrastructure** in panel, ctx menu, error sheet, toasts, run log empty text, palette commands, lane settings group head (keeps `shared:` yaml key mentioned). "Shared data" (lane data mode) is a different concept and stays.
-6. **Remove agent mark**: delete `laneAgentsHTML`, `.lane-agents` CSS, `agents` on board lanes, and `electron/lane/agents.mjs` (+ test) if nothing else uses it (only consumer is board.mjs → also saves a `ps` scan per board load).
+- **Happy path:**
+  - When a lane or worktree is selected, its `HEAD` commit row in the graph stands out cleanly even when `main` is ahead above it:
+    - The checked-out branch pill (`.ref.current`) keeps the `--primary` accent (`border-color: var(--primary)`, `background: var(--primary-bg)`, `font-weight: 600`, `--primary` `check-circle` icon), while `.ref.primary` (`main` / team branch) drops its `--primary` fill/border when it is not the checked-out branch so two lavender pills never compete.
+    - The horizontal connector from the pill into the graph node lights up in `--primary` (`2px` across `.labels-pills::after`, the column gap `.labels::after`, and the SVG `ref-stub` path — and never gets `.dim`).
+    - The `HEAD` commit's SVG node renders as a crisp double-ring target (`r="8"` outer ring in `--primary` + `r="5.5"` core in `--primary`), never dimmed.
+    - The `HEAD` commit row's subject text gets medium/semibold emphasis (`font-weight: 600`) while row background tint remains reserved strictly for click-selected commits (`.row.active-commit`).
+  - Plain local branches in the graph show the branch icon (`git-branch`) instead of the worktree icon (`tree-structure`); only branches actually checked out in a lane/worktree get `worktree: true`.
+  - Branch pills in the graph no longer show `.run-dot` (running state stays in the Lanes panel).
+- **Empty / first-run / detached HEAD:**
+  - Detached `HEAD` (where `currentBranch` is `null` but `currentHead` matches `c.id`): the row gets `.current-tip`, bold subject, and the SVG double-ring target node (with no dangling `ref-stub` if there are no ref pills).
+  - If `HEAD` is outside the loaded commit window or repo has 0 commits, nothing crashes or renders stray rings.
+  - Branch Overview (`renderLinearHistory`): also respects quiet `.ref.primary`, dropped `.run-dot`, and highlights the current branch tip's `ref-stub` + node if present in the overview slice.
+- **Errors / conflicts:**
+  - Same behavior during rebase/merge conflict states; `currentHead` still matches the lane's `HEAD` SHA when valid.
+- **Keyboard / shortcuts:**
+  - Unchanged (clicking/keyboard selecting a commit row still toggles `.active-commit`).
 
-## Files
+## Scope
 
-- `app/main.js` — `sharedRowHTML` → `infraRowHTML` + `infraRunHTML` + `openInfraChecksMenu`; `paintPanel` ordering/tree classes/selection; lane mark badge; strings; remove `laneAgentsHTML`.
-- `app/lib/protected-row.js` (+ test) — Failed in subtitle.
-- `app/styles/mock.css` / `app.css` — badge, tree elbows, infra row/strip, remove ring + `.lane-agents` + old `.shared-row`.
-- `electron/git/board.mjs`, `electron/lane/agents.mjs`(+test) — drop agents.
-- `docs/design.md` — Lanes panel line mentions Infra root.
+| In | Out |
+| --- | --- |
+| Highlight `HEAD` tip via lit `ref-stub` + double-ring target SVG node + bold subject (Option 3) | Adding full-row background wash to non-clicked `HEAD` row |
+| Quiet `.ref.primary` when not `.current` (and in `.ref-more-pop`) | Changing Lanes sidebar or toolbar layout |
+| Remove `.run-dot` and `runningLanes` plumbing from graph ref pills | Changing `.run-badge` in Lanes sidebar |
+| Fix `laneBranches` in `electron/git/board.mjs` so only actual worktree/lane branches get `worktree: true` | Changing `listBranches` or remote pill grouping |
+| Update unit tests (`graph-layout.test.mjs`, `board.test.mjs`) and `docs/design.md` if needed | — |
+
+## Touch list
+
+- `electron/git/board.mjs` — `historyBase`: build `laneBranches` from `lanes.map((l) => l.branch).filter(Boolean)` instead of `allLocals`.
+- `app/lib/graph-live.js` —
+  - Remove `running` / `.run-dot` from `refPill` and `runningLanes` usage in `renderGraph` / `renderLinearHistory`.
+  - Add `currentHead` option to `renderGraph` / `renderLinearHistory`; compute `isCurrentHead(c)` (matching `currentHead` SHA or `currentBranch` non-tag/non-remote ref).
+  - Add `.current-tip` class on the `HEAD` commit `.row`, light up its SVG `ref-stub` (`stroke="var(--primary)" stroke-width="2"`, no `.dim`), and render the double-ring target node (`tip-ring` + `var(--primary)` tip circle, no `.dim`).
+- `app/main.js` — pass `currentHead: lane?.head || null` to `renderGraph` (and stop building/passing `runningLanes` to `renderGraph` / `renderLinearHistory`).
+- `app/styles/mock.css` —
+  - Quiet `.ref.primary` and `.ref-more-pop .ref.primary` (keep `.ref.primary:not(.current)` neutral; `.ref.current` keeps `--primary` + `--primary-bg` + `font-weight: 600`).
+  - Style `.row.current-tip` (`msg .text` weight, lit `2px` `--primary` pill-side connector and gap bridge, full opacity even if `.dim`).
+  - Remove `.ref .run-dot` rule.
+- `docs/design.md` — update line 13 / line 31 note if needed so `main` pill isn't documented as using `--primary` when unselected.
+- Tests — `app/lib/graph-layout.test.mjs`, `electron/git/board.test.mjs` (verify `worktree` flag on local vs worktree branches, `.current-tip` + `ref-stub` + target ring + no `run-dot`).
 
 ## Risks
 
-- `state.selectedLane` is numeric everywhere; Infra targeting must NOT touch it (separate flag).
-- Strip min-height reserve logic (#185) must count Infra strip as "strip in Lanes".
-- Filter: Infra row hidden unless query matches "infra"/command (keep current behavior).
-- Reduced motion: pulse already disabled globally.
+- **Regressions:**
+  - Column reordering or hidden Graph column (`graph-no-svg` / `Settings → Graph`): pill-side connector CSS must remain gated on `:has(~ [data-col="graph"])` and `:has(+ [data-col="graph"])` so lines never dangle into Author/Commit.
+  - `overflow: hidden` / clipping on `.labels-pills`: `2px` connector line must stay vertically centered (`align-self: center`, gap bridge `margin-top: -1px`).
+  - Light/dark & vibrant themes: use only `var(--primary)`, `var(--hairline-strong)`, `var(--canvas)`, `var(--surface-2)`, `var(--ink)`.
+- **Lane / protected assumptions:**
+  - Protected lane (`lane 0`, `main`) checked out: `main` is BOTH `.primary` and `.current`, so `.ref.current` takes precedence and lights up cleanly as the current branch! When on a feature lane, `main` becomes quiet neutral while the feature branch is accented.
+- **MCP / CLI surface:**
+  - None (no schema changes to `board` other than accurate `r.worktree` boolean on commit refs).
 
 ## Verify
 
-- `npm test`
-- `npm run smoke:init` + dev app with a `shared:` in `tmp/smoke-repo/.plenum/lane.yaml`: states stopped → starting → ready → failed (bad command) → external.
-- Visual: light + dark, selected/unselected, panel 260px.
+- [x] Manual UI walk (dark & light themes, `main` ahead of feature worktree, Protected selected, active commit click, Settings → Graph preview)
+- [x] `npm test` (529/529 passing with `GIT_EDITOR` unset)
+- [x] UX edge cases: `main` selected vs feature lane selected, detached HEAD, `+N` overflow on current tip, Graph column hidden or reordered
+- [x] Technical review notes (adjacent `+ [data-col="graph"]` CSS selector landed)
 
 ## Plan review decisions (UI / UX / tech)
 
-- Label is **Infrastructure** (user call). Icon `plugs-connected`; `database` stays the Data-mode fact.
-- Targeting is keyed `root#selectedLane` (`state.infraFor`): any selection change or repo switch drops it — no need to touch the ~14 places that set `selectedLane`.
-- While Infrastructure holds the strip, the selected lane keeps a bold name, no fill (`.lane-row.current`).
-- Failed wins over running everywhere (`laneRunState`). One signal per row: red badge + `failed` meta (lanes) / `Failed` in Protected subtitle. No extra warning icon.
-- Run badge is a knock-out dot on the mark (stopped = none); replaces the old green ring.
-- State word: Ready for a one-shot that exited 0; Running for a live process or one started outside Plenum (tooltip + details say "outside Plenum").
-- Details menu: state, Show error…, ready checks, run/stop commands, Restart, Open terminal, Edit in Settings…. Palette adds "Go to Infrastructure".
-- Known limit: a lane's failed state can disappear when the registry prunes a dead pid (unchanged behavior).
-- Also fixed: Shared/Infrastructure right-click menu was never attached (did nothing).
+- **Quiet `.ref.primary` everywhere:** Remove `--primary` styling from `.ref.primary`, `button.ref.primary:hover`, `.ref.ref-peek.primary`, `.ref-more-pop .ref.primary`, and `.ref-more-pop .ref.primary .icon` so unselected `main` never flashes lavender on hover, peek, or `+N` popover. `.ref.current` keeps the accent (including when `main` is checked out: `.ref.primary.current`).
+- **Node & ring rendering (`graph-live.js`):** Check `!c.isWIP && isCurrentHead(c)` *before* `c.isMerge` / `c.unpushed` / `tips` (and before `i === 0` in `renderLinearHistory`) so merge/unpushed `HEAD` commits still render the double-ring target and non-HEAD Branch Overview tips do not. Render the `r="8"` outer `.tip-ring` with `fill="var(--canvas)"` so vertical lane lines and the `2px` `ref-stub` do not bleed through the gap between the outer ring and `r="5.5"` core.
+- **Connector gating & `.dim` override:** Emit SVG `ref-stub` only when `labels` is visible before `graph` in `cols`. In `mock.css`, ensure `.row.current-tip` explicitly keeps `opacity: 1` on `.labels-pills::after` and `.labels::after` even when the row has `.dim` (`c.lane !== selectedLane`), and ensure `.row.current-tip .msg .text` keeps `font-weight: 600` even when `.active-commit` is also set.
+- **Branch Overview & Settings preview:** Pass `currentHead: laneByIndex(state.selectedLane)?.head || null` to `renderLinearHistory` in `app/main.js` as well; keep `isCurrentHead` matching `currentBranch` when `currentHead` is omitted (preserves `paintSettingsGraphPreview`).
+- **Clean up `allLocals`:** Drop unused `allLocals` in `electron/git/board.mjs` `historyBase` once `laneBranches` uses `lanes`.
+

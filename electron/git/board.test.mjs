@@ -723,3 +723,44 @@ test('loadBoard: prunable worktree dirs are filtered out of lanes', async () => 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('loadBoard: marks worktree: true only for branches checked out in lanes, not plain local branches', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-pill-wt-'));
+  const wt = path.join(os.tmpdir(), `plenum-pill-wt-lane-${Date.now()}`);
+  try {
+    git(['init', '-b', 'main', root]);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'hello');
+    git(['add', 'README'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['branch', 'plain/local-only'], root);
+    git(['checkout', 'plain/local-only'], root);
+    git(['commit', '--allow-empty', '-m', 'plain local tip'], root);
+    git(['checkout', 'main'], root);
+    git(['worktree', 'add', '-b', 'feat/in-lane', wt], root);
+    git(['commit', '--allow-empty', '-m', 'lane tip'], wt);
+
+    const board = await loadBoard(root);
+    const byBranch = new Map();
+    for (const c of board.commits) {
+      for (const r of c.refs || []) byBranch.set(r.name, r);
+    }
+    assert.deepEqual(
+      { primary: byBranch.get('main')?.primary, worktree: byBranch.get('main')?.worktree },
+      { primary: true, worktree: false },
+    );
+    assert.deepEqual(
+      { primary: byBranch.get('plain/local-only')?.primary, worktree: byBranch.get('plain/local-only')?.worktree },
+      { primary: false, worktree: false },
+    );
+    assert.deepEqual(
+      { primary: byBranch.get('feat/in-lane')?.primary, worktree: byBranch.get('feat/in-lane')?.worktree },
+      { primary: false, worktree: true },
+    );
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

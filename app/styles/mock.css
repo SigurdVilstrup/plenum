@@ -2522,7 +2522,7 @@ a.navitem.back {
   height: 100%;
 }
 /* #178: continue the SVG ref-stub through empty Branch/Tag space up to the pill. */
-.graph:not(.graph-no-svg) .row .labels:has(~ [data-col="graph"]) .labels-pills:has(.ref)::after {
+.graph:not(.graph-no-svg) .row .labels:has(+ [data-col="graph"]) .labels-pills:has(.ref)::after {
   content: '';
   flex: 1 1 0;
   align-self: center;
@@ -2534,13 +2534,13 @@ a.navitem.back {
   pointer-events: none;
 }
 /* When +N sits at the right edge of Branch/Tag, keep the line flush into +N (and leave >=4px when pills clip). */
-.graph:not(.graph-no-svg) .row .labels:has(~ [data-col="graph"]):has(.labels-pills > .ref):has(> .ref-more) {
+.graph:not(.graph-no-svg) .row .labels:has(+ [data-col="graph"]):has(.labels-pills > .ref):has(> .ref-more) {
   gap: 0;
 }
-.graph:not(.graph-no-svg) .row .labels:has(~ [data-col="graph"]) .labels-pills:has(.ref):has(~ .ref-more)::after {
+.graph:not(.graph-no-svg) .row .labels:has(+ [data-col="graph"]) .labels-pills:has(.ref):has(~ .ref-more)::after {
   min-width: 4px;
 }
-.graph:not(.graph-no-svg) .row.dim .labels:has(~ [data-col="graph"]) .labels-pills:has(.ref)::after {
+.graph:not(.graph-no-svg) .row.dim:not(.current-tip) .labels:has(+ [data-col="graph"]) .labels-pills:has(.ref)::after {
   opacity: 0.4;
 }
 /* Bridge the column gap when Graph sits next to Branch/Tag (SVG stub starts at M0). */
@@ -2558,8 +2558,20 @@ a.navitem.back {
   background: var(--hairline-strong);
   pointer-events: none;
 }
-.graph:not(.graph-no-svg) .row.dim .labels:has(.labels-pills > .ref):has(+ [data-col="graph"])::after {
+.graph:not(.graph-no-svg) .row.dim:not(.current-tip) .labels:has(.labels-pills > .ref):has(+ [data-col="graph"])::after {
   opacity: 0.4;
+}
+/* Checked-out HEAD row: light the full stub connector from pill into the target node. */
+.graph:not(.graph-no-svg) .row.current-tip .labels:has(+ [data-col="graph"]) .labels-pills:has(.ref)::after {
+  height: 2px;
+  background: var(--primary);
+  opacity: 1;
+}
+.graph:not(.graph-no-svg) .row.current-tip .labels:has(.labels-pills > .ref):has(+ [data-col="graph"])::after {
+  height: 2px;
+  margin-top: -1px;
+  background: var(--primary);
+  opacity: 1;
 }
 .row .labels-pills > .ref {
   flex: 0 1 auto;
@@ -2642,12 +2654,16 @@ a.navitem.back {
   color: var(--ink-subtle);
 }
 .ref-more-pop .ref.primary {
+  color: var(--ink);
+}
+.ref-more-pop .ref.current {
   border-color: var(--primary);
   background: var(--primary-bg);
   color: var(--ink);
+  font-weight: 600;
 }
-.ref-more-pop .ref.primary .icon {
-  color: var(--primary-hover);
+.ref-more-pop .ref.current .icon {
+  color: var(--primary);
   opacity: 1;
 }
 .ref-more-pop .ref.worktree .icon {
@@ -2669,6 +2685,10 @@ a.navitem.back {
 
 .row.active-commit .msg .text {
   font-weight: 500;
+}
+
+.row.current-tip .msg .text {
+  font-weight: 600;
 }
 
 /* Other-lane rows stay full ink; only the graph edges/nodes dim. */
@@ -2777,9 +2797,7 @@ button.ref:hover {
   color: var(--ink);
 }
 
-button.ref.primary:hover,
 button.ref.current:hover,
-.ref.ref-peek.primary,
 .ref.ref-peek.current {
   border-color: var(--primary);
   background: color-mix(in srgb, var(--primary) 28%, var(--surface-2));
@@ -2808,8 +2826,6 @@ button.ref.current:hover,
 }
 
 .ref.primary {
-  border-color: var(--primary);
-  background: var(--primary-bg);
   color: var(--ink);
 }
 
@@ -4062,15 +4078,6 @@ a.navitem {
   .mark.live-ring i {
     animation: none;
   }
-}
-
-.ref .run-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--success);
-  margin-left: 2px;
-  flex-shrink: 0;
 }
 
 a.btn {
