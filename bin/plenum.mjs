@@ -207,7 +207,9 @@ export async function main(argv = process.argv) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   // One-shot commands exit now; lane readiness monitors would otherwise keep the CLI alive.
-  main(process.argv).then(() => { if (process.argv[2] !== 'mcp') process.exit(0); }).catch((err) => {
+  // Pipes are async on macOS: exiting before they drain cut `--json` output off at 8 KB.
+  const exitFlushed = (code) => process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
+  main(process.argv).then(() => { if (process.argv[2] !== 'mcp') exitFlushed(0); }).catch((err) => {
     if (err?.code === 'PORT_IN_USE') {
       const hint = err.canReassign
         ? 'Stop the conflicting process or start a new slot from Plenum.'
@@ -216,6 +218,6 @@ if (isMain) {
     } else {
       console.error(err.message || err);
     }
-    process.exit(err.exitCode || 1);
+    exitFlushed(err.exitCode || 1);
   });
 }
