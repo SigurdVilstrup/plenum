@@ -921,6 +921,11 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   border-bottom: 0;
 }
 
+/* Choice rows with an action (stash Drop): radio, text, button on one line. */
+.window.app .modal .list-row.choice:has(> .btn) {
+  grid-template-columns: 16px 1fr auto;
+}
+
 @keyframes sheet-in {
   from { transform: translateY(-12px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
