@@ -45,6 +45,7 @@ if (grow) {
   await page.mouse.move(150, grow.y + grow.dy / 2, { steps: 6 });
   await page.mouse.move(150, grow.y + grow.dy, { steps: 6 });
   await page.mouse.up();
+  await page.mouse.move(-1, -1); // park the pointer outside the page so no splitter or row looks hovered
   await wait(800);
 }
 
