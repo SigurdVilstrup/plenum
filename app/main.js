@@ -2857,8 +2857,8 @@ function gitActionsHTML(l) {
     ? `<button class="btn" type="button" data-act="stash" title="Stash uncommitted changes">${iconHTML('stack', 'sm')}Stash</button>`
     : `<button class="btn" type="button" data-act="stash" disabled title="Nothing to stash">${iconHTML('stack', 'sm')}Stash</button>`);
   a.push(stashes
-    ? `<button class="btn" type="button" data-act="stashPop" title="Stash… Pop, Apply, Drop">${iconHTML('stack', 'sm')}Stash…${stashes > 1 ? ` · ${stashes}` : ''}</button>`
-    : `<button class="btn" type="button" data-act="stashPop" disabled title="No stash">${iconHTML('stack', 'sm')}Stash…</button>`);
+    ? `<button class="btn" type="button" data-act="stashPop" title="Pop, apply or drop a stash">${iconHTML('stack', 'sm')}Pop stash…${stashes > 1 ? ` · ${stashes}` : ''}</button>`
+    : `<button class="btn" type="button" data-act="stashPop" disabled title="No stash">${iconHTML('stack', 'sm')}Pop stash…</button>`);
   const tip = laneBranchTip(l);
   const pullBehind = tip?.upstreamBehind || 0;
   const diverged = !l.isPrimary && laneDivergedFromUpstream(l);
@@ -9849,7 +9849,7 @@ function paletteCommands() {
     { id: 'doctor', label: 'Lane setup…', run: () => openLaneSetup(), when: !!state.board, match: ['set up lane runner', 'runner', 'lane.yaml'] },
     { id: 'commit', label: 'Commit…', run: () => openCommitSheet(lane), when: lane && lane.dirty },
     { id: 'stash', label: 'Stash uncommitted', run: () => handleAction('stash', lane), when: lane && lane.dirty },
-    { id: 'stashSheet', label: 'Stash…', run: () => openStashPopSheet(lane), when: !!lane, match: ['stash pop', 'apply stash', 'drop stash'] },
+    { id: 'stashSheet', label: 'Pop stash…', run: () => openStashPopSheet(lane), when: !!lane, match: ['stash pop', 'apply stash', 'drop stash'] },
     { id: 'amend', label: 'Amend…', run: () => amendTip(), when: lane && !laneDetached(lane) && !boardBisecting(), match: ['amend tip'] },
     { id: 'resetTo', label: 'Reset to…', run: () => {
       const tip = lane?.head;
