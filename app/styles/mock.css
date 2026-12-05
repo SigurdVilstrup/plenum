@@ -1516,17 +1516,6 @@ a.iconbtn,
   text-overflow: ellipsis;
 }
 
-.lane-row .folder {
-  grid-column: 2 / -1;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 1px;
-}
-
 .lane-row .meta,
 .lane-row .metas {
   display: inline-flex;
@@ -1708,12 +1697,8 @@ a.iconbtn,
   display: block;
 }
 
-.mark.working {
-  color: var(--warning);
-}
 .mark.working i {
   background: currentColor;
-  animation: pulse 1.6s ease-in-out infinite;
 }
 
 .mark.unmerged {

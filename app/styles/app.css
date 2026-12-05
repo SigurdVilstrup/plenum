@@ -1901,7 +1901,6 @@ html.feedback-redact * {
 }
 
 html.feedback-redact .lane-row .name,
-html.feedback-redact .lane-row .folder,
 html.feedback-redact [data-branch-name],
 html.feedback-redact .remote-alert span,
 html.feedback-redact #lane-head h1,

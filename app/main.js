@@ -2084,14 +2084,13 @@ function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '' } = {}) {
   const meta = rs === 'failed'
     ? `<span class="meta bad" title="Last run failed · open the terminal for output">failed</span>`
     : (l.readiness === 'safe' ? `<span class="meta ok">merged</span>` : `<span class="meta"></span>`);
-  const folder = l.folder ? `<span class="folder">${esc(l.folder)}</span>` : '';
   const isSelected = l.index === selected;
   const hasStrip = isSelected && !infraOn;
   const rowCls = hasStrip ? ' selected' : (isSelected ? ' current' : '');
   // #185: one strip under the selected lane inside Lanes — section height stays put when switching.
   return `<div class="lane-block${hasStrip ? ' selected' : ''}${treeCls}">
     <button class="lane-row${enter}${rowCls}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)}">
-      ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneWipHTML(l)}</span>${folder}
+      ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneWipHTML(l)}</span>
     </button>
     ${hasStrip ? laneRunHTML(l) : ''}
   </div>`;
@@ -2296,7 +2295,6 @@ function paintPanel() {
       return `<button class="lane-row branch-row${isSelected ? (infraOn ? ' current' : ' selected') : ''}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)} · Open as lane via header or right-click">
         <span class="mark">${iconHTML('git-branch')}</span>
         <span class="lane-main"><span class="name">${esc(l.name)}</span></span>
-        ${l.folder ? `<span class="folder">${esc(l.folder)}</span>` : ''}
       </button>`;
     }).join('')
     : emptyNote(q ? 'No match' : '');
