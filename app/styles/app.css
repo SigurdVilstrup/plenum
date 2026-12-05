@@ -2478,7 +2478,7 @@ body.is-row-resizing * {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  color: var(--ink);
+  color: var(--ink-subtle);
 }
 .window.app .panel .branch-row .meta.drift .drift-n {
   display: inline-flex;

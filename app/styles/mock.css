@@ -2861,9 +2861,10 @@ button.ref.current:hover,
   display: inline-flex;
   align-items: center;
   margin-left: 1px; /* + flex gap = 5px from the name */
+  font-size: 9px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
-  color: var(--ink);
+  color: var(--ink-subtle);
 }
 .ref .ref-drift-n {
   display: inline-flex;
