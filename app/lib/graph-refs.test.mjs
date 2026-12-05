@@ -164,3 +164,11 @@ test('width-budgeted visibleRefs fits short pairs and avoids cramming long neigh
   assert.deepEqual(atWider.shown.map((r) => r.name), ['main', 'feat/very-long-branch-name']);
   assert.equal(atWider.overflow, 1);
 });
+
+test('a current branch with no remote copy carries the unpushed count on its pill', () => {
+  const refs = [{ name: 'feat/x' }, { name: 'main', primary: true }];
+  const on = visibleRefs(refs, { currentBranch: 'feat/x', unpushed: 3 });
+  assert.equal(on.shown.find((r) => r.name === 'feat/x').driftUnpushed, 3);
+  const off = visibleRefs(refs, { currentBranch: 'feat/x' });
+  assert.ok(!off.shown.some((r) => r.driftUnpushed));
+});

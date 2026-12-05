@@ -327,6 +327,7 @@ function paintBoardGraph() {
     upstream: tip?.upstream || null,
     upstreamAhead: tip?.upstreamAhead || 0,
     upstreamBehind: tip?.upstreamBehind || 0,
+    unpushed: unpushedOnlyCount(tip),
     refPriority: state.prefs.graphRefPriority,
     labelsWidth,
     gravatar: state.prefs.gravatar !== false,
@@ -2688,9 +2689,20 @@ function branchDrift(br, board) {
   return c ? { behind: c.behind || 0, ahead: c.ahead || 0, ref: branchVsRef(board) } : null;
 }
 
+/** Commits on a local branch that has no remote copy yet (cloud count); 0 when it has one or the repo has no remote. */
+function unpushedOnlyCount(br) {
+  if (!br || br.remote || br.isTeam || br.upstream || br.hasRemote) return 0;
+  if (!(state.board?.branches || []).some((b) => b.remote)) return 0;
+  return br.ahead || 0;
+}
+
 function branchMetaHTML(br, board) {
   // Branch list: vs upstream by default (pull/push); a named baseline when one is picked in the header (#46).
   const d = branchDrift(br, board);
+  const local = !d && unpushedOnlyCount(br);
+  if (local) {
+    return `<span class="metas"><span class="meta drift" title="${local} commit${local === 1 ? '' : 's'}, branch not on origin yet"><span class="drift-n">${iconHTML('cloud')}${local}</span></span></span>`;
+  }
   if (!d?.behind && !d?.ahead) return `<span class="metas"></span>`;
   const one = (n, name) => `<span class="drift-n">${iconHTML(name)}${n}</span>`;
   const bits = (d.behind ? one(d.behind, 'arrow-down') : '') + (d.ahead ? one(d.ahead, 'arrow-up') : '');

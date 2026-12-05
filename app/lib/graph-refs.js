@@ -33,7 +33,8 @@ function driftPx(ref) {
   const count = (n) => 4 + 11 + String(n).length * PILL_CHAR_PX;
   const ahead = Number(ref?.driftAhead) || 0;
   const behind = Number(ref?.driftBehind) || 0;
-  return Math.ceil((behind ? count(behind) : 0) + (ahead ? count(ahead) : 0));
+  const unpushed = Number(ref?.driftUnpushed) || 0;
+  return Math.ceil((behind ? count(behind) : 0) + (ahead ? count(ahead) : 0) + (unpushed ? count(unpushed) : 0));
 }
 
 /** Estimated rendered pill width in px (11px mono + icon/padding chrome). */
@@ -72,6 +73,7 @@ export function maxRefsForWidth(widthPx) {
  *   upstream?: string|null,
  *   upstreamAhead?: number,
  *   upstreamBehind?: number,
+ *   unpushed?: number, commits on a branch with no remote copy yet (shown as a cloud count)
  *   priority?: string[],
  * }} [opts]
  */
@@ -83,8 +85,10 @@ export function visibleRefs(refs, opts = {}) {
     upstream = null,
     upstreamAhead = 0,
     upstreamBehind = 0,
+    unpushed = 0,
     priority = defaultGraphRefPriority(),
   } = opts;
+  const noRemote = Number(unpushed) || 0;
   const ahead = Number(upstreamAhead) || 0;
   const behind = Number(upstreamBehind) || 0;
   const drifted = ahead > 0 || behind > 0;
@@ -103,15 +107,15 @@ export function visibleRefs(refs, opts = {}) {
 
   // When drifted, leave origin/X on the commit git put it on (the remote tip).
   // Put ↑↓ on the current branch pill — never fake-glue the remote onto the local tip.
-  if (onCurrentTip && drifted && currentBranch) {
+  if (onCurrentTip && (drifted || noRemote) && currentBranch) {
     list = list.map((r) => (!r.tag && !r.remote && r.name === currentBranch
-      ? { ...r, driftAhead: ahead, driftBehind: behind }
+      ? { ...r, driftAhead: ahead, driftBehind: behind, driftUnpushed: noRemote }
       : r));
   } else {
     // Drift counts are tip-only; strip any stale ones from other rows.
     list = list.map((r) => {
-      if (r.driftAhead || r.driftBehind) {
-        const { driftAhead: _a, driftBehind: _b, ...rest } = r;
+      if (r.driftAhead || r.driftBehind || r.driftUnpushed) {
+        const { driftAhead: _a, driftBehind: _b, driftUnpushed: _u, ...rest } = r;
         return rest;
       }
       return r;

@@ -53,8 +53,10 @@ function rowCells(cols, cells, titles = {}) {
 const driftHTML = (r) => {
   const ahead = Number(r.driftAhead) || 0;
   const behind = Number(r.driftBehind) || 0;
+  const unpushed = Number(r.driftUnpushed) || 0;
   const one = (n, name) => `<span class="ref-drift-n">${icon(name)}${n}</span>`;
-  return (behind ? one(behind, 'arrow-down') : '') + (ahead ? one(ahead, 'arrow-up') : '');
+  return (behind ? one(behind, 'arrow-down') : '') + (ahead ? one(ahead, 'arrow-up') : '')
+    + (unpushed ? `<span class="ref-drift-n" title="${unpushed} commit${unpushed === 1 ? '' : 's'}, branch not on origin yet">${icon('cloud')}${unpushed}</span>` : '');
 };
 
 /** Branch/Tag cell: pills clip inside the column; +N popover stays outside the clip. */
@@ -63,7 +65,7 @@ const labelsCellHTML = (shownPillsHTML, overflowHTML = '') => (
 );
 
 const refPill = (r, { current = false, readonly = false } = {}) => {
-  const drifted = (Number(r.driftAhead) || 0) > 0 || (Number(r.driftBehind) || 0) > 0;
+  const drifted = (Number(r.driftAhead) || 0) > 0 || (Number(r.driftBehind) || 0) > 0 || (Number(r.driftUnpushed) || 0) > 0;
   const bisect = r.bisect ? String(r.bisect) : '';
   const cls = [
     'ref',
@@ -171,6 +173,7 @@ export function renderGraph(root, {
   upstream = null,
   upstreamAhead = 0,
   upstreamBehind = 0,
+  unpushed: noRemote = 0,
   refPriority = null,
   labelsWidth = 0,
   gravatar = true,
@@ -289,6 +292,7 @@ export function renderGraph(root, {
       upstream,
       upstreamAhead,
       upstreamBehind,
+      unpushed: noRemote,
       priority: refPriority || defaultGraphRefPriority(),
       labelsWidth,
       max: maxRefsForWidthSafe(labelsWidth),
