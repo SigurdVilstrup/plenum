@@ -114,6 +114,18 @@ function parseWorktrees(text) {
   return out;
 }
 
+/** A rebase/merge/cherry-pick/revert left half-done in this worktree (pure fs, no spawn). */
+function pausedOperation(worktreePath) {
+  const gitDir = resolveGitDirFs(worktreePath);
+  if (!gitDir) return null;
+  const has = (f) => fs.existsSync(path.join(gitDir, f));
+  if (has('rebase-merge') || has('rebase-apply')) return 'rebase';
+  if (has('MERGE_HEAD')) return 'merge';
+  if (has('CHERRY_PICK_HEAD')) return 'cherry-pick';
+  if (has('REVERT_HEAD')) return 'revert';
+  return null;
+}
+
 /** Mid-rebase git detaches HEAD; the branch being rebased is still this lane's branch. */
 function rebasingBranch(worktreePath) {
   const gitDir = resolveGitDirFs(worktreePath);
@@ -1145,6 +1157,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       folder: index === 0 ? null : folderLabel(tree.path, trees[0].path, branch),
       branch,
       detached,
+      operation: pausedOperation(tree.path),
       isPrimary: index === 0,
       behind,
       ahead,

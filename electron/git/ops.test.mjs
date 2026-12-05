@@ -579,3 +579,17 @@ test('prereq runs once per machine across multiple createLane calls', async () =
   await ops.createLane(root, { name: 'two', branch: 'feat/two' });
   assert.equal(fs.readFileSync(marker, 'utf8'), '1');
 });
+
+test('rebaseLane on a lane already paused mid-rebase resumes the conflict walk instead of failing to stash', async () => {
+  const { root } = await fixture();
+  let board = await ops.createLane(root, { name: 'one', branch: 'feat/one' });
+  const lane = board.lanes.find((l) => l.branch === 'feat/one');
+  gitIdentity(lane.path, sh);
+  fs.writeFileSync(path.join(lane.path, 'a.txt'), 'lane\n');
+  sh(['commit', '-am', 'lane'], lane.path);
+  fs.writeFileSync(path.join(root, 'a.txt'), 'main\n');
+  sh(['commit', '-am', 'main'], root);
+  await assert.rejects(ops.rebaseLane(root, lane.index, 'main'), (e) => e.code === 'CONFLICT');
+  // Second attempt (lane is now detached mid-rebase with unmerged files)
+  await assert.rejects(ops.rebaseLane(root, lane.index, 'main'), (e) => e.code === 'CONFLICT' && e.operation === 'rebase');
+});

@@ -16,6 +16,7 @@ import {
   rememberRebaseStash,
   isConflictError,
   conflictPayload,
+  detectOperation,
 } from './conflict.mjs';
 import * as undo from './undo.mjs';
 
@@ -465,6 +466,9 @@ export async function rebaseLane(root, laneIndex, onto, opts = {}) {
   if (lane.detached || !lane.branch) throw new Error('Check out a branch on this lane before rebasing.');
   const target = String(onto || '').trim() || ctx.teamRef;
   if (target.startsWith('-') || target.includes('..') || /\s/.test(target)) throw new Error('Invalid rebase target.');
+  // Already mid-rebase/merge: stashing would fail ("could not write index"), so resume the conflict walk instead.
+  const inProgress = await detectOperation(lane.path);
+  if (inProgress) throw conflictPayload(lane.path, await listConflictsAt(lane.path), inProgress);
   // Dirty trees auto-stash then pop, same as pull (#153) and checkout (#136).
   let stashed = false;
   if (await hasAnyDirty(lane.path)) {

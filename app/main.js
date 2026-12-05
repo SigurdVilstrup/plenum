@@ -2074,6 +2074,8 @@ function laneWipHTML(l) {
   return n ? `<span class="lane-wip" title="${n} uncommitted file${n === 1 ? '' : 's'}">${iconHTML('pencil-simple', 'sm')}<span class="mono">${n}</span></span>` : '';
 }
 
+const PAUSED_OP_LABEL = { rebase: 'rebasing', merge: 'merging', 'cherry-pick': 'cherry-picking', revert: 'reverting' };
+
 function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '' } = {}) {
   const enter = state.enteringLanes.has(l.index) ? ' enter' : '';
   const flash = state.flashMarks.has(l.index) ? ' flash' : '';
@@ -2082,7 +2084,9 @@ function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '' } = {}) {
   if (l.readiness === 'working') mark = `<span class="mark working${flash}" title="Working: uncommitted changes.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
   else if (l.readiness === 'safe') mark = `<span class="mark safe${flash}" title="Safe to remove: merged, tree clean.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
   else mark = `<span class="mark unmerged${flash}" title="Not merged yet.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
-  const meta = rs === 'failed'
+  const meta = l.operation
+    ? `<span class="meta bad" title="${esc(l.operation)} is stopped half-way · select the lane and use Resolve">${esc(PAUSED_OP_LABEL[l.operation] || 'paused')}</span>`
+    : rs === 'failed'
     ? `<span class="meta bad" title="Last run failed · open the terminal for output">failed</span>`
     : (l.readiness === 'safe' ? `<span class="meta ok">merged</span>` : `<span class="meta"></span>`);
   const isSelected = l.index === selected;
@@ -2838,6 +2842,11 @@ function gitActionsHTML(l) {
   // Fixed slots: Commit · Stash · Pop · Pull · Push (or Force push when diverged).
   const stashes = state.board?.stashCount || 0;
   const a = [];
+  if (l?.operation) {
+    // Half-done rebase/merge: pull/push/stash would fail or make it worse, so the only way forward is the walk (Continue / Skip / Abort).
+    a.push(`<button class="btn primary" type="button" data-act="conflicts" title="Finish or abort the ${esc(l.operation)} that was left half-done">${iconHTML('warning-circle', 'sm')}Resolve ${esc(l.operation)}…</button>`);
+    return a.join('');
+  }
   if (state.conflictRoot) {
     a.push(`<button class="btn" type="button" data-act="conflicts" title="Pick up the conflict walk">${iconHTML('warning-circle', 'sm')}Resolve conflicts</button>`);
   }

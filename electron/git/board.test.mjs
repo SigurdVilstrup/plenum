@@ -814,4 +814,5 @@ test('a lane stopped mid-rebase keeps its branch instead of reading as detached'
   const l = board.lanes.find((x) => x.path.endsWith('feat'));
   assert.equal(l.branch, 'feat/x');
   assert.equal(l.detached, false);
+  assert.equal(l.operation, 'rebase');
 });
