@@ -64,7 +64,7 @@ Flags: `--skip-test`, `--skip-pack`, `--skip-launch`, `--json`.
 Release progress:
 - [ ] 1. Preconditions
 - [ ] 2. Local dry run (release:check)
-- [ ] 3. Remote dry run (workflow_dispatch)
+- [ ] 3. Remote dry run (workflow_dispatch; `notarize=true` if signing inputs changed)
 - [ ] 4. Fix loop — any failure: small fix commit, restart at 2
 - [ ] 5. Confirm bump + notes
 - [ ] 6. Bump + tag + push (real release)
@@ -100,7 +100,13 @@ gh run list --workflow=release.yml --limit 1
 gh run watch <id> --exit-status
 ```
 
-Runs on the Mac runner with real signing/notarization. The `publish` job is skipped unless the ref is a `v*` tag, so nothing reaches GitHub Releases or plenum.sh. Local can pass while remote fails (signing, clean checkout, runner env) — that is the point.
+Runs on the Mac runner with real code signing. **Notarization is skipped by default** (slow Apple queue; failures there are rare). Add `-f notarize=true` for the full thing:
+
+```bash
+gh workflow run release.yml --ref main -f notarize=true
+```
+
+Use `notarize=true` when anything notarization cares about changed since the last release: `build/entitlements.mac.plist`, the `build.mac` config, the Electron version, or native/unsigned binaries. Tag runs always notarize, so skipping it in the dry run leaves that one gap. The `publish` job is skipped unless the ref is a `v*` tag, so nothing reaches GitHub Releases or plenum.sh. Local can pass while remote fails (signing, clean checkout, runner env) — that is the point.
 
 ### 4. Fix loop
 

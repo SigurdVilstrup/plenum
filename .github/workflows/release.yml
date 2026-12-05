@@ -7,6 +7,11 @@ on:
   # Remote dry run: full signed build + OTA gates, never publishes (see publish `if`).
   # gh workflow run release.yml --ref main
   workflow_dispatch:
+    inputs:
+      notarize:
+        description: 'Also notarize with Apple (slow). Off by default for dry runs; tag runs always notarize.'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -57,7 +62,16 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npm run build && npx electron-builder --mac --publish never
+          # Dry runs (workflow_dispatch) skip notarization unless asked; tags always notarize.
+          SKIP_NOTARIZE: ${{ github.event_name == 'workflow_dispatch' && !inputs.notarize }}
+        run: |
+          set -euo pipefail
+          npm run build
+          if [ "$SKIP_NOTARIZE" = "true" ]; then
+            npx electron-builder --mac --publish never -c.mac.notarize=false
+          else
+            npx electron-builder --mac --publish never
+          fi
 
       - name: OTA survival smoke (launch + updater + feed artifacts)
         run: |

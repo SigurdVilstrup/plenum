@@ -271,7 +271,7 @@ PLENUM_OPEN="$PWD/tmp/smoke-repo" npm run dev
 | `npm start` | Production build + Electron |
 | `npm run pack` | Unsigned dir build for this OS |
 | `npm run pack:win` / `pack:linux` | Local Windows / Linux unpacked packs ([from source](#windows-from-source)) |
-| `npm run release:check` | Local dry run: tests + pack + launch + OTA/updater invariants. Then `gh workflow run release.yml --ref main` (remote dry run, no publish). Both required before bumping + tagging |
+| `npm run release:check` | Local dry run: tests + pack + launch + OTA/updater invariants. Then `gh workflow run release.yml --ref main` (remote dry run, no publish; add `-f notarize=true` to notarize). Both required before bumping + tagging |
 | `npm run dist` / `dist:mac` | macOS installer + updater feed (`latest-mac.yml`) |
 | `npm run dist:win` / `dist:linux` | Local Windows NSIS / Linux AppImage (not published) |
 | `npm run icons` | Render `branding/app-icon.svg` → transparent master PNG + `build/icon.{png,ico,icns}` |
