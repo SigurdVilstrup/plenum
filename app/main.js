@@ -2972,7 +2972,7 @@ function laneRunHTML(l) {
     ? `<button class="btn" type="button" data-act="finish" title="Finish: merge, stop, remove">${iconHTML('git-merge', 'sm')}Finish</button>`
     : '';
   return `<div class="lane-run">
-    ${runToggle}
+    ${resolve}${runToggle}
     <button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>
     ${services}
     ${logs}
@@ -2985,6 +2985,9 @@ function paintHeader() {
   const b = state.board;
   const l = laneByIndex(state.selectedLane) || b.lanes[0];
   let html = '';
+  const resolve = l.operation
+    ? `<button class="btn primary" type="button" data-act="conflicts" title="${esc(l.operation)} is stopped half-way · continue or abort it">${iconHTML('warning-circle', 'sm')}Resolve</button>`
+    : '';
   if (l.isPrimary) {
     const br = laneBranchTip(l);
     const upBehind = br?.upstreamBehind || 0;
@@ -4724,6 +4727,10 @@ function openLaneCtxMenu(x, y, lane) {
   }
   if (!lane.isPrimary) {
     add('Force push', () => pushLaneTip(lane, { force: forcePushModePref() }), { icon: 'warning-circle' });
+  if (lane.operation) {
+    add(`Resolve ${lane.operation}…`, () => handleAction('conflicts', lane), { icon: 'warning-circle' });
+    addSep();
+  }
   }
   // run
   if (lane.runnable && (lane.prepared !== false || lane.isPrimary)) {
@@ -4779,6 +4786,13 @@ function openBranchCtxMenu(x, y, name, opts = {}) {
     const holder = laneByIndex(br.laneIndex);
     if (holder) {
       add(`Open in ${editorName()}`, () => handleAction('editor', holder), { icon: editorIcon() });
+  if (br.operation && br.hasLane) {
+    const holder = laneByIndex(br.laneIndex);
+    if (holder) {
+      add(`Resolve ${br.operation}…`, () => handleAction('conflicts', holder), { icon: 'warning-circle' });
+      addSep();
+    }
+  }
       add(REVEAL_LABEL, () => handleAction('reveal', holder), { icon: 'folder-simple' });
     }
   }
