@@ -50,13 +50,11 @@ function rowCells(cols, cells, titles = {}) {
   return visibleColumns(cols).map((c) => cell(c.id, cells[c.id] ?? '', titles[c.id] || '')).join('');
 }
 
-const driftSuffix = (r) => {
+const driftHTML = (r) => {
   const ahead = Number(r.driftAhead) || 0;
   const behind = Number(r.driftBehind) || 0;
-  if (behind && ahead) return ` · ${behind}↓ ${ahead}↑`;
-  if (behind) return ` · ${behind}↓`;
-  if (ahead) return ` · ${ahead}↑`;
-  return '';
+  const one = (n, name) => `<span class="ref-drift-n">${icon(name)}${n}</span>`;
+  return (behind ? one(behind, 'arrow-down') : '') + (ahead ? one(ahead, 'arrow-up') : '');
 };
 
 /** Branch/Tag cell: pills clip inside the column; +N popover stays outside the clip. */
@@ -86,8 +84,8 @@ const refPill = (r, { current = false, readonly = false } = {}) => {
         : r.primary ? 'shield-check'
           : r.worktree ? 'tree-structure'
             : 'git-branch';
-  const drift = driftSuffix(r);
-  const body = `${icon(ic)}<span class="ref-name">${esc(r.name)}</span>${drift ? `<span class="ref-drift mono">${esc(drift.trim())}</span>` : ''}`;
+  const drift = driftHTML(r);
+  const body = `${icon(ic)}<span class="ref-name">${esc(r.name)}</span>${drift ? `<span class="ref-drift">${drift}</span>` : ''}`;
   // Bisect marks are facts only (not interactive).
   if (bisect) {
     return `<span class="${cls}" title="Bisect ${esc(bisect)}">${body}</span>`;

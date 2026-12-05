@@ -2474,6 +2474,21 @@ body.is-row-resizing * {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.window.app .panel .branch-row .meta.drift {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--ink);
+}
+.window.app .panel .branch-row .meta.drift .drift-n {
+  display: inline-flex;
+  align-items: center;
+}
+.window.app .panel .branch-row .meta.drift .icon {
+  width: 1em;
+  height: 1em;
+  color: inherit;
+}
 .window.app .panel .branch-folder {
   grid-template-columns: 14px minmax(0, 1fr) auto;
   column-gap: 6px;

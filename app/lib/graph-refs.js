@@ -29,13 +29,11 @@ export function isShortRef(ref) {
 }
 
 function driftPx(ref) {
+  // per count: 5px lead (3px between counts) + 11px arrow + digits at ~6.6px
+  const count = (n) => 4 + 11 + String(n).length * PILL_CHAR_PX;
   const ahead = Number(ref?.driftAhead) || 0;
   const behind = Number(ref?.driftBehind) || 0;
-  let text = '';
-  if (behind && ahead) text = ` · ${behind}↓ ${ahead}↑`;
-  else if (behind) text = ` · ${behind}↓`;
-  else if (ahead) text = ` · ${ahead}↑`;
-  return text ? 6 + Math.ceil(text.length * 6.2) : 0;
+  return Math.ceil((behind ? count(behind) : 0) + (ahead ? count(ahead) : 0));
 }
 
 /** Estimated rendered pill width in px (11px mono + icon/padding chrome). */

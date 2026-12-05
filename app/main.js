@@ -2691,12 +2691,10 @@ function branchDrift(br, board) {
 function branchMetaHTML(br, board) {
   // Branch list: vs upstream by default (pull/push); a named baseline when one is picked in the header (#46).
   const d = branchDrift(br, board);
-  const bits = [];
-  if (d?.behind) bits.push(`${d.behind}↓`);
-  if (d?.ahead) bits.push(`${d.ahead}↑`);
-  if (!bits.length) return `<span class="metas"></span>`;
-  const cls = d.behind >= 3 ? 'bad' : d.behind ? 'warn' : '';
-  return `<span class="metas"><span class="meta ${cls}" title="vs ${esc(d.ref)}">${esc(bits.join(' '))}</span></span>`;
+  if (!d?.behind && !d?.ahead) return `<span class="metas"></span>`;
+  const one = (n, name) => `<span class="drift-n">${iconHTML(name)}${n}</span>`;
+  const bits = (d.behind ? one(d.behind, 'arrow-down') : '') + (d.ahead ? one(d.ahead, 'arrow-up') : '');
+  return `<span class="metas"><span class="meta drift" title="vs ${esc(d.ref)}">${bits}</span></span>`;
 }
 
 function branchRowHTML(br, label, board, selectedLane, refreshing = false, pinned = false) {

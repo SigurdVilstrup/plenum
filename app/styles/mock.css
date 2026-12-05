@@ -2857,15 +2857,25 @@ button.ref.current:hover,
   /* current already uses the primary wash — keep one loud mark */
   border-color: var(--primary);
 }
-.ref.drift {
+.ref.drift .ref-drift {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 1px; /* + flex gap = 5px from the name */
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
-.ref.drift .ref-drift {
-  color: var(--warning);
-  margin-left: 2px;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+.ref .ref-drift-n {
+  display: inline-flex;
+  align-items: center;
+}
+.ref .ref-drift-n + .ref-drift-n {
+  margin-left: 3px;
+}
+.ref .ref-drift-n .icon {
+  width: 1em;
+  height: 1em;
+  color: inherit;
 }
 
 .ref.overflow {
