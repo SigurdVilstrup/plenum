@@ -1079,6 +1079,9 @@ function paintOpBusy() {
     host.appendChild(bar);
   }
   const op = state.opsByTab.get(state.store.activeId);
+  // Lane being rebased gets a spinner in its row (css: .lane-row.is-rebasing).
+  document.querySelectorAll('.lane-row.is-rebasing').forEach((r) => r.classList.remove('is-rebasing'));
+  if (op?.lane != null && /^rebase/.test(op.act)) document.querySelector(`.lane-row[data-lane="${op.lane}"]`)?.classList.add('is-rebasing');
   if (!op?.act || INLINE_BUSY_ACTS.has(op.act)) {
     bar.hidden = true;
     bar.innerHTML = '';
@@ -3835,6 +3838,8 @@ async function runConflictable(channel, lane, extra, act, okMsg) {
   const tabId = beginOp(act);
   if (!tabId) return false;
   const root = state.board?.root;
+  state.opsByTab.get(tabId).lane = lane.index;
+  paintOpBusy();
   try {
     await drainWipBeforeOp(tabId, lane.index);
     const res = await invoke(channel, ...pin(lane.index, extra));

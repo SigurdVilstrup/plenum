@@ -2447,6 +2447,19 @@ body.is-row-resizing * {
 .window.app .panel .lane-row .meta.warn { color: var(--warning); font-weight: 600; }
 .window.app .panel .lane-row .meta.bad { color: var(--danger); font-weight: 600; }
 .window.app .panel .lane-row .meta.ok { color: var(--success); }
+/* Rebase in flight on this lane: spinner + label until it settles. */
+.window.app .panel .lane-row.is-rebasing .meta { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-tertiary); }
+.window.app .panel .lane-row.is-rebasing .meta::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+.window.app .panel .lane-row.is-rebasing .meta:empty::after { content: 'rebasing'; }
 
 /* #14 / #18 / #20 / #22 - branch overview: scroll + compact */
 .branch-list {
