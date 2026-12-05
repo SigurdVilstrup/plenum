@@ -1295,7 +1295,7 @@ button.env-link {
   overflow: auto;
 }
 
-.conflict-row {
+.list-row.conflict-row {
   grid-template-columns: 20px minmax(0, 1fr) auto auto;
   gap: 10px;
 }
