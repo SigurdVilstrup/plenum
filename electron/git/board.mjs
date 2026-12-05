@@ -107,11 +107,24 @@ function parseWorktrees(text) {
       const ref = line.slice(7);
       cur.branch = ref.startsWith('refs/heads/') ? ref.slice(11) : ref;
     } else if (line === 'detached' && cur) {
-      cur.branch = null;
+      cur.branch = rebasingBranch(cur.path);
     }
   }
   flush();
   return out;
+}
+
+/** Mid-rebase git detaches HEAD; the branch being rebased is still this lane's branch. */
+function rebasingBranch(worktreePath) {
+  const gitDir = resolveGitDirFs(worktreePath);
+  if (!gitDir) return null;
+  for (const dir of ['rebase-merge', 'rebase-apply']) {
+    try {
+      const ref = fs.readFileSync(path.join(gitDir, dir, 'head-name'), 'utf8').trim();
+      if (ref.startsWith('refs/heads/')) return ref.slice(11);
+    } catch { /* not this kind of rebase */ }
+  }
+  return null;
 }
 
 /** Resolve `.git` directory for a checkout or linked worktree via pure fs (no git spawn). */

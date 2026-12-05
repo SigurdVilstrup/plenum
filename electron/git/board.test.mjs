@@ -796,3 +796,22 @@ test('loadBoard: marks worktree: true only for branches checked out in lanes, no
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a lane stopped mid-rebase keeps its branch instead of reading as detached', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-rebase-'));
+  const g = (a, cwd = dir) => git(['-c', 'user.name=t', '-c', 'user.email=t@x.io', ...a], cwd);
+  g(['init', '-b', 'main']);
+  fs.writeFileSync(path.join(dir, 'f.txt'), 'base\n');
+  g(['add', '.']); g(['commit', '-m', 'base']);
+  const lane = path.join(dir, '.worktrees', 'feat');
+  g(['worktree', 'add', '-b', 'feat/x', lane]);
+  fs.writeFileSync(path.join(lane, 'f.txt'), 'lane\n');
+  g(['commit', '-am', 'lane'], lane);
+  fs.writeFileSync(path.join(dir, 'f.txt'), 'main\n');
+  g(['commit', '-am', 'main']);
+  assert.throws(() => g(['rebase', 'main'], lane)); // conflicts → detached HEAD mid-rebase
+  const board = await loadBoard(dir, { tier: 'fast' });
+  const l = board.lanes.find((x) => x.path.endsWith('feat'));
+  assert.equal(l.branch, 'feat/x');
+  assert.equal(l.detached, false);
+});
