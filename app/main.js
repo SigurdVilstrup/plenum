@@ -2078,9 +2078,9 @@ function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '' } = {}) {
   const flash = state.flashMarks.has(l.index) ? ' flash' : '';
   const rs = laneRunState(l);
   let mark;
-  if (l.readiness === 'working') mark = `<span class="mark working${flash}" title="Working: uncommitted changes.${runStateTitle(rs)}"><i></i>${runBadgeHTML(rs)}</span>`;
-  else if (l.readiness === 'safe') mark = `<span class="mark safe${flash}" title="Safe to remove: merged, tree clean.${runStateTitle(rs)}">${iconHTML('check-circle')}${runBadgeHTML(rs)}</span>`;
-  else mark = `<span class="mark unmerged${flash}" title="Not merged yet.${runStateTitle(rs)}"><i></i>${runBadgeHTML(rs)}</span>`;
+  if (l.readiness === 'working') mark = `<span class="mark working${flash}" title="Working: uncommitted changes.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
+  else if (l.readiness === 'safe') mark = `<span class="mark safe${flash}" title="Safe to remove: merged, tree clean.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
+  else mark = `<span class="mark unmerged${flash}" title="Not merged yet.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
   const meta = rs === 'failed'
     ? `<span class="meta bad" title="Last run failed · open the terminal for output">failed</span>`
     : (l.readiness === 'safe' ? `<span class="meta ok">merged</span>` : `<span class="meta"></span>`);

@@ -20,6 +20,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Fetch | `arrows-clockwise` | Remote tips |
 | Force push | `warning-circle` | Overlay after reject + toolbar / menu (mode in Settings) |
 | Stash / Pop stash | `stack` | Same mark for both |
+| Lane (row mark, Lanes section) | `stack` | The cube; state is colour only (green = merged) |
 | Rebase onto… | `arrow-counter-clockwise` | Mutate, not danger-colored by default |
 | Merge branch into lane | `git-merge` | |
 | Finish lane (merge) | `git-merge` | |
