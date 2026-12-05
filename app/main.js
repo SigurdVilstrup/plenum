@@ -1224,6 +1224,19 @@ function paint(opts) {
   }
 }
 
+/** Switching lanes scrolls the graph to that lane's tip (or its WIP row). Not on tab switch / first paint. */
+let followed = null;
+function followSelectedLane() {
+  const prev = followed;
+  followed = { root: state.board?.root, lane: state.selectedLane };
+  if (!prev || prev.root !== followed.root || prev.lane === followed.lane || state.pendingGraphScroll != null) return;
+  requestAnimationFrame(() => {
+    const g = el.graph;
+    (g?.querySelector('.row.current-tip') || g?.querySelector('.row.wip.selected-lane'))
+      ?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
 function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
   paintTabs();
   const overviewOpen = state.branchOverview.open;
@@ -1318,6 +1331,7 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
   paintPanel();
   paintHeader();
   if (!skipGraph || !el.graph?.querySelector('.rows .row')) paintBoardGraph();
+  followSelectedLane();
   if (state.changes) paintChanges({ skipFilePane });
   else if (!el.changes.hidden || !el.fileStage.hidden) closeChanges();
   // Drawer picks its own lane via the header select — do not snap to board selection.
@@ -2971,6 +2985,9 @@ function laneRunHTML(l) {
   const finish = !l.isPrimary && l.ahead && !l.dirty
     ? `<button class="btn" type="button" data-act="finish" title="Finish: merge, stop, remove">${iconHTML('git-merge', 'sm')}Finish</button>`
     : '';
+  const resolve = l.operation
+    ? `<button class="btn primary" type="button" data-act="conflicts" title="${esc(l.operation)} is stopped half-way · continue or abort it">${iconHTML('warning-circle', 'sm')}Resolve</button>`
+    : '';
   return `<div class="lane-run">
     ${resolve}${runToggle}
     <button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>
@@ -2985,9 +3002,6 @@ function paintHeader() {
   const b = state.board;
   const l = laneByIndex(state.selectedLane) || b.lanes[0];
   let html = '';
-  const resolve = l.operation
-    ? `<button class="btn primary" type="button" data-act="conflicts" title="${esc(l.operation)} is stopped half-way · continue or abort it">${iconHTML('warning-circle', 'sm')}Resolve</button>`
-    : '';
   if (l.isPrimary) {
     const br = laneBranchTip(l);
     const upBehind = br?.upstreamBehind || 0;
@@ -4713,6 +4727,10 @@ function openLaneCtxMenu(x, y, lane) {
       paint();
     }, { icon: 'check-circle' });
   }
+  if (lane.operation) {
+    add(`Resolve ${lane.operation}…`, () => handleAction('conflicts', lane), { icon: 'warning-circle' });
+    addSep();
+  }
   add(REVEAL_LABEL, () => handleAction('reveal', lane), { icon: 'folder-simple' });
   add(`Open in ${editorName()}`, () => handleAction('editor', lane), { icon: editorIcon() });
   add('Copy path', () => copyText(lane.path, 'path'), { icon: 'files' });
@@ -4727,10 +4745,6 @@ function openLaneCtxMenu(x, y, lane) {
   }
   if (!lane.isPrimary) {
     add('Force push', () => pushLaneTip(lane, { force: forcePushModePref() }), { icon: 'warning-circle' });
-  if (lane.operation) {
-    add(`Resolve ${lane.operation}…`, () => handleAction('conflicts', lane), { icon: 'warning-circle' });
-    addSep();
-  }
   }
   // run
   if (lane.runnable && (lane.prepared !== false || lane.isPrimary)) {
@@ -4772,6 +4786,13 @@ function openBranchCtxMenu(x, y, name, opts = {}) {
   const tipSha = String(opts.tipSha || br.head || '').trim();
   const fromGraph = Boolean(opts.fromGraph && tipSha);
   const { menu, add, addSep } = ctxMenuAt(x, y);
+  if (br.operation && br.hasLane) {
+    const holder = laneByIndex(br.laneIndex);
+    if (holder) {
+      add(`Resolve ${br.operation}…`, () => handleAction('conflicts', holder), { icon: 'warning-circle' });
+      addSep();
+    }
+  }
   // nav
   if (br.hasLane || !bisecting) {
     add(
@@ -4786,13 +4807,6 @@ function openBranchCtxMenu(x, y, name, opts = {}) {
     const holder = laneByIndex(br.laneIndex);
     if (holder) {
       add(`Open in ${editorName()}`, () => handleAction('editor', holder), { icon: editorIcon() });
-  if (br.operation && br.hasLane) {
-    const holder = laneByIndex(br.laneIndex);
-    if (holder) {
-      add(`Resolve ${br.operation}…`, () => handleAction('conflicts', holder), { icon: 'warning-circle' });
-      addSep();
-    }
-  }
       add(REVEAL_LABEL, () => handleAction('reveal', holder), { icon: 'folder-simple' });
     }
   }
