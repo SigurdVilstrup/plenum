@@ -464,16 +464,38 @@ export async function rebaseLane(root, laneIndex, onto, opts = {}) {
   if (lane.detached || !lane.branch) throw new Error('Check out a branch on this lane before rebasing.');
   const target = String(onto || '').trim() || ctx.teamRef;
   if (target.startsWith('-') || target.includes('..') || /\s/.test(target)) throw new Error('Invalid rebase target.');
-  if (await hasAnyDirty(lane.path)) throw new Error('Lane has uncommitted work. Commit or stash before rebasing.');
-  opts?.onProgress?.('Rebasing…');
+  // Dirty trees auto-stash then pop, same as pull (#153) and checkout (#136).
+  let stashed = false;
+  if (await hasAnyDirty(lane.path)) {
+    opts?.onProgress?.('Stashing…');
+    await git(['stash', 'push', '-u', '-m', `plenum: rebase ${lane.branch}`], lane.path);
+    stashed = true;
+  }
+  let paused = false;
   try {
+    opts?.onProgress?.('Rebasing…');
     await git(['rebase', target], lane.path);
   } catch (e) {
     const conflicts = await listConflictsAt(lane.path);
     if (conflicts.length || isConflictError(e)) {
+      // ponytail: stash stays put until the walk ends; Pop stash restores it. Auto-pop after the walk if it bites.
+      paused = true;
       throw conflictPayload(lane.path, conflicts, 'rebase');
     }
     throw e;
+  } finally {
+    if (stashed && !paused) {
+      opts?.onProgress?.('Restoring stash…');
+      try {
+        const snap = await undo.snapshotLane(root, lane.index);
+        rememberStashSnap(lane.path, snap);
+        await git(['stash', 'pop', 'stash@{0}'], lane.path);
+        rememberStashSnap(lane.path, null);
+      } catch (e) {
+        // Rebase landed. Keep the stash entry for Pop stash / conflict walk when pop conflicts.
+        if (!(await listConflictsAt(lane.path)).length && !isConflictError(e)) rememberStashSnap(lane.path, null);
+      }
+    }
   }
   return loadBoard(root, { tier: 'local' });
 }

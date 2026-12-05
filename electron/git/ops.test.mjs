@@ -68,8 +68,12 @@ test('create commit push rebase force-with-lease merge remove', async () => {
   await git(['push'], root);
   board = await loadBoard(root);
   assert.ok(board.lanes.find((l) => l.name === 'feat/one').behind > 0);
+  fs.writeFileSync(path.join(lane.path, 'wip.txt'), 'wip'); // dirty: rebase auto-stashes and restores
   board = await ops.rebaseLane(root, lane.index);
   assert.equal(board.lanes.find((l) => l.name === 'feat/one').behind, 0);
+  assert.equal(fs.readFileSync(path.join(lane.path, 'wip.txt'), 'utf8'), 'wip');
+  assert.equal((await git(['stash', 'list'], lane.path)).trim(), '');
+  fs.rmSync(path.join(lane.path, 'wip.txt'));
   // After rewrite, a normal push must refuse; force-with-lease is opt-in.
   await assert.rejects(() => ops.pushLane(root, lane.index), /non-fast-forward|rejected|failed to push/i);
   board = await ops.pushLane(root, lane.index, { forceWithLease: true });
