@@ -46,12 +46,13 @@ const put = (rel, text) => {
   fs.writeFileSync(f, text);
 };
 
-function commit(msg, a, date, { files = [], extra = [], on = [], edit = {}, append = {}, co = null } = {}) {
+function commit(msg, a, date, { files = [], extra = [], bin = {}, on = [], edit = {}, append = {}, co = null } = {}) {
   const st = S[branch];
   on.forEach((t) => st.on.add(t));
   files.forEach((p) => st.written.add(p));
   for (const p of st.written) put(p, render(FILES[p], st.on));
   extra.forEach((p) => put(p, EXTRA[p]));
+  for (const [p, from] of Object.entries(bin)) fs.copyFileSync(from, path.join(cwd, p));
   for (const [p, [from, to]] of Object.entries(edit)) {
     const f = path.join(cwd, p);
     const cur = fs.readFileSync(f, 'utf8');
@@ -92,7 +93,7 @@ git('config', 'commit.gpgsign', 'false');
 // ── main, up to the first release ────────────────────────────────────────────
 commit('feat: scaffold http router and config', 'J', '2026-11-10 09:12', { files: ['package.json', 'README.md', '.gitignore', 'src/config.mjs', 'src/router.mjs', '.github/workflows/ci.yml'] });
 commit('feat: add structured request logging', 'M', '2026-11-10 15:40', { files: ['src/log.mjs'] });
-commit('feat: add dev infrastructure with postgres and redis stand-ins', 'S', '2026-11-12 11:05', { files: ['infra/dev-infra.mjs', 'scripts/bootstrap.mjs', '.plenum/lane.yaml', 'favicon.svg'] });
+commit('feat: add dev infrastructure with postgres and redis stand-ins', 'S', '2026-11-12 11:05', { files: ['infra/dev-infra.mjs', 'scripts/bootstrap.mjs', '.plenum/lane.yaml'], bin: { 'favicon.png': path.join(import.meta.dirname, '../assets/harbor-favicon.png') } });
 commit('feat: add HMAC signature verification helper', 'M', '2026-11-13 16:22', { files: ['src/sign.mjs', 'test/sign.test.mjs'], co: 'Claude' });
 commit('feat: in-memory delivery queue with dead-letter bucket', 'J', '2026-11-14 10:48', { files: ['src/queue.mjs', 'test/queue.test.mjs'] });
 commit('feat: serve API and dashboard from one process', 'S', '2026-11-15 14:30', { files: ['src/server.mjs', 'web/index.html', 'src/metrics.mjs'] });

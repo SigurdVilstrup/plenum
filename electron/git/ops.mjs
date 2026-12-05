@@ -113,7 +113,8 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
     if (startPoint) {
       await git(['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`], primary.path);
     }
-    await git(['worktree', 'add', '-b', branchName, folder, base], primary.path);
+    // --no-track: base is usually origin/main; tracking it would make the lane's ↑↓ mean "vs main", not "vs its own remote".
+    await git(['worktree', 'add', '--no-track', '-b', branchName, folder, base], primary.path);
   }
 
   try {

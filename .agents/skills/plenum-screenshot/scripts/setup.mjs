@@ -27,8 +27,7 @@ git('init', '-q', '-b', 'main');
 git('config', 'user.email', 'jonas@trestle.dev');
 git('config', 'user.name', 'Jonas Berg');
 git('config', 'commit.gpgsign', 'false');
-const favicon = (fill, d) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="${fill}"/><path d="${d}" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/></svg>\n`;
-fs.writeFileSync(path.join(t, 'favicon.svg'), favicon('#8b5cf6', 'M8 9h16M16 9v15'));
+fs.copyFileSync(here('../assets/trestle-favicon.png'), path.join(t, 'favicon.png'));
 ['feat: scaffold job scheduler with cron parsing', 'feat: persist schedules in sqlite', 'fix: handle DST gaps in next-run calculation', 'feat: add retry policy per job', 'docs: scheduling guide'].forEach((msg, i) => {
   fs.writeFileSync(path.join(t, `f${i}.txt`), `${msg}\n`);
   git('add', '-A');
@@ -39,8 +38,8 @@ fs.writeFileSync(path.join(t, 'favicon.svg'), favicon('#8b5cf6', 'M8 9h16M16 9v1
 // Profile: both tabs open, dark theme, no first-run tour.
 const ud = path.join(SHOT, 'userdata');
 fs.mkdirSync(ud, { recursive: true });
-const dataUrl = (f) => `data:image/svg+xml;base64,${fs.readFileSync(f).toString('base64')}`;
-const tab = (id, name) => ({ id, path: path.join(SHOT, name), title: name, icon: 'folder-simple', iconManual: false, favicon: dataUrl(path.join(SHOT, name, 'favicon.svg')), faviconRel: null });
+const dataUrl = (f) => `data:image/png;base64,${fs.readFileSync(f).toString('base64')}`;
+const tab = (id, name) => ({ id, path: path.join(SHOT, name), title: name, icon: 'folder-simple', iconManual: false, favicon: dataUrl(path.join(SHOT, name, 'favicon.png')), faviconRel: null });
 const tabs = [tab('11111111-1111-4111-8111-111111111111', 'harbor'), tab('22222222-2222-4222-8222-222222222222', 'trestle')];
 fs.writeFileSync(path.join(ud, 'tabs.json'), JSON.stringify({ tabs, activeId: tabs[0].id, recents: [] }, null, 2));
 fs.writeFileSync(path.join(ud, 'prefs.json'), JSON.stringify({ version: 3, theme: 'dark', tourDone: true }, null, 2));

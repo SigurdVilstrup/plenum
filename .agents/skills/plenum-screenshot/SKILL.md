@@ -56,6 +56,7 @@ Always **look at the result** (`Read` site/board.jpg) before committing. Commit 
 - Repo content and history: `scripts/files.mjs` (final file contents, `//#if tag` blocks grow files through history) and `scripts/build.mjs` (the commit schedule, authors, AI trailers, branches, tags, origin).
 - Lanes, WIP, stash, plain worktrees: `scripts/lanes.mjs`. It uses Plenum's own `createLane`, so it breaks loudly if that API changes.
 - Profile (tabs, theme, no tour): `scripts/setup.mjs`.
+- Tab icons: `assets/harbor-favicon.png` (blue anchor) and `assets/trestle-favicon.png` (violet trestle), 256×256, copied into each repo as `favicon.png` (Plenum auto-detects it; it must stay under 64 KB).
 - Scene (what's running, what's collapsed, window size): `scripts/scene.mjs`.
 
 Keep the repo fictional and generic. No customer names, real emails, or local paths in commits (the harbor addresses are `@harbor.dev`).

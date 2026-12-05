@@ -531,12 +531,14 @@ async function readRefSnapshot(cwd) {
     if (!refname) continue;
     if (refname.startsWith('refs/heads/')) {
       const name = refname.slice('refs/heads/'.length);
-      const am = /ahead (\d+)/.exec(track);
-      const bm = /behind (\d+)/.exec(track);
-      const upstreamTrackKnown = !track || track === '[gone]' || Boolean(am || bm);
+      // A branch cut from origin/main inherits origin/main as upstream; that is a base, not its own remote.
+      const foreign = upstream && upstream.slice(upstream.indexOf('/') + 1) !== name;
+      const am = foreign ? null : /ahead (\d+)/.exec(track);
+      const bm = foreign ? null : /behind (\d+)/.exec(track);
+      const upstreamTrackKnown = foreign || !track || track === '[gone]' || Boolean(am || bm);
       locals.set(name, {
         sha,
-        upstream,
+        upstream: foreign ? '' : upstream,
         upstreamTrackKnown,
         upstreamAhead: am ? Number(am[1]) : 0,
         upstreamBehind: bm ? Number(bm[1]) : 0,

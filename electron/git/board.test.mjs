@@ -358,6 +358,38 @@ test('listBranches overview: locals remotes lane flags', async () => {
   }
 });
 
+test('a branch that inherited origin/main as upstream is not treated as having its own remote', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-inh-'));
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-bare-')) + '.git';
+  fs.rmSync(bare, { recursive: true, force: true });
+  try {
+    git(['init', '-b', 'main'], root);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'T'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'a.txt'), 'a\n');
+    git(['add', 'a.txt'], root);
+    git(['commit', '-m', 'base'], root);
+    git(['init', '--bare', '-b', 'main', bare]);
+    git(['remote', 'add', 'origin', bare], root);
+    git(['push', '-u', 'origin', 'main'], root);
+    git(['branch', '--track', 'feat/inherit', 'origin/main'], root);
+    git(['checkout', 'feat/inherit'], root);
+    fs.writeFileSync(path.join(root, 'b.txt'), 'b\n');
+    git(['add', 'b.txt'], root);
+    git(['commit', '-m', 'one'], root);
+    git(['checkout', 'main'], root);
+
+    const br = (await loadBoard(root)).branches.find((b) => b.name === 'feat/inherit');
+    assert.equal(br.upstream, '');
+    assert.equal(br.upstreamAhead, 0);
+    assert.equal(br.hasRemote, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(bare, { recursive: true, force: true });
+  }
+});
+
 test('baselines: configured tips give per-branch ahead/behind', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-base-'));
   const commit = (file, msg) => {
