@@ -12,7 +12,10 @@ WID=$("$SHOT/winid" "$PID" | awk '{print $1}')
 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $PID) to true" >/dev/null 2>&1
 sleep 2
 screencapture -x -o -l"$WID" "$SHOT/raw.png" || exit 1
-sips -Z 2800 "$SHOT/raw.png" --out "$SHOT/board.png" >/dev/null
+# Trim the 1px window border highlight (light line on top) and the anti-aliased edge; the corners are transparent, so the page rounds the image (border-radius on .shot img).
+RW=$(sips -g pixelWidth "$SHOT/raw.png" | awk '/pixelWidth/{print $2}'); RH=$(sips -g pixelHeight "$SHOT/raw.png" | awk '/pixelHeight/{print $2}')
+sips --cropToHeightWidth $((RH-12)) $((RW-12)) --cropOffset 6 6 "$SHOT/raw.png" --out "$SHOT/trim.png" >/dev/null
+sips -Z 2800 "$SHOT/trim.png" --out "$SHOT/board.png" >/dev/null
 sips -s format jpeg -s formatOptions 82 "$SHOT/board.png" --out "$REPO/site/board.jpg" >/dev/null
 W=$(sips -g pixelWidth "$REPO/site/board.jpg" | awk '/pixelWidth/{print $2}')
 H=$(sips -g pixelHeight "$REPO/site/board.jpg" | awk '/pixelHeight/{print $2}')
