@@ -2092,6 +2092,8 @@ function laneWipHTML(l) {
 }
 
 const PAUSED_OP_LABEL = { rebase: 'rebasing', merge: 'merging', 'cherry-pick': 'cherry-picking', revert: 'reverting' };
+// Spinner in front of the label while a rebase is on the lane, running or stopped.
+const opLabelHTML = (op) => `${op === 'rebase' ? '<i class="spinner btn-spin op-spin" aria-hidden="true"></i>' : ''}${esc(PAUSED_OP_LABEL[op] || 'paused')}`;
 
 function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '' } = {}) {
   const enter = state.enteringLanes.has(l.index) ? ' enter' : '';
@@ -2102,7 +2104,7 @@ function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '' } = {}) {
   else if (l.readiness === 'safe') mark = `<span class="mark safe${flash}" title="Safe to remove: merged, tree clean.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
   else mark = `<span class="mark unmerged${flash}" title="Not merged yet.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
   const meta = l.operation
-    ? `<span class="meta bad" title="${esc(l.operation)} is stopped half-way · select the lane and use Resolve">${esc(PAUSED_OP_LABEL[l.operation] || 'paused')}</span>`
+    ? `<span class="meta bad" title="${esc(l.operation)} is stopped half-way · select the lane and use Resolve">${opLabelHTML(l.operation)}</span>`
     : rs === 'failed'
     ? `<span class="meta bad" title="Last run failed · open the terminal for output">failed</span>`
     : (l.readiness === 'safe' ? `<span class="meta ok">merged</span>` : `<span class="meta"></span>`);
@@ -2718,7 +2720,7 @@ function unpushedOnlyCount(br) {
 }
 
 function branchMetaHTML(br, board) {
-  if (br.operation) return `<span class="metas"><span class="meta bad" title="${esc(br.operation)} is stopped half-way on this branch's lane">${esc(PAUSED_OP_LABEL[br.operation] || 'paused')}</span></span>`;
+  if (br.operation) return `<span class="metas"><span class="meta bad" title="${esc(br.operation)} is stopped half-way on this branch's lane">${opLabelHTML(br.operation)}</span></span>`;
   // Branch list: vs upstream by default (pull/push); a named baseline when one is picked in the header (#46).
   const d = branchDrift(br, board);
   const local = !d && unpushedOnlyCount(br);

@@ -2447,6 +2447,7 @@ body.is-row-resizing * {
 .window.app .panel .lane-row .meta.warn { color: var(--warning); font-weight: 600; }
 .window.app .panel .lane-row .meta.bad { color: var(--danger); font-weight: 600; }
 .window.app .panel .lane-row .meta.ok { color: var(--success); }
+.window.app .panel .meta .op-spin { width: 10px; height: 10px; margin-right: 5px; vertical-align: -1px; }
 /* Rebase in flight on this lane: spinner + label until it settles. */
 .window.app .panel .lane-row.is-rebasing .meta { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-tertiary); }
 .window.app .panel .lane-row.is-rebasing .meta::before {
