@@ -2692,7 +2692,7 @@ function branchDrift(br, board) {
 /** Commits on a local branch that has no remote copy yet (cloud count); 0 when it has one or the repo has no remote. */
 function unpushedOnlyCount(br) {
   if (!br || br.remote || br.isTeam || br.upstream || br.hasRemote) return 0;
-  if (!(state.board?.branches || []).some((b) => b.remote)) return 0;
+  if (!state.board?.origin?.url) return 0;
   return br.ahead || 0;
 }
 
