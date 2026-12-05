@@ -15,25 +15,53 @@ import {
   sharedStatus,
   readSharedLogs,
 } from '../electron/lane/supervisor.mjs';
+import { verifyLanes } from '../electron/lane/verify.mjs';
+import {
+  buildOrigins,
+  formatPortsOutput,
+  resolveLanePortsData,
+  writePortsFileIdempotent,
+} from '../electron/lane/ports-cmd.mjs';
 import { loadBoard } from '../electron/git/board.mjs';
-import { createLane, removeLane } from '../electron/git/ops.mjs';
+import { createLane, removeLane, repairLane } from '../electron/git/ops.mjs';
 
 export const USAGE = `Usage:
   plenum doctor [path]
   plenum status [path]
-  plenum up <lane> [--force] [--wait]
-  plenum down <lane>
-  plenum test <lane>
+  plenum up <lane> [--force] [--wait] [path]
+  plenum down <lane> [path]
+  plenum test <lane> [path]
+  plenum verify [--lanes 0,1] [--timeout <sec>] [path]
+  plenum ports [lane] [--write <file>] [--format js|json|env] [--var <name>] [path]
+  plenum origins [--slots N] [--format text|json|csv|entra] [--all] [path]
   plenum shared <up|down|restart|status|logs> [path]
-  plenum create <name>
-  plenum remove <lane> [--force]
+  plenum create <name> [path]
+  plenum repair <lane> [path]
+  plenum remove <lane> [--force] [path]
   plenum mcp
 
 Options:
-  --json    print JSON
-  --force   skip drift gate on up; allow remove when not safe
-  --wait    wait for lane readiness checks on up
+  --json         print JSON
+  --force        skip drift gate on up; allow remove when not safe
+  --wait         wait for lane readiness checks on up
+  --lanes        comma-separated lane indices for verify (default: 0 and first lane)
+  --timeout      readiness timeout in seconds for verify (default: 120)
+  --write        output file path for ports (only writes when content changes)
+  --format       output format (ports: js|json|env; origins: text|json|csv|entra)
+  --var          JS global variable name for ports --format js (default: plenumPorts)
+  --slots        slot count for origins (default: ports.slots or 10)
+  --all          include hidden/non-link ports in origins
 `;
+
+const VALUE_FLAGS = new Map([
+  ['--lanes', 'lanes'],
+  ['--write', 'write'],
+  ['--format', 'format'],
+  ['--var', 'varName'],
+  ['--slots', 'slots'],
+  ['--timeout', 'timeout'],
+  ['--lane', 'lane'],
+]);
 
 /** @param {string[]} argv */
 export function parseArgs(argv) {
@@ -41,16 +69,28 @@ export function parseArgs(argv) {
   let json = false;
   let force = false;
   let wait = false;
+  const extras = {};
   const positional = [];
-  for (const a of args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
     if (a === '--json') json = true;
     else if (a === '--force') force = true;
     else if (a === '--wait') wait = true;
+    else if (a === '--all') extras.all = true;
     else if (a === '--help' || a === '-h') positional.push('help');
-    else positional.push(a);
+    else if (VALUE_FLAGS.has(a)) {
+      const key = VALUE_FLAGS.get(a);
+      if (i + 1 >= args.length) throw new Error(`${a} requires a value`);
+      extras[key] = args[++i];
+    } else if (a.includes('=') && VALUE_FLAGS.has(a.slice(0, a.indexOf('=')))) {
+      const eq = a.indexOf('=');
+      extras[VALUE_FLAGS.get(a.slice(0, eq))] = a.slice(eq + 1);
+    } else {
+      positional.push(a);
+    }
   }
   const [cmd, ...rest] = positional;
-  return { cmd: cmd || null, rest, json, force, wait };
+  return { cmd: cmd || null, rest, json, force, wait, ...extras };
 }
 
 function laneIndex(raw) {
@@ -76,7 +116,9 @@ function printHuman(cmd, data) {
     }
     console.log('');
     process.stdout.write(data.proposedYaml);
-    console.log(data.canAccept ? '(can accept)' : '(cannot accept yet)');
+    console.log(data.canAccept
+      ? '(can accept — save to .plenum/lane.yaml or open Settings → Lane in Plenum)'
+      : '(cannot accept yet — add a run: command first)');
     if (data.agentPrompt) {
       console.log('');
       console.log('Wiring prompt: use --json and read agentPrompt (recipe alone does not wire the app).');
@@ -90,9 +132,11 @@ function printHuman(cmd, data) {
       console.log(`  [shared] ${data.shared.state}${shPid}  ${data.shared.command || ''}`);
     }
     for (const lane of data.lanes) {
-      const run = lane.runnable
-        ? (lane.running ? `${lane.state || 'running'} pid=${lane.pid ?? '?'}` : 'stopped')
-        : 'no-manifest';
+      const run = !data.hasManifest
+        ? 'no-manifest'
+        : (!lane.isPrimary && lane.prepared === false)
+          ? 'not-prepared'
+          : (lane.running ? `${lane.state || 'running'} pid=${lane.pid ?? '?'}` : 'stopped');
       const role = lane.isPrimary ? 'protected' : (lane.prepared ? 'lane' : 'worktree');
       const slot = lane.portSlot != null ? `slot=${lane.portSlot}` : 'slot=-';
       console.log(`  [${lane.index}] ${lane.name}  ${lane.readiness}  ${role}  ${slot}  ${run}`);
@@ -106,6 +150,46 @@ function printHuman(cmd, data) {
     }
     console.log(`${cmd} lane=${data.laneIndex ?? '?'} slot=${data.portSlot ?? '-'} pid=${data.pid} running=${data.running} state=${data.state || (data.running ? 'ready' : 'stopped')}`);
     for (const [name, url] of Object.entries(data.urls || {})) console.log(`  ${name}: ${url}`);
+    for (const w of data.warnings || []) console.log(`  warning: ${w.message}`);
+    return;
+  }
+  if (cmd === 'verify') {
+    for (const l of data.lanes || []) {
+      const portsList = Object.entries(l.ports || {}).map(([k, v]) => `${k}=${v}`).join(' ');
+      console.log(`  [${l.index}] ${l.name} (slot=${l.slot})  ${l.ok ? 'OK' : 'FAIL'}  ${portsList}`);
+      if (l.exposedNotListening?.length) {
+        console.log(`    exposed but not listening: ${l.exposedNotListening.map((x) => `${x.name}:${x.port}`).join(', ')}`);
+      }
+      if (l.listeningNotExposed?.length) {
+        console.log(`    listening but not exposed: ${l.listeningNotExposed.join(', ')}`);
+      }
+      if (l.lsofSupported === false) {
+        console.log('    note: listener inspection skipped (lsof unavailable)');
+      }
+    }
+    for (const err of data.errors || []) console.error(`✗ ${err}`);
+    console.log(data.ok ? 'verify: OK' : 'verify: FAILED');
+    return;
+  }
+  if (cmd === 'ports') {
+    if (data.writeResult) {
+      console.log(`${data.writeResult.written ? 'wrote' : 'unchanged'}: ${data.writeResult.path}`);
+      return;
+    }
+    process.stdout.write(data.formatted);
+    return;
+  }
+  if (cmd === 'origins') {
+    if (data.format === 'json') {
+      console.log(JSON.stringify({ slots: data.slots, urls: data.urls, entries: data.entries }, null, 2));
+      return;
+    }
+    if (data.format === 'csv') {
+      console.log('slot,name,kind,url');
+      for (const e of data.entries) console.log(`${e.slot},${e.name},${e.kind || ''},${e.url}`);
+      return;
+    }
+    for (const u of data.urls) console.log(u);
     return;
   }
   if (cmd === 'shared') {
@@ -125,6 +209,15 @@ function printHuman(cmd, data) {
     for (const line of data.log || []) console.log(line);
     return;
   }
+  if (cmd === 'repair') {
+    console.log(`${data.repoName}: ${data.lanes.length} lane(s)`);
+    for (const lane of data.lanes) console.log(`  [${lane.index}] ${lane.name}`);
+    if (data.repairedLane != null) {
+      const target = data.lanes.find((l) => l.index === data.repairedLane);
+      console.log(`repaired [${data.repairedLane}] ${target?.name || ''} — run 'plenum up ${data.repairedLane}' to start`);
+    }
+    return;
+  }
   if (cmd === 'create' || cmd === 'remove') {
     console.log(`${data.repoName}: ${data.lanes.length} lane(s)`);
     for (const lane of data.lanes) console.log(`  [${lane.index}] ${lane.name}`);
@@ -135,7 +228,8 @@ function printHuman(cmd, data) {
 
 /** @param {string[]} argv */
 export async function main(argv = process.argv) {
-  const { cmd, rest, json, force, wait } = parseArgs(argv);
+  const parsed = parseArgs(argv);
+  const { cmd, rest, json, force, wait } = parsed;
   if (!cmd || cmd === 'help') {
     process.stdout.write(USAGE);
     if (!cmd) throw Object.assign(new Error('command required'), { exitCode: 2 });
@@ -177,6 +271,49 @@ export async function main(argv = process.argv) {
     case 'test':
       out = await runTest(repoPath(rest[1]), laneIndex(rest[0]));
       break;
+    case 'verify': {
+      const timeoutSec = parsed.timeout != null ? Number(parsed.timeout) : 120;
+      const timeoutMs = Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec * 1000 : 120_000;
+      out = await verifyLanes(repoPath(rest[0]), { lanes: parsed.lanes, timeoutMs });
+      break;
+    }
+    case 'ports': {
+      let targetLane = parsed.lane != null ? laneIndex(parsed.lane) : null;
+      let targetPath = rest[1];
+      if (targetLane == null) {
+        if (rest[0] != null && /^-?\d+$/.test(rest[0])) {
+          targetLane = laneIndex(rest[0]);
+        } else {
+          targetLane = 0;
+          if (rest[0] != null) targetPath = rest[0];
+        }
+      } else if (rest[0] != null && !rest[1]) {
+        targetPath = rest[0];
+      }
+      const data = await resolveLanePortsData(repoPath(targetPath), targetLane);
+      const formatted = formatPortsOutput(data, {
+        format: parsed.format || 'json',
+        varName: parsed.varName || 'plenumPorts',
+      });
+      const writeResult = parsed.write ? writePortsFileIdempotent(parsed.write, formatted) : null;
+      out = {
+        lane: data.laneIndex,
+        slot: data.slot,
+        offset: data.offset,
+        ports: data.ports,
+        urls: data.urls,
+        formatted,
+        ...(writeResult ? { writeResult } : {}),
+      };
+      break;
+    }
+    case 'origins':
+      out = await buildOrigins(repoPath(rest[0]), {
+        slots: parsed.slots != null ? Number(parsed.slots) : undefined,
+        includeHidden: Boolean(parsed.all),
+        format: parsed.format || 'text',
+      });
+      break;
     case 'shared': {
       const sub = rest[0] || 'status';
       const root = repoPath(rest[1]);
@@ -192,6 +329,11 @@ export async function main(argv = process.argv) {
       if (!rest[0]) throw new Error('name required');
       out = await createLane(repoPath(rest[1]), { name: rest[0] });
       break;
+    case 'repair': {
+      const idx = laneIndex(rest[0]);
+      out = { ...(await repairLane(repoPath(rest[1]), idx)), repairedLane: idx };
+      break;
+    }
     case 'remove':
       out = await removeLane(repoPath(rest[1]), laneIndex(rest[0]), force ? { force: true } : {});
       break;
@@ -201,6 +343,9 @@ export async function main(argv = process.argv) {
 
   if (json) console.log(JSON.stringify(out));
   else printHuman(cmd, out);
+  if (cmd === 'verify' && !out.ok) {
+    throw Object.assign(new Error(''), { exitCode: 1, silent: true });
+  }
   return out;
 }
 
@@ -210,6 +355,10 @@ if (isMain) {
   // Pipes are async on macOS: exiting before they drain cut `--json` output off at 8 KB.
   const exitFlushed = (code) => process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
   main(process.argv).then(() => { if (process.argv[2] !== 'mcp') exitFlushed(0); }).catch((err) => {
+    if (err?.silent) {
+      exitFlushed(err.exitCode || 1);
+      return;
+    }
     if (err?.code === 'PORT_IN_USE') {
       const hint = err.canReassign
         ? 'Stop the conflicting process or start a new slot from Plenum.'

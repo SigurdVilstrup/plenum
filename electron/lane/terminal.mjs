@@ -287,7 +287,7 @@ async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
     if (session.lineBuf) session.tee('\n');
     session.exit = { code: exitCode, signal: signal || null };
     session.endLog();
-    reg.exited();
+    reg.exited(exitCode);
     if (session.destroyed) return;
     const label = session.stopping || signal ? 'stopped' : `exited ${exitCode}`;
     session.push(`\r\n\u001b[2m[${label}]\u001b[0m\r\n`);
@@ -302,9 +302,10 @@ async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
   });
 
   if (opts.wait) {
-    return waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs });
+    const snap = await waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs });
+    return prep.warnings?.length ? { ...snap, warnings: prep.warnings } : snap;
   }
-  return { ...reg.snapshot, laneIndex };
+  return { ...reg.snapshot, laneIndex, ...(prep.warnings?.length ? { warnings: prep.warnings } : {}) };
 }
 
 /**

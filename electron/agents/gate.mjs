@@ -14,6 +14,9 @@ export function refusal(name, args, settings) {
   if ((name === 'lane.up' || name === 'lane.down' || name === 'lane.test') && !settings.run) {
     return 'Refused: starting, stopping and testing lanes is turned off for agents.' + TAIL;
   }
+  if ((name === 'shared.up' || name === 'shared.down') && !settings.run) {
+    return 'Refused: starting and stopping shared infrastructure is turned off for agents.' + TAIL;
+  }
   if (name === 'lane.create' && !settings.create) {
     return 'Refused: creating lanes is turned off for agents.' + TAIL;
   }

@@ -1122,6 +1122,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       readinessCache.set(branch, readiness);
     }
     const detached = !branch;
+    const prepared = isLanePrepared(manifest, tree.path, index === 0);
     return {
       index,
       name: branch ?? '(detached)',
@@ -1142,8 +1143,9 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       tool: tip?.tool ?? null,
       authorName: tip?.name ?? '',
       head: tree.head,
-      prepared: isLanePrepared(manifest, tree.path, index === 0),
+      prepared,
       ...laneStatus(manifest, index, getProc(top, tree.path), getLastTest(top, tree.path), {
+        prepared,
         portSlot: (() => {
           let canon = path.resolve(tree.path);
           try { canon = fs.realpathSync.native(canon); } catch { /* keep resolved */ }

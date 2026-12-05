@@ -563,6 +563,10 @@ ipcMain.handle('repo.doctor', async (_e, rootArg) => {
     canAccept: result.canAccept,
     hits: result.hits || [],
     allowlist: result.allowlist || [],
+    origins: result.origins || [],
+    frontends: result.frontends || [],
+    diff: result.diff || null,
+    scanStats: result.scanStats || null,
     wiring: result.wiring || null,
     agentPrompt: result.agentPrompt || '',
   };
@@ -978,20 +982,24 @@ supervisor.setStatusListener((changedRoot, reason) => {
 let ptyFallbackNoted = false;
 ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
   try {
+    let started;
     try {
       // Only `force` crosses IPC; the shell comes from prefs, never from the renderer.
-      await terminal.start(root, idx, { force: !!opts?.force, shellPath: getPrefs(prefsDir()).shellPath });
+      started = await terminal.start(root, idx, { force: !!opts?.force, shellPath: getPrefs(prefsDir()).shellPath });
     } catch (e) {
       if (e.code !== 'NO_PTY') throw e;
       // No terminal (native module didn't load): run detached so the lane still starts.
       if (!ptyFallbackNoted) console.error('[plenum] terminal unavailable, using log runner:', e.message);
       ptyFallbackNoted = true;
-      await supervisor.up(root, idx, opts);
+      started = await supervisor.up(root, idx, opts);
     }
-    return boardCoord.load(root, { tier: 'light' });
+    const board = await boardCoord.load(root, { tier: 'light' });
+    return started?.warnings?.length ? { ...board, warnings: started.warnings } : board;
   } catch (e) {
     if (e.code === 'DRIFT') return { drift: true, pending: e.pending ?? [], canApply: Boolean(e.canApply) };
     if (e.code === 'DRIFT_ERROR') return { driftError: true, message: e.message || String(e) };
+    if (e.code === 'UNPREPARED') return { unprepared: true, message: e.message || String(e) };
+    if (e.code === 'SLOTS_EXHAUSTED') return { slotsExhausted: true, message: e.message || String(e) };
     if (e.code === 'PORT_IN_USE') {
       return {
         portInUse: true,

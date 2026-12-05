@@ -826,3 +826,78 @@ test('v1 index-keyed registry keeps a live lane tracked after upgrade', async ()
     fs.rmSync(wt, { recursive: true, force: true });
   }
 });
+
+test('ports.slots caps slots on up without crashing loadBoard', async () => {
+  const { root, wt } = await fixture();
+  const wt2 = path.join(os.tmpdir(), `ovl-slots-wt2-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  try {
+    const { execFileSync } = await import('node:child_process');
+    execFileSync('git', ['worktree', 'add', '-b', 'feat/two', wt2], { cwd: root, stdio: 'pipe' });
+    fs.mkdirSync(path.join(root, '.plenum'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        'run: node -e "setInterval(()=>{}, 1000)"',
+        'ports:',
+        '  offset: 100',
+        '  slots: 2',
+        '  expose:',
+        '    web:',
+        '      port: 5001',
+        '',
+      ].join('\n'),
+    );
+    const board = await loadBoard(root, { tier: 'local' });
+    assert.equal(board.lanes[1].portSlot, 1);
+    assert.equal(board.lanes[2].portSlot, null);
+    assert.equal(board.lanes[2].slotOverflow, true);
+    await assert.rejects(() => supervisor.up(root, 2), /All 2 port slots/);
+  } finally {
+    await supervisor.down(root, 1).catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(wt2, { recursive: true, force: true });
+  }
+});
+
+test('up rejects unprepared worktree, warns on recipe mismatch, and keeps fast-fail log tail', async () => {
+  const { root, wt } = await fixture();
+  try {
+    const { execFileSync } = await import('node:child_process');
+    fs.mkdirSync(path.join(root, '.plenum'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        'setup: echo ok',
+        'run: node -e "console.error(\'crash-reason\'); process.exit(2)"',
+        'ready: [59991]',
+        'ports:',
+        '  offset: 100',
+        '  expose:',
+        '    web:',
+        '      port: 59991',
+        '',
+      ].join('\n'),
+    );
+    execFileSync('git', ['add', '.plenum/lane.yaml'], { cwd: root, stdio: 'pipe' });
+    execFileSync('git', ['commit', '-m', 'add manifest'], { cwd: root, stdio: 'pipe' });
+
+    await assert.rejects(() => supervisor.up(root, 1), (err) => err?.code === 'UNPREPARED');
+
+    // Mark prepared manually without copying .plenum/lane.yaml to test recipe-mismatch + fast-fail.
+    fs.mkdirSync(path.join(wt, '.plenum'), { recursive: true });
+    fs.writeFileSync(path.join(wt, '.plenum', 'prepared'), '1\n');
+    const started = await supervisor.up(root, 1);
+    assert.ok(started.warnings?.some((w) => w.code === 'recipe-mismatch'));
+    await assert.rejects(() => supervisor.up(root, 1, { wait: true }), /crash-reason/);
+    const proc = supervisor.getProc(root, 1);
+    assert.equal(proc?.state, 'failed');
+    assert.match(proc?.error || '', /crash-reason/);
+  } finally {
+    await supervisor.down(root, 1).catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});

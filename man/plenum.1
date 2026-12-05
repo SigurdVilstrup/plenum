@@ -1,4 +1,4 @@
-.TH PLENUM 1 "November 2026" "Plenum" "User Commands"
+.TH PLENUM 1 "December 2026" "Plenum" "User Commands"
 .SH NAME
 plenum \- git client CLI for parallel lanes
 .SH SYNOPSIS
@@ -7,7 +7,7 @@ plenum \- git client CLI for parallel lanes
 .RI [ options ]
 .RI [ path ]
 .SH DESCRIPTION
-Plenum's command-line interface for lane doctor, status, create/remove, start/stop/test, and the local MCP server. The desktop app writes this CLI to
+Plenum's command-line interface for lane doctor, status, create/repair/remove, start/stop/test, verification, port/origin helpers, and the local MCP server. The desktop app writes this CLI to
 .I ~/.plenum/bin/plenum
 on launch.
 .SH COMMANDS
@@ -27,11 +27,23 @@ Stop the lane processes.
 .B test <lane>
 Run the lane test command.
 .TP
+.B verify [--lanes 0,1] [--timeout <sec>] [path]
+Start shared infrastructure and target lanes, check every exposed port and process-tree listener, then stop only the lanes started by verify.
+.TP
+.B ports [lane] [--write <file>] [--format js|json|env] [--var <name>] [path]
+Print resolved ports and URLs for a lane, or write an idempotent file for static frontends.
+.TP
+.B origins [--slots N] [--format text|json|csv|entra] [--all] [path]
+Print all slot URLs across 0..slots\-1 for OAuth/CORS allowlists.
+.TP
 .B shared <up|down|restart|status|logs> [path]
 Manage the repo-level shared service.
 .TP
 .B create <name>
-Create a feature lane (worktree + setup).
+Create a feature lane (worktree + prereq + setup).
+.TP
+.B repair <lane>
+Re-apply env.copy, prereq, and setup to an existing worktree.
 .TP
 .B remove <lane> [--force]
 Remove a lane worktree.
@@ -59,6 +71,37 @@ when the lane is not safe.
 .B \-\-wait
 Wait for lane readiness checks on
 .BR up .
+.TP
+.B \-\-lanes
+Comma-separated lane indices for
+.BR verify .
+.TP
+.B \-\-timeout
+Readiness timeout in seconds for
+.BR verify .
+.TP
+.B \-\-write
+Destination file for
+.BR ports ;
+only rewrites when content changes.
+.TP
+.B \-\-format
+Output format for
+.B ports
+or
+.BR origins .
+.TP
+.B \-\-var
+Global JS identifier for
+.BR "ports --format js" .
+.TP
+.B \-\-slots
+Number of slots to generate for
+.BR origins .
+.TP
+.B \-\-all
+Include non-link/hidden ports in
+.BR origins .
 .TP
 .BR \-h ", " \-\-help
 Show usage.

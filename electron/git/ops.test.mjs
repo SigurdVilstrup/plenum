@@ -550,3 +550,28 @@ test('stage returns light; revert back to clean computes real safe readiness', a
   assert.equal(reverted.tier, 'local');
   assert.equal(reverted.lanes.find((l) => l.index === lane.index).readiness, 'safe');
 });
+
+test('prereq runs once per machine across multiple createLane calls', async () => {
+  const { root } = await fixture();
+  const marker = path.join(root, '.prereq-count');
+  const script = path.join(root, 'bump-prereq.cjs');
+  fs.writeFileSync(
+    script,
+    "const fs=require('fs'),f=process.argv[2];const n=fs.existsSync(f)?Number(fs.readFileSync(f,'utf8')):0;fs.writeFileSync(f,String(n+1));\n",
+  );
+  execFileSync('git', ['add', 'bump-prereq.cjs'], { cwd: root, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'add prereq helper'], { cwd: root, stdio: 'pipe' });
+  writeManifest(
+    root,
+    [
+      'version: 1',
+      `prereq: node ${JSON.stringify(script)} ${JSON.stringify(marker)}`,
+      'setup: echo ok',
+      'run: echo run',
+      '',
+    ].join('\n'),
+  );
+  await ops.createLane(root, { name: 'one', branch: 'feat/one' });
+  await ops.createLane(root, { name: 'two', branch: 'feat/two' });
+  assert.equal(fs.readFileSync(marker, 'utf8'), '1');
+});

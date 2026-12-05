@@ -946,6 +946,7 @@ button.env-link {
   padding: 8px 14px;
   border-radius: 8px;
   font-size: 12px;
+  max-width: min(460px, calc(100vw - 48px));
   z-index: 20;
   animation: toast-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }

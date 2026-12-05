@@ -3,21 +3,21 @@ import { resolvePorts, resolveUrlKinds, resolveUrls } from './manifest.mjs';
 /**
  * Pure UI fields for a board lane from manifest + index (+ optional process / lastTest).
  * Protected (index 0) is runnable when a manifest exists — same recipe, base ports.
- * Unprepared plain worktrees receive `portSlot: null` (no ports/urls until opened as a lane).
+ * Unprepared plain worktrees receive `portSlot: null` and `runnable: false` until opened as a lane.
  * @param {object|null} manifest
  * @param {number} laneIndex
  * @param {object|null} [proc]
  * @param {object|null} [lastTest]
- * @param {{ portSlot?: number|null }} [opts]
+ * @param {{ portSlot?: number|null, prepared?: boolean }} [opts]
  */
-export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { portSlot = laneIndex } = {}) {
-  const runnable = Boolean(manifest);
-  if (!runnable) {
+export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { portSlot = laneIndex, prepared = true } = {}) {
+  if (!manifest) {
     return {
       runnable: false,
       running: Boolean(proc?.running),
-      state: proc?.running ? 'ready' : 'stopped',
+      state: proc?.running ? 'ready' : (proc?.state === 'failed' ? 'failed' : 'stopped'),
       ready: Boolean(proc?.running),
+      ...(proc?.error ? { error: proc.error } : {}),
       ...(lastTest ? { lastTest } : {}),
     };
   }
@@ -25,6 +25,9 @@ export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { 
   const hasPorts = Object.keys(manifest.ports?.expose ?? {}).length > 0;
   const hasSlot = portSlot != null && Number.isFinite(Number(portSlot));
   const slot = hasSlot ? Number(portSlot) : null;
+  const isPrepared = laneIndex === 0 || prepared !== false;
+  const runnable = Boolean(manifest) && isPrepared;
+  const slotOverflow = isPrepared && laneIndex > 0 && !hasSlot;
   const computedPorts = hasSlot ? resolvePorts(manifest, slot) : {};
   const computedUrls = hasSlot ? resolveUrls(manifest, slot) : {};
   // While running, prefer the actual URLs/ports the process was started with.
@@ -56,7 +59,7 @@ export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { 
   const ready = running ? (proc?.ready ?? state === 'ready') : false;
 
   return {
-    runnable: true,
+    runnable,
     offset: manifest.ports?.offset ?? 0,
     portSlot: slot,
     hasPorts,
@@ -67,6 +70,8 @@ export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { 
     running,
     ready,
     state,
+    ...(slotOverflow ? { slotOverflow: true } : {}),
+    ...(proc?.error ? { error: proc.error } : {}),
     ...(lastTest ? { lastTest } : {}),
   };
 }

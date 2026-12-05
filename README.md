@@ -194,7 +194,9 @@ ports:
     db: 5432                # a bare number is hidden
 ```
 
-`kind` adds a small icon in the menu. `hidden` keeps the port allocated for `{port.*}` but leaves it out of the menu, and a bare number is shorthand for it. A port with an object and no `kind` is listed without an icon. Settings → Lane edits the same fields, and the up and down buttons set the order. Names made only of digits can't be ordered, so avoid them.
+`kind` adds a small icon in the menu. `hidden` keeps the port allocated for `{port.*}` / `PLENUM_PORT_*` but leaves it out of the menu, and a bare number is shorthand for it. A port with an object and no `kind` is listed without an icon. Settings → Lane edits the same fields (preserving comments on Save), and the up and down buttons set the order. Names made only of digits can't be ordered, so avoid them.
+
+Every lane run receives `PLENUM_LANE`, `PLENUM_OFFSET`, `PLENUM_SLOTS` (when `ports.slots` is set), plus `PLENUM_PORT_<NAME>` and `PLENUM_URL_<NAME>` for each exposed port. Use `ports.host` for a recipe-wide default hostname, `ports.slots` to cap total slots (useful for OAuth redirect allowlists), and `prereq` for one-time per-machine non-interactive prerequisites.
 
 ## Agents & MCP
 
@@ -220,12 +222,15 @@ ports:
 
 | Tool | What it does |
 | --- | --- |
-| `repo.doctor` | Check the repo and return an `agentPrompt` for port wiring |
+| `repo.doctor` | Check the repo and return findings, origin audit, diff, and `agentPrompt` |
 | `lane.create` | Create a new lane |
 | `lane.up` / `lane.down` | Start or stop a lane's runner |
 | `lane.test` | Run the lane's `test` command |
-| `lane.status` | Board state as JSON |
+| `lane.status` | Compact board summary (`detail: true` for commits, branches, and dirty files) |
+| `lane.logs` | Tail a lane's run log |
 | `lane.remove` | Remove a lane |
+| `shared.status` / `up` / `down` / `logs` | Inspect, start, stop, and read logs for `shared:` infrastructure |
+| `manifest.reference` | Return the authoritative `.plenum/lane.yaml` schema and env contract |
 
 You decide what agents may do under **Settings → Agents** (`~/.plenum/agents.json`). By default they can start, stop, test, and create lanes; remove is allowed; writing `.plenum/lane.yaml` is off. Agents never get `force`.
 
@@ -234,9 +239,13 @@ The same verbs from a terminal (`plenum --help`, or `man plenum` after Add to PA
 ```bash
 plenum doctor [path]
 plenum create <name> [path]
+plenum repair <lane> [path]
 plenum up <lane> [path]        # lane 0 is protected
 plenum status --json [path]
 plenum test <lane> [path]
+plenum verify --lanes 0,1 [path]
+plenum ports [lane] --write file.js --format js [path]
+plenum origins --format entra [path]
 plenum down <lane> [path]
 plenum remove <lane> [path]
 ```

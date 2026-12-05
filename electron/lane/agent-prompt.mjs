@@ -4,19 +4,27 @@
  *
  * @param {{
  *   proposed: object,
+ *   existing?: object|null,
+ *   diff?: { summary?: string[] }|null,
  *   findings?: string[],
  *   hits?: Array<{ path: string, line: number, snippet: string, kind?: string }>,
+ *   origins?: Array<{ path: string, line: number, kind?: string, snippet: string }>,
+ *   frontends?: string[],
  *   wiring?: { unused?: string[], proposedWires?: Record<string, string>, unreferencedHits?: number },
  *   canAccept?: boolean,
  *   hasManifest?: boolean,
  *   missingIgnores?: string[],
  *   ignoresManifest?: boolean,
+ *   isVite?: boolean,
+ *   scanStats?: { scannedFiles?: number, totalFiles?: number, truncated?: boolean, method?: string },
  * }} ctx
  * @returns {string}
  */
 export function buildAgentPrompt(ctx = {}) {
   const proposed = ctx.proposed && typeof ctx.proposed === 'object' ? ctx.proposed : {};
   const hits = Array.isArray(ctx.hits) ? ctx.hits : [];
+  const origins = Array.isArray(ctx.origins) ? ctx.origins : [];
+  const frontends = Array.isArray(ctx.frontends) ? ctx.frontends : [];
   const wiring = ctx.wiring && typeof ctx.wiring === 'object' ? ctx.wiring : {};
   const unused = Array.isArray(wiring.unused) ? wiring.unused : [];
   const proposedWires = wiring.proposedWires && typeof wiring.proposedWires === 'object'
@@ -39,10 +47,10 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('## Rules (non-negotiable)');
   lines.push('');
   lines.push('- Prefer **environment variables** with **fallbacks to today\'s hard-coded values** so `npm run dev` / the usual start still works without Plenum.');
-  lines.push('- Do **not** require Plenum to boot the app.');
+  lines.push('- Do **not** require Plenum to boot the app, and avoid checking in Plenum-specific wrapper scripts when a standard env/port fallback works.');
   lines.push('- Do **not** delete hard-coded ports without an env-or-default path.');
-  lines.push('- Match `env.set` in `.plenum/lane.yaml` to the env names the code reads. Use `{port.<name>}`, `{offset}`, `{lane}` templates where needed.');
-  lines.push('- Plenum Start sets `PLENUM_LANE`, `PLENUM_OFFSET`, plus `env.set`, then runs the recipe `run` command as-is (placeholders in that string are substituted). It does not rewrite package.json, Aspire, or compose.');
+  lines.push('- Use `localhost` as the standard hostname (matching Plenum\'s default Services host; avoid mixing `127.0.0.1` and `localhost` when CORS/OAuth origins care).');
+  lines.push('- Plenum exports `PLENUM_LANE`, `PLENUM_OFFSET`, `PLENUM_SLOTS` (when `ports.slots` is set), plus `PLENUM_PORT_<NAME>` and `PLENUM_URL_<NAME>` for every `ports.expose` entry. Use `env.set` for repo-specific renames or `{port.<name>}` / `{url.<name>}` / `{ports.<name>.all}` / `{urls.<name>.all}` templates.');
   lines.push('- If a hit is intentional and must stay fixed, allowlist it under `.plenum/port-allowlist` instead of fighting it.');
   lines.push('- Keep `.plenum/lane.yaml` (and `.plenum/port-allowlist` if used) tracked in git; ignore local markers (`.plenum/prepared`, `.plenum/applied-migrations`) in `.gitignore` — never ignore all of `.plenum/`.');
   lines.push('');
@@ -50,40 +58,47 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('');
   if (ctx.hasManifest) {
     lines.push('- This repo already has `.plenum/lane.yaml` — edit that file; do not replace it blindly. Numbers below are the **doctor proposal**, not necessarily what is on disk.');
+    if (ctx.diff?.summary?.length) {
+      for (const line of ctx.diff.summary) lines.push(`  - Diff: ${line}`);
+    }
   } else if (ctx.canAccept) {
     lines.push('- No recipe yet. Write `.plenum/lane.yaml` from the proposal below (or MCP `repo.doctor` with `write: true` when allowed), then wire the app.');
   } else {
     lines.push('- No acceptable `run` yet. Add a start command to the recipe before wiring ports.');
   }
   if (proposed.run) lines.push(`- \`run\`: \`${proposed.run}\``);
-  if (proposed.setup) lines.push(`- \`setup\`: \`${proposed.setup}\``);
+  if (proposed.setup) lines.push(`- \`setup\`: \`${proposed.setup}\` (add \`prereq:\` for one-time non-interactive machine prerequisites)`);
   if (proposed.test) lines.push(`- \`test\`: \`${proposed.test}\``);
   const offset = proposed.ports?.offset ?? 100;
-  lines.push(`- \`ports.offset\`: ${offset} (lane N gets base + offset × N)`);
+  lines.push(`- \`ports.offset\`: ${offset} (lane N gets base + offset × N; set \`ports.slots\` if OAuth/CORS caps total slots)`);
   const exposeNames = Object.keys(expose);
   if (exposeNames.length) {
-    lines.push('- \`ports.expose\`:');
-    for (const [name, base] of Object.entries(expose)) {
-      lines.push(`  - \`${name}\`: ${base} → lane 1 = ${Number(base) + Number(offset)}`);
+    lines.push('- `ports.expose` (use `{ port, kind: frontend|backend }` for visible links; bare numbers are `kind: hidden`):');
+    for (const [name, entry] of Object.entries(expose)) {
+      const base = entry != null && typeof entry === 'object' ? Number(entry.port) : Number(entry);
+      const kind = entry != null && typeof entry === 'object' && entry.kind ? ` (${entry.kind})` : '';
+      lines.push(`  - \`${name}\`: ${base}${kind} → lane 1 = ${base + Number(offset)}`);
     }
   } else {
-    lines.push('- \`ports.expose\`: empty — name every listener the stack needs (web, api, …) with base ports.');
+    lines.push('- `ports.expose`: empty — name every listener the stack needs (`web`, `api`, …) with `{ port, kind }`.');
     const suggested = suggestedExposeFromHits(hits);
     if (Object.keys(suggested).length) {
-      lines.push('- Suggested \`ports.expose\` from open hits (edit names to match the stack):');
-      for (const [name, base] of Object.entries(suggested)) {
-        lines.push(`  - \`${name}\`: ${base}`);
+      lines.push('- Suggested `ports.expose` from open hits (edit names to match the stack):');
+      for (const [name, entry] of Object.entries(suggested)) {
+        const port = entry != null && typeof entry === 'object' ? entry.port : entry;
+        const kind = entry != null && typeof entry === 'object' && entry.kind ? ` (${entry.kind})` : '';
+        lines.push(`  - \`${name}\`: ${port}${kind}`);
       }
     }
   }
   const setKeys = Object.keys(envSet);
   if (setKeys.length) {
-    lines.push('- \`env.set\` (proposed):');
+    lines.push('- `env.set` (proposed):');
     for (const [k, v] of Object.entries(envSet)) {
       lines.push(`  - \`${k}\`: \`${v}\``);
     }
   } else {
-    lines.push('- \`env.set\`: empty — add wires so the process receives `{port.*}` values.');
+    lines.push('- `env.set`: empty — add wires for repo-specific env names (standard `PLENUM_PORT_*` and `PLENUM_URL_*` are already exported).');
   }
   const wireKeys = Object.keys(proposedWires);
   if (wireKeys.length) {
@@ -93,7 +108,7 @@ export function buildAgentPrompt(ctx = {}) {
     }
   }
   if (unused.length) {
-    lines.push(`- Exposed but unused in run/env.set: ${unused.map((n) => `\`${n}\``).join(', ')}`);
+    lines.push(`- Exposed without explicit template reference in run/ready/env.set (still available via \`PLENUM_PORT_<NAME>\`): ${unused.map((n) => `\`${n}\``).join(', ')}`);
   }
   if (ctx.ignoresManifest) {
     lines.push('- **Warning**: `.gitignore` currently ignores `.plenum/lane.yaml` — narrow the ignore rule to `.plenum/prepared` and `.plenum/applied-migrations`.');
@@ -104,6 +119,9 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('');
   lines.push('## Port hits to fix or allowlist');
   lines.push('');
+  if (ctx.scanStats?.truncated) {
+    lines.push(`- Note: scan stopped early at ${ctx.scanStats.scannedFiles}/${ctx.scanStats.totalFiles} files (${ctx.scanStats.method}). Check remaining files if ports still collide.`);
+  }
   if (!hits.length) {
     lines.push('No open hard-coded localhost/bind hits in the scan window. Still verify the start path reads the env names above.');
   } else {
@@ -114,19 +132,41 @@ export function buildAgentPrompt(ctx = {}) {
     }
     if (hits.length > 40) lines.push(`- …and ${hits.length - 40} more`);
   }
+
+  if (origins.length) {
+    lines.push('');
+    lines.push('## Origin allowlists & OAuth redirects');
+    lines.push('');
+    lines.push('Found origin/redirect checks that often reject lane ports unless updated:');
+    for (const o of origins.slice(0, 15)) {
+      lines.push(`- \`${o.path}:${o.line}\` (${o.kind}) — \`${o.snippet}\``);
+    }
+    lines.push('- Set `ports.slots` in `.plenum/lane.yaml` to bound slot count, use `{urls.<name>.all}` for CORS/allowlists, and run `plenum origins --format entra` (or `csv`/`json`) to hand external OAuth redirect URIs to whoever manages the IdP.');
+  }
+
+  if (frontends.some((f) => f === 'angular' || f === 'ionic-gulp' || f === 'webpack')) {
+    lines.push('');
+    lines.push('## Static bundle frontends');
+    lines.push('');
+    lines.push(`Detected ${frontends.join(', ')} which often compile API URLs at build time instead of proxying through a dev server:`);
+    lines.push('- Generate a small dev-ports file at dev start (`plenum ports --write <file> --format js --var devPorts` or `json`) and read it only in development mode with hard-coded defaults as fallback.');
+    lines.push('- Either gitignore the generated file or commit lane 0 defaults and rely on `plenum ports --write` skipping rewrites when contents match (so lane 0 stays clean).');
+  }
+
   lines.push('');
   lines.push('## What to do');
   lines.push('');
-  lines.push('1. Ensure `.plenum/lane.yaml` has `run`, named `ports.expose`, and `env.set` entries that inject those ports, and ensure `.gitignore` ignores `.plenum/prepared` and `.plenum/applied-migrations` (not all of `.plenum/`).');
-  lines.push('2. For each hit (or each service that listens/calls a port), teach the code to read the matching env var with the current hard-coded value as default.');
+  lines.push('1. Ensure `.plenum/lane.yaml` has `run`, named `ports.expose` (with `{ port, kind }`), `ready` probes where helpful, and `env.set` for renamed vars, and ensure `.gitignore` ignores `.plenum/prepared` and `.plenum/applied-migrations` (not all of `.plenum/`).');
+  lines.push('2. For each hit (or each service that listens/calls a port), teach the code to read `PLENUM_PORT_*` / `PLENUM_URL_*` or matching `env.set` vars with today\'s hard-coded value as default.');
   const apiExample = ctx.isVite ? 'VITE_API_URL' : 'API_URL';
-  lines.push(`3. Keep frontends pointing at backends via env (e.g. \`${apiExample}\` → \`http://127.0.0.1:{port.api}\`), not fixed localhost ports.`);
-  lines.push('4. Aspire / docker-compose: pin host ports from the same env names; do not leave free-port allocation that ignores the recipe.');
-  lines.push('5. Confirm without Plenum: usual start still works. Confirm with Plenum: lane 0 uses base ports; lane 1 uses base + offset.');
+  lines.push(`3. Keep frontends pointing at backends via env (e.g. \`${apiExample}\` → \`http://localhost:{port.api}\`), not fixed localhost ports.`);
+  lines.push('4. Aspire / docker-compose: pin host ports from env; use `shared: { run, ready, stop }` for shared DBs/infra (runs once in Protected with clean env, survives lane `down`) and `data.pending` / `data.apply` when shared schema migrations can drift.');
+  lines.push('5. Preserve existing line endings (`CRLF`/`LF`) and run the repo formatter before committing.');
+  lines.push('6. Confirm without Plenum: usual start still works. Confirm parallel lanes with `plenum verify --lanes 0,1`.');
   lines.push('');
   lines.push('## Done when');
   lines.push('');
-  lines.push('- Parallel lanes do not collide on web/api (and any other exposed) ports.');
+  lines.push('- Parallel lanes do not collide on `web`, `api`, or any other exposed/background ports (`plenum verify` passes).');
   lines.push('- Non-Plenum developers can still start the stack with the existing scripts.');
   lines.push('- Remaining hard-coded ports are either env-backed or intentionally allowlisted.');
   lines.push('- `.plenum/lane.yaml` is tracked while `.plenum/prepared` and `.plenum/applied-migrations` are gitignored.');
@@ -134,8 +174,8 @@ export function buildAgentPrompt(ctx = {}) {
     lines.push('');
     lines.push('## Note');
     lines.push('');
-    lines.push('Doctor found Aspire and/or compose files. It does not invent their start command or rewrite host ports — you must pin listeners to the recipe env yourself.');
-    lines.push('For multi-frontend / multi-backend / DB / Superset stacks: expose every **app** listener that must differ per lane; shared DBs can stay on fixed ports if `services:` mode is shared. Prefer pinning Aspire/compose host ports from `env.set` rather than free-port allocation.');
+    lines.push('Doctor found Aspire and/or compose files. Pin listeners to the recipe env yourself (avoid free-port allocation that ignores `ports.expose`).');
+    lines.push('For multi-frontend / multi-backend / DB stacks: expose every **app** listener that must differ per lane (`link: false` or `kind: hidden` for OTLP/internal ports, `scheme: https` for HTTPS dashboards); shared DBs stay on fixed ports under `shared: { run, ready, stop }`.');
   }
   lines.push('');
   return lines.join('\n');
@@ -157,7 +197,7 @@ function suggestedExposeFromHits(hits) {
   const names = ['web', 'api', 'app'];
   const out = {};
   nums.slice(0, 6).forEach((n, i) => {
-    out[names[i] || `port${i + 1}`] = n;
+    out[names[i] || `port${i + 1}`] = { port: n, scheme: 'http', link: true, ...(i === 0 ? { kind: 'frontend' } : i === 1 ? { kind: 'backend' } : {}) };
   });
   return out;
 }

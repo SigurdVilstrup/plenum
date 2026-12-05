@@ -2,8 +2,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { git, gitOk } from './run.mjs';
 import { listWorktrees, loadBoard, postRemoteBoard, postWorktreeBoard, PREPARED_STAMP, resolveLaneContext, resolveRepoContext } from './board.mjs';
-import { loadManifest, resolvePorts, renderTemplate } from '../lane/manifest.mjs';
-import { down, ensurePortSlot, getProc, releasePortSlot } from '../lane/supervisor.mjs';
+import { buildLaneEnv, loadManifest, renderTemplate } from '../lane/manifest.mjs';
+import { down, ensurePortSlot, getProc, isPrereqDone, markPrereqDone, releasePortSlot } from '../lane/supervisor.mjs';
 import { spawnShellAsync } from '../lane/shell.mjs';
 import { manifestPath } from '../paths.mjs';
 import {
@@ -122,36 +122,17 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
       const { trees } = await listWorktrees(primary.path);
       const laneIndex = trees.findIndex((t) => path.resolve(t.path) === path.resolve(folder));
       const resolvedIdx = laneIndex >= 0 ? laneIndex : trees.length - 1;
-      const portSlot = await ensurePortSlot(primary.path, folder, { trees, manifest, checkFree: true });
-      if (manifest.env.copy.length) onProgress?.('Copying env…');
-      for (const relPath of manifest.env.copy) {
-        const src = resolveContained(primary.path, relPath, 'primary');
-        const dest = resolveContained(folder, relPath, 'lane');
-        if (!fs.existsSync(src)) throw new Error(`env.copy source missing: ${relPath}`);
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(src, dest);
-      }
-      if (manifest.setup) {
-        const ports = resolvePorts(manifest, portSlot);
-        const offset = (manifest.ports?.offset ?? 0) * portSlot;
-        const ctxVars = { offset, lane: portSlot, slot: portSlot, port: ports, ports };
-        const env = {
-          ...process.env,
-          PLENUM_LANE: String(portSlot),
-          PLENUM_OFFSET: String(offset),
-        };
-        for (const [k, v] of Object.entries(manifest.env.set ?? {})) {
-          env[k] = renderTemplate(String(v), ctxVars);
-        }
-        const setupCmd = renderTemplate(String(manifest.setup), ctxVars);
-        if (runSetupHook) {
-          await runSetupHook(setupCmd, folder, env, { root: primary.path, laneIndex: resolvedIdx, label: branchName });
-        } else {
-          onProgress?.('Running setup…');
-          await runSetup(setupCmd, folder, env);
-        }
-      }
-      writePreparedStamp(folder);
+      const portSlot = await ensurePortSlot(primary.path, folder, { trees, manifest, checkFree: true, strictSlots: true });
+      await prepareWorktreeEnvAndSetup({
+        primaryPath: primary.path,
+        worktreePath: folder,
+        laneIndex: resolvedIdx,
+        label: branchName,
+        portSlot,
+        manifest,
+        onProgress,
+        runSetupHook,
+      });
     }
   } catch (err) {
     await releasePortSlot(primary.path, folder).catch(() => {});
@@ -180,7 +161,48 @@ function resolveContained(base, rel, label) {
   return resolved;
 }
 
-function runSetup(command, cwd, env) {
+async function prepareWorktreeEnvAndSetup({
+  primaryPath,
+  worktreePath,
+  laneIndex,
+  label,
+  portSlot,
+  manifest,
+  onProgress,
+  runSetupHook,
+}) {
+  if (manifest.env.copy.length) onProgress?.('Copying env…');
+  for (const rel of manifest.env.copy) {
+    const src = resolveContained(primaryPath, rel, 'primary');
+    const dest = resolveContained(worktreePath, rel, 'lane');
+    if (!fs.existsSync(src)) throw new Error(`env.copy source missing: ${rel}`);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+  }
+  const { env, ctx: ctxVars } = buildLaneEnv(manifest, portSlot, process.env);
+  if (manifest.prereq && !isPrereqDone(primaryPath, manifest.prereq)) {
+    const prereqCmd = renderTemplate(String(manifest.prereq), ctxVars);
+    if (runSetupHook) {
+      await runSetupHook(prereqCmd, worktreePath, env, { root: primaryPath, laneIndex, label });
+    } else {
+      onProgress?.('Running prerequisite…');
+      await runSetup(prereqCmd, worktreePath, env, 'prereq');
+    }
+    await markPrereqDone(primaryPath, manifest.prereq);
+  }
+  if (manifest.setup) {
+    const setupCmd = renderTemplate(String(manifest.setup), ctxVars);
+    if (runSetupHook) {
+      await runSetupHook(setupCmd, worktreePath, env, { root: primaryPath, laneIndex, label });
+    } else {
+      onProgress?.('Running setup…');
+      await runSetup(setupCmd, worktreePath, env, 'setup');
+    }
+  }
+  writePreparedStamp(worktreePath);
+}
+
+function runSetup(command, cwd, env, label = 'setup') {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -199,7 +221,7 @@ function runSetup(command, cwd, env) {
     child.on('error', reject);
     child.on('close', (code) => {
       if (code === 0) resolve();
-      else reject(new Error(`setup failed (exit ${code}): ${stderr.trim() || '(no stderr)'}`));
+      else reject(new Error(`${label} failed (exit ${code}): ${stderr.trim() || '(no stderr)'}`));
     });
   });
 }
@@ -735,7 +757,7 @@ export async function finishLane(root, laneIndex, { mode = 'merge', into, remove
   return loadBoard(root, { tier: 'local' });
 }
 
-/** Re-apply env.copy + setup for an existing worktree (Repair / Open as lane). */
+/** Re-apply env.copy + prereq + setup for an existing worktree (Repair / Open as lane). */
 export async function repairLane(root, laneIndex, { onProgress, runSetup: runSetupHook } = {}) {
   const ctx = await resolveLaneContext(root, laneIndex);
   const { lane, trees } = ctx;
@@ -744,35 +766,17 @@ export async function repairLane(root, laneIndex, { onProgress, runSetup: runSet
   if (!manifest) throw new Error('No .plenum/lane.yaml — run Lane setup first.');
   const portSlot = lane.isPrimary
     ? 0
-    : await ensurePortSlot(primary.path, lane.path, { trees, manifest, checkFree: true });
-  for (const rel of manifest.env.copy) {
-    const src = resolveContained(primary.path, rel, 'primary');
-    const dest = resolveContained(lane.path, rel, 'lane');
-    if (!fs.existsSync(src)) throw new Error(`env.copy source missing: ${rel}`);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(src, dest);
-  }
-  if (manifest.setup) {
-    const ports = resolvePorts(manifest, portSlot);
-    const offset = (manifest.ports?.offset ?? 0) * portSlot;
-    const ctxVars = { offset, lane: portSlot, slot: portSlot, port: ports, ports };
-    const env = {
-      ...process.env,
-      PLENUM_LANE: String(portSlot),
-      PLENUM_OFFSET: String(offset),
-    };
-    for (const [k, v] of Object.entries(manifest.env.set ?? {})) {
-      env[k] = renderTemplate(String(v), ctxVars);
-    }
-    const setupCmd = renderTemplate(String(manifest.setup), ctxVars);
-    if (runSetupHook) {
-      await runSetupHook(setupCmd, lane.path, env, { root: primary.path, laneIndex, label: lane.name });
-    } else {
-      onProgress?.('Running setup…');
-      await runSetup(setupCmd, lane.path, env);
-    }
-  }
-  writePreparedStamp(lane.path);
+    : await ensurePortSlot(primary.path, lane.path, { trees, manifest, checkFree: true, strictSlots: true });
+  await prepareWorktreeEnvAndSetup({
+    primaryPath: primary.path,
+    worktreePath: lane.path,
+    laneIndex,
+    label: lane.name,
+    portSlot,
+    manifest,
+    onProgress,
+    runSetupHook,
+  });
   return loadBoard(root, { tier: 'local' });
 }
 

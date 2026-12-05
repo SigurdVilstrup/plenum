@@ -282,3 +282,116 @@ test('a hidden port round-trips from the form payload without a scheme line', ()
   const m = normalizeManifestInput({ run: 'x', ports: { offset: 100, expose: { jobs: { port: 8002, scheme: 'http', link: false, kind: 'hidden' } } } });
   assert.doesNotMatch(dumpManifest(m), /scheme/);
 });
+
+import { buildLaneEnv, manifestReference } from './manifest.mjs';
+import { patchManifestYaml } from './manifest-patch.mjs';
+
+test('buildLaneEnv exports PLENUM_PORT_*, PLENUM_URL_*, PLENUM_SLOTS and strips stale inherited lane vars', () => {
+  const m = normalizeManifestInput({
+    run: 'node app.js',
+    ports: {
+      offset: 100,
+      host: 'dev.localhost',
+      slots: 4,
+      expose: {
+        'web-app': { port: 5000, kind: 'frontend' },
+        otlp: { port: 4317, scheme: 'none', link: false },
+      },
+    },
+    env: {
+      set: {
+        CUSTOM_URL: '{url.web-app}',
+        ALL_PORTS: '{ports.web-app.all}',
+        ALL_URLS: '{urls.web-app.all}',
+      },
+    },
+  });
+  const { env } = buildLaneEnv(m, 2, {
+    PLENUM_HOME: '/keep/me',
+    PLENUM_PORT_STALE: '9999',
+    PLENUM_URL_STALE: 'http://stale:9999',
+  });
+  assert.equal(env.PLENUM_HOME, '/keep/me');
+  assert.equal(env.PLENUM_PORT_STALE, undefined);
+  assert.equal(env.PLENUM_URL_STALE, undefined);
+  assert.equal(env.PLENUM_LANE, '2');
+  assert.equal(env.PLENUM_OFFSET, '200');
+  assert.equal(env.PLENUM_SLOTS, '4');
+  assert.equal(env.PLENUM_PORT_WEB_APP, '5200');
+  assert.equal(env.PLENUM_URL_WEB_APP, 'http://dev.localhost:5200');
+  assert.equal(env.PLENUM_PORT_OTLP, '4517');
+  assert.equal(env.PLENUM_URL_OTLP, undefined);
+  assert.equal(env.CUSTOM_URL, 'http://dev.localhost:5200');
+  assert.equal(env.ALL_PORTS, '5000,5100,5200,5300');
+  assert.equal(env.ALL_URLS, 'http://dev.localhost:5000,http://dev.localhost:5100,http://dev.localhost:5200,http://dev.localhost:5300');
+});
+
+test('patchManifestYaml preserves comments, 4-space indent, CRLF, and expose reordering', async () => {
+  const existing = [
+    '# Top comment',
+    'version: 1',
+    'prereq: "node -v"',
+    'setup: "npm install"',
+    'run: "npm run dev" # start command',
+    'ports:',
+    '    offset: 100',
+    '    host: app.localhost',
+    '    slots: 5',
+    '    expose:',
+    '        # Web UI',
+    '        web:',
+    '            port: 5001',
+    '            kind: frontend',
+    '        # API server',
+    '        api:',
+    '            port: 5002',
+    '            kind: backend',
+    '',
+  ].join('\r\n');
+
+  const next = normalizeManifestInput({
+    prereq: 'node -v',
+    setup: 'pnpm install',
+    run: 'pnpm dev',
+    ports: {
+      offset: 100,
+      host: 'app.localhost',
+      slots: 6,
+      expose: {
+        api: { port: 5002, kind: 'backend' },
+        web: { port: 5001, kind: 'frontend' },
+      },
+    },
+  });
+
+  const patched = patchManifestYaml(existing, next);
+  assert.ok(patched.includes('\r\n'));
+  assert.match(patched, /# Top comment/);
+  assert.match(patched, /# start command/);
+  assert.match(patched, /# Web UI/);
+  assert.match(patched, /# API server/);
+  assert.match(patched, /    slots: 6/);
+  assert.ok(patched.indexOf('api:') < patched.indexOf('web:'), 'reordered keys kept new order');
+
+  const tmp = path.join(os.tmpdir(), `plenum-patch-${Date.now()}.yaml`);
+  fs.writeFileSync(tmp, patched);
+  try {
+    const reloaded = await loadManifest(tmp);
+    assert.deepEqual(Object.keys(reloaded.ports.expose), ['api', 'web']);
+    assert.equal(reloaded.ports.slots, 6);
+    assert.equal(reloaded.ports.host, 'app.localhost');
+    assert.equal(reloaded.prereq, 'node -v');
+    assert.equal(reloaded.setup, 'pnpm install');
+  } finally {
+    fs.unlinkSync(tmp);
+  }
+});
+
+test('manifestReference describes schema keys, autoEnv, and templates', () => {
+  const ref = manifestReference();
+  assert.equal(ref.version, 1);
+  assert.ok(ref.keys.prereq);
+  assert.ok(ref.keys['ports.slots']);
+  assert.ok(ref.autoEnv['PLENUM_PORT_<NAME>']);
+  assert.ok(ref.templates.includes('{ports.<name>.all}'));
+});

@@ -5,8 +5,10 @@ import { git } from '../git/run.mjs';
 import { parseDirty } from '../git/board.mjs';
 import { writeManifestDir, manifestPath } from '../paths.mjs';
 import { loadManifest, dumpManifest, normalizeManifestInput } from './manifest.mjs';
+import { patchManifestYaml } from './manifest-patch.mjs';
 import {
-  scourPortHits,
+  scourPortScan,
+  scourOrigins,
   loadAllowlist,
   filterHits,
   wiringChecks,
@@ -22,7 +24,6 @@ export const LOCAL_GITIGNORE_ENTRIES = [
 /**
  * Read-only lane doctor. Proposes a v1 manifest; writes nothing.
  * @param {string} repoPath
- * @returns {Promise<{ findings: string[], proposed: object, proposedYaml: string, canAccept: boolean, hits: object[], allowlist: object[], wiring: object, agentPrompt: string }>}
  */
 export async function doctor(repoPath) {
   const root = path.resolve(repoPath);
@@ -34,8 +35,8 @@ export async function doctor(repoPath) {
   };
 
   const pkg = await readJson(path.join(root, 'package.json'));
+  const pm = await detectPm(root);
   if (pkg) {
-    const pm = await detectPm(root);
     const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
     const runKey = scripts.dev ? 'dev' : scripts.start ? 'start' : null;
     if (runKey) {
@@ -52,7 +53,6 @@ export async function doctor(repoPath) {
     findings.push(`package manager ${pm} → setup: ${proposed.setup}`);
 
     // Prefer ports in the chosen run (+ test) bodies; if empty, fall back to other scripts.*
-    // (e.g. concurrently "npm:fe:a" where --port lives on fe:a, not on dev).
     let ports = obviousPortsFromBodies(
       runKey ? scripts[runKey] : null,
       scripts.test || null,
@@ -68,16 +68,37 @@ export async function doctor(repoPath) {
     if (Object.keys(ports).length) {
       proposed.ports.expose = ports;
       findings.push(
-        `obvious ports in ${portSource} → expose: ${Object.entries(ports).map(([k, v]) => `${k}: ${v}`).join(', ')}`,
+        `obvious ports in ${portSource} → expose: ${Object.entries(ports).map(([k, v]) => `${k}: ${exposePortNum(v)}`).join(', ')}`,
       );
     }
   } else {
     findings.push('no package.json at repo root');
   }
 
+  // Nx workspace & project.json target detection when run or test is still missing.
+  const hasNx = await exists(path.join(root, 'nx.json'));
+  if (hasNx) {
+    const nxHit = await detectNxRun(root, pm);
+    if (nxHit) {
+      if (!proposed.run && nxHit.run) {
+        proposed.run = nxHit.run;
+        findings.push(`Nx ${nxHit.project}:${nxHit.target} → run: ${proposed.run}`);
+      }
+      if (!proposed.test && nxHit.hasTest) {
+        proposed.test = `${pm === 'npm' ? 'npx' : `${pm} exec`} nx affected -t test`.replace(/^pnpm exec/, 'pnpm');
+        findings.push(`Nx workspace → test: ${proposed.test}`);
+      }
+    } else {
+      findings.push('found nx.json');
+    }
+  }
+
   for (const name of ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml']) {
-    if (await exists(path.join(root, name))) {
+    const full = path.join(root, name);
+    if (await exists(full)) {
       findings.push(`found ${name}`);
+      const dbHint = await detectComposeDbHint(full);
+      if (dbHint) findings.push(`compose defines shared-style services (${dbHint}) — consider shared: { run, ready }`);
       break;
     }
   }
@@ -95,6 +116,21 @@ export async function doctor(repoPath) {
   }
 
   const apphosts = await findNamed(root, 'apphost.mts', 4);
+  const aspireConfigs = await findNamed(root, 'aspire.config.json', 3);
+  const appHostCsprojs = await findMatching(root, /\.AppHost\.csproj$/i, 3);
+  if (aspireConfigs.length || appHostCsprojs.length) {
+    if (!proposed.run) {
+      if (aspireConfigs.length) {
+        proposed.run = 'aspire run';
+        findings.push(`found ${aspireConfigs[0]} → run: ${proposed.run}`);
+      } else {
+        proposed.run = `dotnet run --project ${appHostCsprojs[0]}`;
+        findings.push(`found ${appHostCsprojs[0]} → run: ${proposed.run}`);
+      }
+    } else {
+      findings.push(`found ${aspireConfigs[0] || appHostCsprojs[0]}`);
+    }
+  }
   for (const rel of apphosts) {
     findings.push(
       proposed.run
@@ -119,9 +155,14 @@ export async function doctor(repoPath) {
     findings.push(`missing from .gitignore: ${gitignore.missing.join(', ')}`);
   }
 
-  const rawHits = await scourPortHits(root);
+  const scan = await scourPortScan(root);
   const allowlist = await loadAllowlist(root);
-  const hits = filterHits(rawHits, allowlist);
+  const hits = filterHits(scan.hits, allowlist);
+  if (scan.truncated) {
+    findings.push(
+      `port scan truncated (${scan.scannedFiles}/${scan.totalFiles} files, ${scan.hits.length} raw hits via ${scan.method}) — allowlist intentional hits or scan in chunks`,
+    );
+  }
   if (hits.length) {
     findings.push(
       `${hits.length} port hit${hits.length === 1 ? '' : 's'} (localhost/LAN + port) — wire via env.set {port.*} or allowlist`,
@@ -130,8 +171,15 @@ export async function doctor(repoPath) {
       findings.push(`  ${h.path}:${h.line}  ${h.snippet}`);
     }
     if (hits.length > 8) findings.push(`  …and ${hits.length - 8} more`);
-  } else if (rawHits.length) {
-    findings.push(`all ${rawHits.length} port hit${rawHits.length === 1 ? '' : 's'} allowlisted`);
+  } else if (scan.hits.length) {
+    findings.push(`all ${scan.hits.length} port hit${scan.hits.length === 1 ? '' : 's'} allowlisted`);
+  }
+
+  const origins = await scourOrigins(root);
+  if (origins.length) {
+    findings.push(
+      `${origins.length} origin/OAuth allowlist hit${origins.length === 1 ? '' : 's'} — bound ports.slots and export slot URLs via plenum origins`,
+    );
   }
 
   if (!Object.keys(proposed.ports.expose).length) {
@@ -139,7 +187,7 @@ export async function doctor(repoPath) {
     if (Object.keys(fromHits).length) {
       proposed.ports.expose = fromHits;
       findings.push(
-        `ports from open hits → expose: ${Object.entries(fromHits).map(([k, v]) => `${k}: ${v}`).join(', ')}`,
+        `ports from open hits → expose: ${Object.entries(fromHits).map(([k, v]) => `${k}: ${exposePortNum(v)}`).join(', ')}`,
       );
     } else {
       findings.push('wire ports manually');
@@ -151,37 +199,52 @@ export async function doctor(repoPath) {
     existing = await loadManifest(manifestPath(root));
   } catch { /* ignore */ }
   const forWiring = existing || proposed;
-  const isVite = await detectVite(root, pkg, hits);
-  // Only propose Vite wires when Vite is actually used in the repo.
+  const frontends = await detectFrontends(root, pkg, hits);
+  const isVite = frontends.includes('vite');
+  if (frontends.length) {
+    findings.push(`detected frontend build kind(s): ${frontends.join(', ')}`);
+  }
   const proposeExpose = proposed.ports?.expose || {};
   if (isVite && Object.keys(proposeExpose).includes('api') && !proposed.env?.set?.VITE_API_URL) {
     proposed.env = proposed.env || { copy: [], set: {} };
-    proposed.env.set = { ...(proposed.env.set || {}), VITE_API_URL: 'http://127.0.0.1:{port.api}' };
-    findings.push('proposed wire: VITE_API_URL → http://127.0.0.1:{port.api}');
+    proposed.env.set = { ...(proposed.env.set || {}), VITE_API_URL: 'http://localhost:{port.api}' };
+    findings.push('proposed wire: VITE_API_URL → http://localhost:{port.api}');
   }
-  const wiring = wiringChecks(forWiring, hits, { isVite });
+  const wiring = wiringChecks(forWiring, hits, { isVite, frontends });
   if (wiring.unused.length) {
     findings.push(`exposed ports unused in run/env.set: ${wiring.unused.join(', ')}`);
   }
 
+  const diff = existing ? diffManifests(existing, proposed, wiring) : null;
+
   const canAccept = typeof proposed.run === 'string' && !!proposed.run.trim();
   if (!canAccept) {
     findings.push(
-      'no run command yet — edit the proposal below to add run: … then Write (Accept stays off until a start command is set)',
+      'no run command yet — add a run: command before writing .plenum/lane.yaml',
     );
   }
 
   const proposedYaml = dumpManifest(proposed);
   const agentPrompt = buildAgentPrompt({
     proposed,
+    existing,
+    diff,
     findings,
     hits,
+    origins,
+    frontends,
     wiring,
     canAccept,
     hasManifest: !!existing,
     isVite,
     missingIgnores: gitignore.missing,
     ignoresManifest: gitignore.ignoresManifest,
+    scanStats: {
+      scannedFiles: scan.scannedFiles,
+      totalFiles: scan.totalFiles,
+      truncated: scan.truncated,
+      method: scan.method,
+    },
   });
 
   return {
@@ -191,8 +254,59 @@ export async function doctor(repoPath) {
     canAccept,
     hits,
     allowlist,
+    origins,
+    frontends,
     wiring,
+    diff,
+    scanStats: {
+      scannedFiles: scan.scannedFiles,
+      totalFiles: scan.totalFiles,
+      truncated: scan.truncated,
+      method: scan.method,
+    },
     agentPrompt,
+  };
+}
+
+function exposePortNum(entry) {
+  return entry != null && typeof entry === 'object' ? Number(entry.port) : Number(entry);
+}
+
+function diffManifests(existing, proposed, wiring) {
+  const existingPorts = new Set(Object.values(existing.ports?.expose || {}).map(exposePortNum));
+  const missingExpose = {};
+  for (const [k, v] of Object.entries(proposed.ports?.expose || {})) {
+    const p = exposePortNum(v);
+    if (!existingPorts.has(p) && !(k in (existing.ports?.expose || {}))) {
+      missingExpose[k] = v;
+    }
+  }
+  const missingEnv = {};
+  for (const [k, v] of Object.entries(proposed.env?.set || {})) {
+    if (!(k in (existing.env?.set || {}))) missingEnv[k] = v;
+  }
+  const legacyLoopback = Object.entries(existing.env?.set || {})
+    .filter(([, v]) => /127\.0\.0\.1/.test(String(v)))
+    .map(([k]) => k);
+  const summary = [];
+  if (Object.keys(missingExpose).length) {
+    summary.push(`ports detected by scan not in lane.yaml: ${Object.entries(missingExpose).map(([k, v]) => `${k}:${exposePortNum(v)}`).join(', ')}`);
+  }
+  if (wiring?.unused?.length) {
+    summary.push(`exposed ports unreferenced in run/ready/env.set (auto-exported as PLENUM_PORT_*): ${wiring.unused.join(', ')}`);
+  }
+  if (Object.keys(missingEnv).length) {
+    summary.push(`suggested env.set keys missing: ${Object.keys(missingEnv).join(', ')}`);
+  }
+  if (legacyLoopback.length) {
+    summary.push(`env.set keys still using 127.0.0.1 instead of localhost: ${legacyLoopback.join(', ')}`);
+  }
+  return {
+    missingExpose,
+    unusedExpose: wiring?.unused || [],
+    missingEnv,
+    legacyLoopback,
+    summary,
   };
 }
 
@@ -215,7 +329,7 @@ export async function acceptManifest(repoPath, yaml, opts = {}) {
     throw new Error('path escape rejected');
   }
 
-  const text = yaml.endsWith('\n') ? yaml : yaml + '\n';
+  const text = yaml.endsWith('\n') || yaml.endsWith('\r\n') ? yaml : yaml + '\n';
   const tmp = path.join(os.tmpdir(), `plenum-lane-${process.pid}-${Date.now()}.yaml`);
   await fs.writeFile(tmp, text, 'utf8');
   try {
@@ -263,11 +377,12 @@ export async function acceptManifest(repoPath, yaml, opts = {}) {
 
 /**
  * Write a normalized manifest object (Settings → Lane form).
- * Validates snapshot services have a seed command before dump.
+ * Preserves existing `#` comments, indentation, and line endings when `.plenum/lane.yaml` already exists.
  * @param {string} repoPath
  * @param {object} obj
  */
 export async function writeManifest(repoPath, obj) {
+  const root = path.resolve(repoPath);
   const m = normalizeManifestInput(obj);
   if (typeof m.run !== 'string' || !m.run.trim()) {
     throw new Error('manifest must be version 1 with a run command');
@@ -277,7 +392,12 @@ export async function writeManifest(repoPath, obj) {
       throw new Error(`service ${name}: mode snapshot needs a snapshot command (or data.snapshot)`);
     }
   }
-  return acceptManifest(repoPath, dumpManifest(m));
+  let existingText = null;
+  try {
+    existingText = await fs.readFile(manifestPath(root), 'utf8');
+  } catch { /* no existing file */ }
+  const yaml = existingText ? patchManifestYaml(existingText, m) : dumpManifest(m);
+  return acceptManifest(root, yaml);
 }
 
 function pmCmd(pm, script) {
@@ -331,7 +451,11 @@ function namePorts(nums) {
   const names = ['web', 'api', 'app'];
   const out = {};
   nums.slice(0, 6).forEach((n, i) => {
-    out[names[i] || `port${i + 1}`] = n;
+    const name = names[i] || `port${i + 1}`;
+    const entry = { port: n, scheme: 'http', link: true };
+    if (name === 'web' || name === 'app') entry.kind = 'frontend';
+    else if (name === 'api') entry.kind = 'backend';
+    out[name] = entry;
   });
   return out;
 }
@@ -367,8 +491,52 @@ async function makefileRunTarget(root) {
   return null;
 }
 
+async function detectNxRun(root, pm) {
+  const projFiles = await findNamed(root, 'project.json', 4);
+  let hasTest = false;
+  let candidate = null;
+  // Prefer Aspire/app-host or root-named start targets first.
+  const sorted = [...projFiles].sort((a, b) => {
+    const score = (p) => (/apphost|aspire/i.test(p) ? 0 : 1);
+    return score(a) - score(b);
+  });
+  for (const rel of sorted) {
+    const data = await readJson(path.join(root, rel));
+    if (!data || typeof data !== 'object') continue;
+    const targets = data.targets && typeof data.targets === 'object' ? data.targets : {};
+    if (targets.test) hasTest = true;
+    const target = ['start', 'serve', 'dev'].find((t) => targets[t]);
+    if (target && !candidate) {
+      const project = data.name || path.basename(path.dirname(rel));
+      const runner = pm === 'npm' ? 'npx nx' : `${pm} nx`;
+      candidate = { project, target, run: `${runner} run ${project}:${target}`, hasTest };
+    }
+  }
+  if (candidate) return { ...candidate, hasTest };
+  if (hasTest) return { project: '', target: '', run: '', hasTest };
+  return null;
+}
+
+async function detectComposeDbHint(file) {
+  try {
+    const text = await fs.readFile(file, 'utf8');
+    const found = [];
+    for (const svc of ['postgres', 'redis', 'mssql', 'sql', 'azurite', 'ravendb', 'mongo']) {
+      if (new RegExp(`\\b${svc}\\b`, 'i').test(text)) found.push(svc);
+    }
+    return found.length ? found.join(', ') : null;
+  } catch {
+    return null;
+  }
+}
+
 async function findNamed(root, basename, maxDepth) {
+  return findMatching(root, (name) => name === basename, maxDepth);
+}
+
+async function findMatching(root, matcher, maxDepth) {
   const out = [];
+  const match = typeof matcher === 'function' ? matcher : (name) => matcher.test(name);
   async function walk(dir, depth, rel) {
     if (depth > maxDepth || out.length >= 8) return;
     let entries;
@@ -378,10 +546,10 @@ async function findNamed(root, basename, maxDepth) {
       return;
     }
     for (const ent of entries) {
-      if (ent.name === 'node_modules' || ent.name === '.git') continue;
+      if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === '.worktrees') continue;
       const childRel = rel ? `${rel}/${ent.name}` : ent.name;
       if (ent.isDirectory()) await walk(path.join(dir, ent.name), depth + 1, childRel);
-      else if (ent.name === basename) out.push(childRel);
+      else if (match(ent.name)) out.push(childRel);
     }
   }
   await walk(root, 0, '');
@@ -409,9 +577,8 @@ async function detectVite(root, pkg, hits) {
   if (pkg?.dependencies?.vite || pkg?.devDependencies?.vite) return true;
   const scripts = pkg?.scripts && typeof pkg.scripts === 'object' ? Object.values(pkg.scripts) : [];
   if (scripts.some((s) => typeof s === 'string' && /\bvite\b|VITE_/.test(s))) return true;
-  for (const cfg of ['vite.config.js', 'vite.config.ts', 'vite.config.mjs', 'vite.config.mts', 'vite.config.cjs', 'vite.config.cts']) {
-    if (await exists(path.join(root, cfg))) return true;
-  }
+  const cfgs = await findMatching(root, /^vite\.config\.(js|ts|mjs|mts|cjs|cts)$/, 3);
+  if (cfgs.length) return true;
   if ((hits || []).some((h) => /VITE_/.test(String(h?.snippet || '')))) return true;
   return false;
 }
@@ -483,4 +650,21 @@ async function ensureGitignoreEntries(root) {
   const eol = existing.includes('\r\n') ? '\r\n' : '\n';
   const prefix = existing && !existing.endsWith('\n') ? eol : '';
   await fs.writeFile(file, `${existing}${prefix}${missing.join(eol)}${eol}`, 'utf8');
+}
+
+async function detectFrontends(root, pkg, hits) {
+  const kinds = [];
+  if (await detectVite(root, pkg, hits)) kinds.push('vite');
+  const angularConfigs = await findNamed(root, 'angular.json', 3);
+  if (angularConfigs.length || pkg?.dependencies?.['@angular/core'] || pkg?.devDependencies?.['@angular/cli']) {
+    kinds.push('angular');
+  }
+  const ionicConfigs = await findNamed(root, 'ionic.config.json', 3);
+  const gulpfiles = await findMatching(root, /^gulpfile\.(js|mjs|ts)$/i, 3);
+  if (ionicConfigs.length || gulpfiles.length || pkg?.dependencies?.['@ionic/angular'] || pkg?.dependencies?.['@ionic/core']) {
+    kinds.push('ionic-gulp');
+  }
+  const webpackConfigs = await findMatching(root, /^webpack\.config\.(js|ts|mjs|cjs)$/i, 3);
+  if (webpackConfigs.length) kinds.push('webpack');
+  return kinds;
 }

@@ -75,3 +75,11 @@ test('urls follow manifest order and kinds ride along; stale running urls are dr
   const running = laneStatus(manifest, 1, { running: true, urls: { gone: 'http://localhost:1', api: 'http://localhost:3199' } });
   assert.deepEqual(running.urls, { web: 'http://localhost:5101', api: 'http://localhost:3199' });
 });
+
+test('unprepared non-primary worktree sets runnable: false while keeping hasPorts', () => {
+  const s = laneStatus(base, 1, null, null, { portSlot: null, prepared: false });
+  assert.equal(s.runnable, false);
+  assert.equal(s.hasPorts, true);
+  assert.equal(s.portSlot, null);
+  assert.deepEqual(s.ports, {});
+});

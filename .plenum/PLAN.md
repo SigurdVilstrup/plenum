@@ -1,76 +1,94 @@
-# Feature plan: head-graph-highlight
+# Feature plan: lane-wiring-ergonomics
 
 ## Goal
 
-Make the commit where the selected lane's `HEAD` is located stand out immediately in the commit graph (Issue #192) using Option 3 (**lit ref-stub + double-ring target node**, with quiet `main` and crisper current-row weight), while removing the broken `.run-dot` indicator from graph ref pills and fixing `worktree` pill detection so plain local branches are no longer mislabeled as worktrees.
+Address real-world multi-service lane-wiring findings end-to-end across manifest parsing/saving, env/template ergonomics, port & origin auditing, doctor framework detection and agent prompt guidance, Start pre-flight diagnostics, CLI utilities (`verify`, `ports`, `origins`, `repair`), MCP tools, and UI form/setup alignment. Keep everything backward-compatible with existing `.plenum/lane.yaml` files and non-Plenum workflows.
 
 ## User-visible behavior
 
-- **Happy path:**
-  - When a lane or worktree is selected, its `HEAD` commit row in the graph stands out cleanly even when `main` is ahead above it:
-    - The checked-out branch pill (`.ref.current`) keeps the `--primary` accent (`border-color: var(--primary)`, `background: var(--primary-bg)`, `font-weight: 600`, `--primary` `check-circle` icon), while `.ref.primary` (`main` / team branch) drops its `--primary` fill/border when it is not the checked-out branch so two lavender pills never compete.
-    - The horizontal connector from the pill into the graph node lights up in `--primary` (`2px` across `.labels-pills::after`, the column gap `.labels::after`, and the SVG `ref-stub` path — and never gets `.dim`).
-    - The `HEAD` commit's SVG node renders as a crisp double-ring target (`r="8"` outer ring in `--primary` + `r="5.5"` core in `--primary`), never dimmed.
-    - The `HEAD` commit row's subject text gets medium/semibold emphasis (`font-weight: 600`) while row background tint remains reserved strictly for click-selected commits (`.row.active-commit`).
-  - Plain local branches in the graph show the branch icon (`git-branch`) instead of the worktree icon (`tree-structure`); only branches actually checked out in a lane/worktree get `worktree: true`.
-  - Branch pills in the graph no longer show `.run-dot` (running state stays in the Lanes panel).
-- **Empty / first-run / detached HEAD:**
-  - Detached `HEAD` (where `currentBranch` is `null` but `currentHead` matches `c.id`): the row gets `.current-tip`, bold subject, and the SVG double-ring target node (with no dangling `ref-stub` if there are no ref pills).
-  - If `HEAD` is outside the loaded commit window or repo has 0 commits, nothing crashes or renders stray rings.
-  - Branch Overview (`renderLinearHistory`): also respects quiet `.ref.primary`, dropped `.run-dot`, and highlights the current branch tip's `ref-stub` + node if present in the overview slice.
-- **Errors / conflicts:**
-  - Same behavior during rebase/merge conflict states; `currentHead` still matches the lane's `HEAD` SHA when valid.
-- **Keyboard / shortcuts:**
-  - Unchanged (clicking/keyboard selecting a commit row still toggles `.active-commit`).
+### 1. Manifest, template, and env ergonomics
+- **Recipe-level host & slot cap:** `ports.host` (or `urls.host` alias; default `localhost`) sets the default host for all exposed ports unless overridden per port (`ports.expose.<name>.host`). `ports.slots` (optional positive integer) caps the number of assignable slots (`0 .. slots - 1`) and throws a clear error when full instead of spilling past external OAuth allowlists.
+- **Auto-exported env vars:** Every lane run, test, and setup command automatically receives `PLENUM_PORT_<NAME>` and `PLENUM_URL_<NAME>` (for non-`none` schemes) for every entry in `ports.expose`, plus `PLENUM_SLOTS` when `ports.slots` is configured (in addition to `PLENUM_LANE` and `PLENUM_OFFSET`). `env.set` overrides or renames as needed. `shared` strips all `PLENUM_*` lane variables so it runs clean.
+- **Template helpers:** `renderTemplate` adds `{url.<name>}` (`scheme://host:port`) and `{ports.<name>.all}` / `{urls.<name>.all}` (comma-separated across `0 .. (slots ?? 10) - 1`).
+- **Comment- & indent-preserving saves:** Saving from Settings → Lane (`writeManifest`) patches `.plenum/lane.yaml` in place when it already exists, preserving `#` comments, trailing inline comments, line endings (`\r\n` vs `\n`), and existing indentation (e.g. 2- or 4-space Prettier), rather than wiping comments via `dumpManifest`. Settings → Lane copy clarifies that Save preserves comments while Re-run setup replaces the file.
+- **Optional `prereq:` key:** One-time per-machine prerequisite command stored by repo + command hash in `~/.plenum/run/<repoHash>.json` (`prereqsDone`); runs before `setup` on `createLane` / `repairLane` only if not yet completed on this machine. Shown in Settings → Lane next to `setup`.
+
+### 2. Doctor, port scour, origin audit, and `agentPrompt`
+- **Git-aware, complete port scour:** Uses `git ls-files -z --cached --others --exclude-standard` (with fs-walk fallback outside git repos), raises default scan caps (`maxFiles: 5000`, `maxHits: 250`), reports truncation explicitly in `findings` and `scanStats` when capped, and detects `port: <N>`, `.WithHttpEndpoint(...)` / `withHttpEndpoint(...)`, and URLs with ports (`http(s)://...:<port>`).
+- **Origin / allowlist audit:** Scans for `WithOrigins`, `SetIsOriginAllowed`, `Access-Control-Allow-Origin`, `redirectUris` / `redirect_uri`, `allowedOrigins`, and auth client configs, surfacing `origins` hits in `doctor` and `agentPrompt`.
+- **Framework & runner detection:**
+  - Detects Nx (`nx.json` + project `start`/`serve`/`dev` targets) and Aspire (`apphost.mts`, `*.AppHost.csproj`, `aspire.config.json`) so `doctor` proposes a concrete `run` command and `shared` hint when possible.
+  - Detects static-bundle frontends (`angular.json`, `ionic.config.json` / `gulpfile.js`, Vite without `server.proxy`, Webpack/CRA static builds) and includes their wiring recipe (`plenum ports --write`) in `agentPrompt`.
+- **Alignment with `ce28c80` (`localhost` & object `ports.expose`):**
+  - `doctor.mjs` (`namePorts`), `port-scour.mjs`, `agent-prompt.mjs`, and the Setup wizard (`app/main.js` `draftToYaml` & placeholder) use `localhost` instead of `127.0.0.1` and emit object-form `ports.expose` (`{ port, kind }`) so proposed ports are actually visible in the Services menu.
+  - `agent-prompt.mjs` handles object `ports.expose` entries without `NaN`, documents `shared: { run, ready, stop }`, `ready` / `data.pending` / `data.apply`, `PLENUM_PORT_*` / `PLENUM_URL_*`, `ports.slots`, static frontends, origin allowlists, and `plenum verify`.
+- **`doctor` diff mode:** When `.plenum/lane.yaml` exists on disk, `doctor` returns `diff` (`missingExpose`, `unusedExpose`, `missingEnv`, `summary`) comparing existing vs proposed.
+
+### 3. Start pre-flight, unprepared worktrees, and fast-fail diagnostics
+- **Unprepared worktrees:** `laneStatus` reports `runnable: false` when `prepared === false` (non-primary worktree without stamp/`env.copy`). `prepareUp` refuses to start an unprepared non-primary worktree unless prepared (or `force: true`), pointing the user to Open as lane / Repair.
+- **Pre-flight recipe/branch mismatch check:** When a non-primary worktree has its own `.plenum/lane.yaml` that differs from Protected's `run` or `ports.expose` keys (or lacks `.plenum/lane.yaml` present on Protected), `prepareUp` attaches a `warnings` array (e.g. `recipe-mismatch`) surfaced in CLI/MCP `up` output and UI toast/banner without breaking valid overrides.
+- **Fast-fail log tail:** When a lane fails during startup (`waitUntilLaneReady` or `startReadinessMonitor`), attach the last 12 lines of the lane log to the thrown error and persist `error` in the registry `lanes[wtPath]` while marked `failed`.
+
+### 4. CLI additions (`bin/plenum.mjs` & `man/plenum.1`)
+- **`plenum verify [--lanes 0,1] [--timeout <sec>] [--json] [path]`**: Verifies slot port uniqueness and availability, starts `shared` and waits for `shared.ready`, starts each requested lane with `--wait`, inspects listening ports per lane process tree (via `lsof` where available), reports `exposedNotListening` and `listeningNotExposed`, stops only the lanes it started in `finally`, and exits non-zero on failure.
+- **`plenum ports [lane] [--write <file>] [--format js|json|env] [--var <name>] [--json] [path]`**: Resolves ports/URLs for a lane (default `0`), or writes an idempotent file (only rewriting when content changes so lane 0 stays clean in git).
+- **`plenum origins [--slots N] [--format text|json|csv|entra] [--json] [path]`**: Prints all slot URLs across `0 .. (N-1)` for OAuth/Entra/CORS registration.
+
+### 5. MCP server upgrades (`electron/mcp/server.mjs` & `electron/agents/gate.mjs`)
+- **`lane.status`**: Defaults to compact summary (`lanes` with `{ index, name, branch, path, isPrimary, prepared, runnable, readiness, dirty, ahead, behind, portSlot, ports, urls, running, ready, state, pid, error }`, plus `shared` and `manifestSummary`); passes `detail: true` for full `loadBoard()`.
+- **`lane.logs` & `shared.logs`**: Tail N lines (default 200, max 1000) safely via `readLogs` / `readSharedLogs`.
+- **`shared.status`, `shared.up`, `shared.down`**: Expose `sharedStatus`, `sharedUp`, `sharedDown` via MCP (respecting `settings.run` for `shared.up`/`shared.down`).
+- **`manifest.reference`**: Return structured schema/documentation for the installed `.plenum/lane.yaml` contract (`version: 1`, all keys, template vars, auto-exported env vars, YAML subset rules).
+
+### 6. Default lanes folder note (UI / Prefs)
+- Keep existing `.worktrees` default behavior safe for existing repos/tests, OR check if changing `defaultLanesFolder` breaks tests — wait: `AGENTS.md` / existing tests assume `.worktrees` in many places; instead, ensure `port-scour.mjs` explicitly skips any `lanesFolder` / `.worktrees` / linked worktree directories so local worktree checkouts are never scanned as repo source! And in `app/main.js` Settings description, note that an external folder (e.g. `../<repo>-lanes`) avoids build-tool/Nx workspace globs scanning nested worktrees.
 
 ## Scope
 
 | In | Out |
 | --- | --- |
-| Highlight `HEAD` tip via lit `ref-stub` + double-ring target SVG node + bold subject (Option 3) | Adding full-row background wash to non-clicked `HEAD` row |
-| Quiet `.ref.primary` when not `.current` (and in `.ref-more-pop`) | Changing Lanes sidebar or toolbar layout |
-| Remove `.run-dot` and `runningLanes` plumbing from graph ref pills | Changing `.run-badge` in Lanes sidebar |
-| Fix `laneBranches` in `electron/git/board.mjs` so only actual worktree/lane branches get `worktree: true` | Changing `listBranches` or remote pill grouping |
-| Update unit tests (`graph-layout.test.mjs`, `board.test.mjs`) and `docs/design.md` if needed | — |
+| All items in sections 1–6 above | External cloud/Entra mutations (`az ad app update` — read-only requirements list only) |
+| Unit & integration tests for every new module/command/MCP tool | Full third-party YAML 1.2 spec (anchors/flow maps — document subset instead) |
+| UI updates for `prereq`, `ports.slots`, `ports.host`, comment-preserving save copy, setup wizard `localhost` + object expose, `laneStatus` `runnable: false` | Major redesign of board/graph chrome |
 
 ## Touch list
 
-- `electron/git/board.mjs` — `historyBase`: build `laneBranches` from `lanes.map((l) => l.branch).filter(Boolean)` instead of `allLocals`.
-- `app/lib/graph-live.js` —
-  - Remove `running` / `.run-dot` from `refPill` and `runningLanes` usage in `renderGraph` / `renderLinearHistory`.
-  - Add `currentHead` option to `renderGraph` / `renderLinearHistory`; compute `isCurrentHead(c)` (matching `currentHead` SHA or `currentBranch` non-tag/non-remote ref).
-  - Add `.current-tip` class on the `HEAD` commit `.row`, light up its SVG `ref-stub` (`stroke="var(--primary)" stroke-width="2"`, no `.dim`), and render the double-ring target node (`tip-ring` + `var(--primary)` tip circle, no `.dim`).
-- `app/main.js` — pass `currentHead: lane?.head || null` to `renderGraph` (and stop building/passing `runningLanes` to `renderGraph` / `renderLinearHistory`).
-- `app/styles/mock.css` —
-  - Quiet `.ref.primary` and `.ref-more-pop .ref.primary` (keep `.ref.primary:not(.current)` neutral; `.ref.current` keeps `--primary` + `--primary-bg` + `font-weight: 600`).
-  - Style `.row.current-tip` (`msg .text` weight, lit `2px` `--primary` pill-side connector and gap bridge, full opacity even if `.dim`).
-  - Remove `.ref .run-dot` rule.
-- `docs/design.md` — update line 13 / line 31 note if needed so `main` pill isn't documented as using `--primary` when unselected.
-- Tests — `app/lib/graph-layout.test.mjs`, `electron/git/board.test.mjs` (verify `worktree` flag on local vs worktree branches, `.current-tip` + `ref-stub` + target ring + no `run-dot`).
+- `app/main.js` — `prereq`, `ports.slots`, `ports.host` in Settings → Lane; updated comment-preserving save hint; Setup wizard `draftToYaml` object expose & `localhost` placeholder; `defaultLanesFolder` hint; `up` warning toast if `recipeMismatch`.
+- `electron/lane/manifest.mjs` — `ports.host` / `urls.host`, `ports.slots`, `prereq`, `buildLaneEnv`, `{url.*}` & `{ports.*.all}` / `{urls.*.all}` in `renderTemplate`, `patchManifestYaml`, `manifestReference`.
+- `electron/lane/port-scour.mjs` — `git ls-files` scan + fallback, `scourPortScan` truncation metadata, `port:` / `withHttpEndpoint` / URL patterns, `scourOrigins`, `localhost` in `wiringChecks`.
+- `electron/lane/doctor.mjs` — `diff` mode, Nx/Aspire/compose/static-frontend detection, `origins`, `localhost` + object `namePorts` (`{ port, kind }`), `writeManifest` using `patchManifestYaml`.
+- `electron/lane/agent-prompt.mjs` — fix object `ports.expose` `NaN`, `localhost`, document `shared`, `ready`, `data.pending`, `PLENUM_PORT_*`, `ports.slots`, static frontends, origins, `plenum verify`.
+- `electron/lane/supervisor.mjs` — `buildLaneEnv` + `buildCleanSharedEnv`, `ports.slots` enforcement in `pickFreeSlot`/`reassignSlot`, `prereq` tracking, unprepared gate + recipe-mismatch warning in `prepareUp`, fast-fail log tail + `error` persisted on `failed` lanes.
+- `electron/lane/status.mjs` & `electron/git/board.mjs` — `runnable: false` when `prepared === false` (non-primary), pass `prepared` and `error` through.
+- `electron/git/ops.mjs` — `prereq` once-per-machine execution in `createLane`/`repairLane` and shared `buildLaneEnv`.
+- `electron/lane/verify.mjs`, `electron/lane/ports-cmd.mjs` (new focused helpers) — `verifyLanes`, `writePortsFile` / `formatPorts`, `buildOrigins`.
+- `bin/plenum.mjs` & `man/plenum.1` — `verify`, `ports`, `origins` commands + options.
+- `electron/mcp/server.mjs` & `electron/agents/gate.mjs` — compact `lane.status`, `lane.logs`, `shared.logs`, `shared.status`/`up`/`down`, `manifest.reference`, `gate.mjs` rules.
+- `README.md` — document new MCP tools, CLI commands, and `ports.slots` / `ports.host` / `prereq`.
+- Tests — `manifest.test.mjs`, `port-scour.test.mjs`, `doctor.test.mjs`, `agent-prompt.test.mjs`, `status.test.mjs`, `supervisor.test.mjs`, `server.test.mjs`, `gate.test.mjs`, `plenum.test.mjs`, plus tests for `verify`, `ports`, `origins`, `patchManifestYaml`.
 
 ## Risks
 
 - **Regressions:**
-  - Column reordering or hidden Graph column (`graph-no-svg` / `Settings → Graph`): pill-side connector CSS must remain gated on `:has(~ [data-col="graph"])` and `:has(+ [data-col="graph"])` so lines never dangle into Author/Commit.
-  - `overflow: hidden` / clipping on `.labels-pills`: `2px` connector line must stay vertically centered (`align-self: center`, gap bridge `margin-top: -1px`).
-  - Light/dark & vibrant themes: use only `var(--primary)`, `var(--hairline-strong)`, `var(--canvas)`, `var(--surface-2)`, `var(--ink)`.
-- **Lane / protected assumptions:**
-  - Protected lane (`lane 0`, `main`) checked out: `main` is BOTH `.primary` and `.current`, so `.ref.current` takes precedence and lights up cleanly as the current branch! When on a feature lane, `main` becomes quiet neutral while the feature branch is accented.
-- **MCP / CLI surface:**
-  - None (no schema changes to `board` other than accurate `r.worktree` boolean on commit refs).
+  - `ce28c80` made bare numbers hidden (`link: false`); switching `doctor` / Setup wizard `draftToYaml` to emit `{ port, kind }` must keep existing `manifest.test.mjs` and `doctor.test.mjs` expectations aligned.
+  - Requiring `prepared !== false` in `prepareUp` could break tests that call `supervisor.up` directly on a git worktree whose `.plenum/lane.yaml` has `setup:` or `env.copy` without calling `createLane` — need to verify existing `supervisor.test.mjs` fixtures!
+  - Changing `lane.status` MCP default to compact summary: ensure `detail: true` restores full `loadBoard` and update `server.test.mjs`.
+- **Lane / protected assumptions:** All work stays on `feat/lane-wiring-ergonomics`; tests only touch `tmp/` or `os.tmpdir()`.
+- **MCP / CLI surface:** New `shared.up`/`shared.down` MCP tools must respect `settings.run` in `gate.mjs`; `lane.logs`/`shared.logs` are read-only.
 
 ## Verify
 
-- [x] Manual UI walk (dark & light themes, `main` ahead of feature worktree, Protected selected, active commit click, Settings → Graph preview)
-- [x] `npm test` (529/529 passing with `GIT_EDITOR` unset)
-- [x] UX edge cases: `main` selected vs feature lane selected, detached HEAD, `+N` overflow on current tip, Graph column hidden or reordered
-- [x] Technical review notes (adjacent `+ [data-col="graph"]` CSS selector landed)
+- [ ] Manual UI walk in Electron dev mode (`PLENUM_OPEN="$PWD/tmp/smoke-repo" npm run dev`) checking Settings → Lane (`prereq`, `ports.slots`, `ports.host`, Save preserving comments), Setup wizard (object expose + `localhost`), and Infrastructure/Lane states.
+- [ ] `npm test` and `node .agents/skills/plenum-dev/scripts/feature-check.mjs 3`
+- [ ] UX edge cases: slot exhaustion (`ports.slots`), unprepared worktree start refusal, fast-fail log tail, `plenum verify` with two running lanes, `plenum ports --write` idempotency.
+- [ ] Subagent UI, UX, and technical reviews on both plan and implementation.
 
-## Plan review decisions (UI / UX / tech)
+## Plan review decisions (UI / UX / technical)
 
-- **Quiet `.ref.primary` everywhere:** Remove `--primary` styling from `.ref.primary`, `button.ref.primary:hover`, `.ref.ref-peek.primary`, `.ref-more-pop .ref.primary`, and `.ref-more-pop .ref.primary .icon` so unselected `main` never flashes lavender on hover, peek, or `+N` popover. `.ref.current` keeps the accent (including when `main` is checked out: `.ref.primary.current`).
-- **Node & ring rendering (`graph-live.js`):** Check `!c.isWIP && isCurrentHead(c)` *before* `c.isMerge` / `c.unpushed` / `tips` (and before `i === 0` in `renderLinearHistory`) so merge/unpushed `HEAD` commits still render the double-ring target and non-HEAD Branch Overview tips do not. Render the `r="8"` outer `.tip-ring` with `fill="var(--canvas)"` so vertical lane lines and the `2px` `ref-stub` do not bleed through the gap between the outer ring and `r="5.5"` core.
-- **Connector gating & `.dim` override:** Emit SVG `ref-stub` only when `labels` is visible before `graph` in `cols`. In `mock.css`, ensure `.row.current-tip` explicitly keeps `opacity: 1` on `.labels-pills::after` and `.labels::after` even when the row has `.dim` (`c.lane !== selectedLane`), and ensure `.row.current-tip .msg .text` keeps `font-weight: 600` even when `.active-commit` is also set.
-- **Branch Overview & Settings preview:** Pass `currentHead: laneByIndex(state.selectedLane)?.head || null` to `renderLinearHistory` in `app/main.js` as well; keep `isCurrentHead` matching `currentBranch` when `currentHead` is omitted (preserves `paintSettingsGraphPreview`).
-- **Clean up `allLocals`:** Drop unused `allLocals` in `electron/git/board.mjs` `historyBase` once `laneBranches` uses `lanes`.
-
+- **`runnable` vs `prepared`:** `laneStatus` sets `runnable: Boolean(manifest) && prepared !== false` while keeping `hasPorts`, `portSlot`, `ports`, `urls`, `dataMode` populated when `manifest` exists. All 4 UI Repair/Setup guards (`laneRunHTML`, `runLogActsHTML`, `openLaneCtxMenu`, command palette) and `bin/plenum.mjs` `status` check `prepared === false` + `hasManifest` before `!l.runnable`.
+- **Unprepared worktree start:** `force` stays strictly for migration drift; `prepareUp` rejects unprepared non-primary worktrees with `code: 'UNPREPARED'` directing users to Open as lane / `plenum repair <lane>`. Add `plenum repair <lane> [path]` to CLI.
+- **`ports.slots` safety:** `syncBoardSlots` never throws on slot exhaustion (excess worktrees get `portSlot: null`, `slotOverflow: true`). Hard `SLOTS_EXHAUSTED` throws happen only in `ensurePortSlot` (strict), `reassignSlot`, `prepareUp`, `createLane`, `repairLane`. Validate `ports.slots >= 1` in Settings → Lane with copy explaining slot `0` is Protected.
+- **`prereq:` persistence:** `readReg`/`writeReg` preserve `prereqsDone` under `withRepoLock`; recorded only on exit `0`; Settings → Lane clarifies `prereq` runs once per machine (non-interactive).
+- **IPC warning & fast-fail log tails:** `prepareUp` only flags `missing-on-worktree` mismatch if Protected's `.plenum/lane.yaml` is tracked in git. `terminal.mjs` and `electron/main.mjs` forward `warnings` onto the `lane.up` board payload; `app/main.js` merges into one `warn` toast. Readiness failures (`readyEntries.length > 0`) append 12 log lines and keep `state: 'failed'` + `error` in registry; normal exits without `ready:` clear to `null` as before.
+- **YAML patcher & `ce28c80` alignment:** `patchManifestYaml` carries per-entry comments across `ports.expose` reordering, handles `string ↔ object` transitions and deletions, preserves CRLF/indent, and reads via `manifestPath()`. Setup wizard preserves `{ port, kind, scheme, host }` through `loadSetup` → `draftToYaml`, and all `127.0.0.1` placeholders move to `localhost`.
+- **`plenum verify` / `plenum ports`:** `lsof` uses `-a` and falls back gracefully when absent or container-backed; `finally`/`SIGINT` stop only what `verify` started. `plenum ports` accepts `[path]` when first arg isn't an integer (`--lane <n>` also supported). Public copy contains no customer/internal names.

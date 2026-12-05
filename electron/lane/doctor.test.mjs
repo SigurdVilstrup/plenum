@@ -64,7 +64,8 @@ test('doctor proposes run/test from package.json and lists stack files', async (
     assert.equal(proposed.test, 'npm test');
     assert.deepEqual(proposed.env.copy, ['.env']);
     assert.equal(proposed.ports.offset, 100);
-    assert.equal(proposed.ports.expose.web, 5173);
+    assert.equal(proposed.ports.expose.web.port, 5173);
+    assert.equal(proposed.ports.expose.web.kind, 'frontend');
     assert.equal(proposed.ports.expose.api, undefined);
     const m = await loadManifest(
       (() => {
@@ -76,7 +77,8 @@ test('doctor proposes run/test from package.json and lists stack files', async (
     );
     assert.equal(m.version, 1);
     assert.equal(m.run, 'npm run dev');
-    assert.equal(m.ports.expose.web, 5173);
+    assert.equal(m.ports.expose.web.port, 5173);
+    assert.equal(m.ports.expose.web.kind, 'frontend');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -92,7 +94,7 @@ test('doctor prefers run/test ports; falls back to other scripts.* when empty', 
   try {
     const { findings, proposed } = await doctor(root);
     // run body has no --port; start does → fallback expose
-    assert.equal(proposed.ports.expose.web, 3000);
+    assert.equal(proposed.ports.expose.web.port, 3000);
     assert.ok(findings.some((f) => /other scripts/i.test(f)));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -114,8 +116,9 @@ test('doctor exposes ports from nested scripts and open hits (compose-style)', a
   try {
     fs.writeFileSync(path.join(root, 'web.ts'), 'fetch("http://localhost:5100");\n');
     const { proposed, findings, agentPrompt, hits } = await doctor(root);
-    assert.equal(proposed.ports.expose.web, 5100);
-    assert.equal(proposed.ports.expose.api, 6100);
+    assert.equal(proposed.ports.expose.web.port, 5100);
+    assert.equal(proposed.ports.expose.api.port, 6100);
+    assert.equal(proposed.ports.expose.api.kind, 'backend');
     assert.ok(findings.some((f) => /other scripts|obvious ports/i.test(f)));
     assert.ok(findings.some((f) => /docker-compose/i.test(f)));
     assert.ok(hits.length >= 1);
@@ -369,13 +372,13 @@ test('doctor only proposes VITE_API_URL when Vite is detected', async () => {
   });
   try {
     const resNonVite = await doctor(nonVite);
-    assert.equal(resNonVite.proposed.ports.expose.api, 4000);
+    assert.equal(resNonVite.proposed.ports.expose.api.port, 4000);
     assert.equal(resNonVite.proposed.env.set.VITE_API_URL, undefined);
     assert.ok(!resNonVite.agentPrompt.includes('VITE_API_URL'));
 
     const resVite = await doctor(vite);
-    assert.equal(resVite.proposed.ports.expose.api, 4000);
-    assert.equal(resVite.proposed.env.set.VITE_API_URL, 'http://127.0.0.1:{port.api}');
+    assert.equal(resVite.proposed.ports.expose.api.port, 4000);
+    assert.equal(resVite.proposed.env.set.VITE_API_URL, 'http://localhost:{port.api}');
     assert.ok(resVite.agentPrompt.includes('VITE_API_URL'));
   } finally {
     fs.rmSync(nonVite, { recursive: true, force: true });
@@ -397,6 +400,63 @@ test('acceptManifest appends only missing .gitignore entries and stays idempoten
       fs.readFileSync(path.join(root, '.gitignore'), 'utf8'),
       'node_modules/\n.plenum/prepared\n.plenum/applied-migrations\n',
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+import { writeManifest } from './doctor.mjs';
+
+test('doctor detects Nx start target, static frontends, origins, and diff against existing manifest', async () => {
+  const root = fixtureRepo({
+    scripts: { lint: 'eslint .' },
+    compose: false,
+    makefile: false,
+    apphost: false,
+    envFile: null,
+  });
+  try {
+    fs.writeFileSync(path.join(root, 'nx.json'), '{}\n');
+    fs.writeFileSync(path.join(root, 'angular.json'), '{}\n');
+    fs.mkdirSync(path.join(root, 'apps', 'api'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'apps', 'api', 'project.json'),
+      JSON.stringify({ name: 'api', targets: { start: { executor: 'nx:run-commands' }, test: {} } }),
+    );
+    fs.writeFileSync(path.join(root, 'cors.ts'), 'const opts = { allowedOrigins: ["http://localhost:4200"] };\n');
+    fs.mkdirSync(path.join(root, '.plenum'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), 'version: 1\nrun: npm start\nports:\n  offset: 100\n  expose:\n    web:\n      port: 3000\n');
+
+    const res = await doctor(root);
+    assert.equal(res.proposed.run, 'npx nx run api:start');
+    assert.ok(res.frontends.includes('angular'));
+    assert.ok(res.origins.some((o) => o.path === 'cors.ts'));
+    assert.ok(res.diff && res.diff.summary.length > 0);
+    assert.match(res.agentPrompt, /Static bundle frontends/);
+    assert.match(res.agentPrompt, /Origin allowlists/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('writeManifest preserves comments on existing lane.yaml', async () => {
+  const root = bareRoot();
+  try {
+    fs.mkdirSync(path.join(root, '.plenum'), { recursive: true });
+    const file = path.join(root, '.plenum', 'lane.yaml');
+    fs.writeFileSync(
+      file,
+      '# Keep this comment\nversion: 1\nrun: npm start # inline note\nports:\n  offset: 100\n  expose:\n    web:\n      port: 5001\n',
+    );
+    await writeManifest(root, {
+      run: 'pnpm dev',
+      ports: { offset: 100, expose: { web: { port: 5001, kind: 'frontend' } } },
+    });
+    const text = fs.readFileSync(file, 'utf8');
+    assert.match(text, /# Keep this comment/);
+    assert.match(text, /# inline note/);
+    assert.match(text, /run: "pnpm dev" # inline note/);
+    assert.match(text, /kind: frontend/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

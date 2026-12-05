@@ -182,3 +182,168 @@ test('plenum test does not pass ELECTRON_RUN_AS_NODE to the lane command', () =>
     fs.rmSync(wt, { recursive: true, force: true });
   }
 });
+
+test('plenum ports --write is idempotent and plenum origins prints slot URLs', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-cli-ports-'));
+  try {
+    sh(['init', '-b', 'main', root]);
+    sh(['config', 'user.email', 't@e.com'], root);
+    sh(['config', 'user.name', 'T'], root);
+    sh(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'x\n');
+    sh(['add', 'README'], root);
+    sh(['commit', '-m', 'init'], root);
+    fs.mkdirSync(path.join(root, '.plenum'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        'run: node -e "setInterval(()=>{}, 1000)"',
+        'ports:',
+        '  offset: 100',
+        '  slots: 3',
+        '  expose:',
+        '    web:',
+        '      port: 5001',
+        '      kind: frontend',
+        '    otlp:',
+        '      port: 21377',
+        '      link: false',
+        '',
+      ].join('\n'),
+    );
+    const outFile = path.join(root, 'src', 'dev-ports.js');
+    const first = spawnSync(
+      process.execPath,
+      [CLI, 'ports', '0', '--write', outFile, '--format', 'js', '--var', 'appPorts', '--json', root],
+      { encoding: 'utf8', timeout: 5000 },
+    );
+    assert.equal(first.status, 0, first.stderr);
+    const firstJson = JSON.parse(first.stdout);
+    assert.equal(firstJson.writeResult.written, true);
+    assert.match(fs.readFileSync(outFile, 'utf8'), /^window\.appPorts = /);
+
+    const second = spawnSync(
+      process.execPath,
+      [CLI, 'ports', '0', '--write', outFile, '--format', 'js', '--var', 'appPorts', '--json', root],
+      { encoding: 'utf8', timeout: 5000 },
+    );
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(JSON.parse(second.stdout).writeResult.written, false);
+
+    const origins = spawnSync(
+      process.execPath,
+      [CLI, 'origins', '--format', 'entra', '--json', root],
+      { encoding: 'utf8', timeout: 5000 },
+    );
+    assert.equal(origins.status, 0, origins.stderr);
+    const originsJson = JSON.parse(origins.stdout);
+    assert.deepEqual(originsJson.urls, ['http://localhost:5001', 'http://localhost:5101', 'http://localhost:5201']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('plenum verify verifies two parallel lanes and catches unexposed fixed ports', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-cli-verify-'));
+  const wt = path.join(os.tmpdir(), `ovl-cli-verify-wt-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  const basePort = 43000 + Math.floor(Math.random() * 1000);
+  const roguePort = basePort + 55;
+  try {
+    sh(['init', '-b', 'main', root]);
+    sh(['config', 'user.email', 't@e.com'], root);
+    sh(['config', 'user.name', 'T'], root);
+    sh(['config', 'commit.gpgsign', 'false'], root);
+    const srvFile = path.join(root, 'srv.mjs');
+    fs.writeFileSync(
+      srvFile,
+      [
+        "import http from 'node:http';",
+        'const port = Number(process.env.PLENUM_PORT_WEB);',
+        'const s = http.createServer((_req, res) => res.end("ok"));',
+        's.listen(port, "127.0.0.1");',
+        'if (process.env.OPEN_ROGUE === "1" && process.env.PLENUM_LANE === "1") {',
+        `  http.createServer((_req, res) => res.end("rogue")).listen(${roguePort}, "127.0.0.1");`,
+        '}',
+        '',
+      ].join('\n'),
+    );
+    sh(['add', 'srv.mjs'], root);
+    sh(['commit', '-m', 'init'], root);
+    sh(['worktree', 'add', '-b', 'feat/one', wt], root);
+    fs.mkdirSync(path.join(root, '.plenum'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        `run: node ${JSON.stringify(srvFile)}`,
+        'ready: ["{port.web}"]',
+        'ports:',
+        '  offset: 100',
+        '  expose:',
+        '    web:',
+        `      port: ${basePort}`,
+        '      kind: frontend',
+        '',
+      ].join('\n'),
+    );
+
+    const okRes = spawnSync(
+      process.execPath,
+      [CLI, 'verify', '--lanes', '0,1', '--timeout', '15', '--json', root],
+      { encoding: 'utf8', timeout: 20000 },
+    );
+    assert.equal(okRes.status, 0, okRes.stderr || okRes.stdout);
+    const okOut = JSON.parse(okRes.stdout);
+    assert.equal(okOut.ok, true);
+    assert.equal(okOut.lanes.length, 2);
+    assert.equal(supervisor.getProc(root, 0), null);
+    assert.equal(supervisor.getProc(root, 1), null);
+
+    // Now test rogue unexposed fixed-port detection.
+    const badRes = spawnSync(
+      process.execPath,
+      [CLI, 'verify', '--lanes', '0,1', '--timeout', '15', '--json', root],
+      { encoding: 'utf8', timeout: 20000, env: { ...process.env, OPEN_ROGUE: '1' } },
+    );
+    assert.equal(badRes.status, 1, badRes.stdout);
+    const badOut = JSON.parse(badRes.stdout);
+    assert.equal(badOut.ok, false);
+    if (badOut.lanes[1]?.lsofSupported) {
+      assert.ok(badOut.lanes[1].listeningNotExposed.includes(roguePort));
+    }
+  } finally {
+    try { await supervisor.down(root, 0); } catch { /* */ }
+    try { await supervisor.down(root, 1); } catch { /* */ }
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('plenum origins --format json outputs JSON and plenum ports -1 rejects negative index', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-cli-fmt-'));
+  try {
+    sh(['init', '-b', 'main', root]);
+    sh(['config', 'user.email', 't@e.com'], root);
+    sh(['config', 'user.name', 'T'], root);
+    sh(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'x\n');
+    sh(['add', 'README'], root);
+    sh(['commit', '-m', 'init'], root);
+    fs.mkdirSync(path.join(root, '.plenum'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      'version: 1\nrun: node -e "1"\nports:\n  offset: 100\n  slots: 2\n  expose:\n    web:\n      port: 5001\n',
+    );
+    const originsJson = spawnSync(process.execPath, [CLI, 'origins', '--format', 'json', root], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(originsJson.status, 0, originsJson.stderr);
+    const parsed = JSON.parse(originsJson.stdout);
+    assert.deepEqual(parsed.urls, ['http://localhost:5001', 'http://localhost:5101']);
+
+    const negPort = spawnSync(process.execPath, [CLI, 'ports', '-1', root], { encoding: 'utf8', timeout: 5000 });
+    assert.notEqual(negPort.status, 0);
+    assert.match(negPort.stderr, /invalid lane index: -1/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

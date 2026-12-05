@@ -2915,11 +2915,17 @@ function editorBtnHTML() {
 
 /** Run controls on the selected lane in the panel: play/stop · Test · services · logs (and data icon on worktree lanes). */
 function laneRunHTML(l) {
+  if (l.prepared === false && !l.isPrimary) {
+    if (!state.board?.hasManifest) {
+      return `<div class="lane-run lane-run-setup"><button class="btn lane-setup-btn" type="button" data-act="doctor" title="Inspect this repo and configure a lane runner">${iconHTML('gear-six', 'sm')}Set up lane runner</button></div>`;
+    }
+    return `<div class="lane-run"><span class="hint">${iconHTML('warning-circle', 'sm')}setup incomplete</span><button class="btn" type="button" data-act="repair">${iconHTML('gear-six', 'sm')}Repair</button></div>`;
+  }
   if (!l.runnable) {
     return `<div class="lane-run lane-run-setup"><button class="btn lane-setup-btn" type="button" data-act="doctor" title="Inspect this repo and configure a lane runner">${iconHTML('gear-six', 'sm')}Set up lane runner</button></div>`;
   }
-  if (l.prepared === false && !l.isPrimary) {
-    return `<div class="lane-run"><span class="hint">${iconHTML('warning-circle', 'sm')}setup incomplete</span><button class="btn" type="button" data-act="repair">${iconHTML('gear-six', 'sm')}Repair</button></div>`;
+  if (l.slotOverflow) {
+    return `<div class="lane-run"><span class="hint">${iconHTML('warning-circle', 'sm')}slot limit reached</span><button class="btn" type="button" data-act="editLane">${iconHTML('gear-six', 'sm')}Edit recipe</button></div>`;
   }
   const startBlocked = boardBisecting() || laneDetached(l);
   const runToggle = l.running
@@ -3166,6 +3172,7 @@ async function handleAction(act, lane, url) {
       return openRemoveSheet(lane).catch(() => {});
     }
     if (act === 'doctor') return openLaneSetup();
+    if (act === 'editLane') return openSettings('lane');
     if (act === 'repair') return repairSelectedLane(lane);
     if (act === 'openAsLane') return openAsLaneSheet(lane);
     if (act === 'conflicts') return openConflictSheet(lane);
@@ -3501,16 +3508,23 @@ function openSharedCtxMenu(x, y) {
   attachCtxMenu(menu);
 }
 
-function openTextErrorSheet(title, message, eyebrow = 'Lane') {
+function openTextErrorSheet(title, message, eyebrow = 'Lane', { actionLabel = null, onAction = null } = {}) {
   openSheet(`
     <div class="modal" role="dialog" aria-labelledby="err-sheet-title">
       <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}${esc(eyebrow)}</div>
       <h1 id="err-sheet-title">${esc(title)}</h1>
       <pre class="mono" style="max-height:240px;overflow:auto;margin:8px 0 0;padding:8px 10px;background:var(--surface-2);border-radius:var(--radius-sm);white-space:pre-wrap">${esc(message || 'Unknown error')}</pre>
       <div class="row-end" style="margin-top:14px">
-        <button class="btn primary" type="button" data-close>Close</button>
+        <button class="btn${actionLabel ? '' : ' primary'}" type="button" data-close>${actionLabel ? 'Cancel' : 'Close'}</button>
+        ${actionLabel ? `<button class="btn primary" type="button" data-err-action>${esc(actionLabel)}</button>` : ''}
       </div>
     </div>`);
+  if (actionLabel && typeof onAction === 'function') {
+    el.sheetLayer.querySelector('[data-err-action]')?.addEventListener('click', () => {
+      closeSheet();
+      onAction();
+    });
+  }
 }
 
 function openSharedErrorSheet(message) {
@@ -3600,6 +3614,24 @@ async function runUp(lane, { force = false } = {}) {
   const root = state.board?.root;
   try {
     const res = await invoke('lane.up', ...pin(lane.index, force ? { force: true } : undefined));
+    if (res?.unprepared) {
+      if (state.store.activeId === tabId) {
+        openTextErrorSheet('Worktree not opened as lane', res.message || 'Open as lane or Repair first.', 'Lane', {
+          actionLabel: 'Open as lane…',
+          onAction: () => handleAction('openAsLane', lane),
+        });
+      }
+      return;
+    }
+    if (res?.slotsExhausted) {
+      if (state.store.activeId === tabId) {
+        openTextErrorSheet('Port slot limit reached', res.message || 'All configured port slots are in use.', 'Ports', {
+          actionLabel: 'Edit recipe…',
+          onAction: () => openSettings('lane'),
+        });
+      }
+      return;
+    }
     if (res?.portInUse) {
       if (state.store.activeId === tabId) openPortInUseSheet(lane, res);
       return;
@@ -3620,7 +3652,9 @@ async function runUp(lane, { force = false } = {}) {
     if (settleBoard(tabId, root, res)) {
       state.flashMarks.add(lane.index);
       const fresh = res?.lanes?.find((x) => x.index === lane.index);
-      toast(fresh?.state === 'starting' ? `Starting ${lane.name}…` : `Started ${lane.name}`, 'ok');
+      const baseMsg = fresh?.state === 'starting' ? `Starting ${lane.name}…` : `Started ${lane.name}`;
+      if (res?.warnings?.length) toast(`${baseMsg} · recipe differs from Protected`, 'warn');
+      else toast(baseMsg, 'ok');
       // Show its terminal, but leave focus on the board so the next keys don't land in the shell.
       if (state.store.activeId === tabId) { openRunLog(lane.index); paint(); }
     }
@@ -4680,10 +4714,10 @@ function openLaneCtxMenu(x, y, lane) {
       addSep();
       if (lane.runnable || state.board?.hasManifest) {
         add('Open as lane…', () => handleAction('openAsLane', lane), { icon: 'play' });
+        add('Repair', () => handleAction('repair', lane), { icon: 'gear-six' });
       } else {
         add('Lane setup…', () => openLaneSetup(), { icon: 'gear-six' });
       }
-      if (lane.runnable) add('Repair', () => handleAction('repair', lane), { icon: 'gear-six' });
     }
     if (lane.ahead && !lane.dirty) {
       addSep();
@@ -5689,10 +5723,12 @@ function runLogSharedActsHTML(sh) {
 
 /** Start/Stop · Test · services — same as the lane panel row, for the drawer header. */
 function runLogActsHTML(l) {
-  if (!l?.runnable) return '';
+  if (!l) return '';
   if (l.prepared === false && !l.isPrimary) {
+    if (!state.board?.hasManifest) return '';
     return `<div class="run-log-acts lane-run"><button class="btn" type="button" data-act="repair" title="Repair">${iconHTML('gear-six', 'sm')}Repair</button></div>`;
   }
+  if (!l.runnable) return '';
   const startBlocked = boardBisecting() || laneDetached(l);
   const runToggle = l.running
     ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop · ends the lane's terminal" aria-label="Stop">${iconHTML('stop')}</button>`
@@ -7165,7 +7201,7 @@ const SETTINGS_PAGES = {
       <div class="group-head">Folders</div>
       <div class="list">
         ${settingsRow('folder-simple', 'Clone path', 'Open Repository starts here', '', custom('cloneDefaultPath', '~/Dev'), 'Folder the Open Repository picker jumps to first. ~/… or an absolute path.')}
-        ${settingsRow('tree-structure', 'Lanes folder', 'Default for new repos', 'Override per repo under Repository', custom('defaultLanesFolder', '.worktrees'), 'Where Create lane puts worktrees when a repo has no override. Relative paths sit inside the checkout.')}
+        ${settingsRow('tree-structure', 'Lanes folder', 'Default for new repos', 'Override per repo under Repository', custom('defaultLanesFolder', '.worktrees'), 'Where Create lane puts worktrees when a repo has no override. Relative paths sit inside the checkout; use an external folder (e.g. ../myrepo-lanes) if monorepo globs scan subfolders.')}
       </div>
       <div class="group-head">Git</div>
       <div class="list">
@@ -7452,6 +7488,7 @@ function manifestToDraft(m) {
   }
   const readyText = Array.isArray(m?.ready) ? m.ready.join(', ') : (m?.ready != null ? String(m.ready) : '');
   return {
+    prereq: m?.prereq || '',
     setup: m?.setup || '',
     shared,
     run: m?.run || '',
@@ -7463,6 +7500,8 @@ function manifestToDraft(m) {
     },
     ports: {
       offset: m?.ports?.offset ?? 100,
+      host: m?.ports?.host || '',
+      slots: m?.ports?.slots != null ? String(m.ports.slots) : '',
       expose,
     },
     services: Object.entries(services).map(([name, svc]) => ({
@@ -7512,6 +7551,7 @@ function draftToWritePayload(d) {
       };
     }
   }
+  const defaultHost = String(d.ports?.host || '').trim().toLowerCase() || 'localhost';
   const expose = {};
   for (const [k, v] of Object.entries(d.ports?.expose || {})) {
     const name = String(k || '').trim();
@@ -7519,13 +7559,20 @@ function draftToWritePayload(d) {
     const port = Number(typeof v === 'object' ? v.port : v);
     if (!Number.isFinite(port) || port <= 0) continue;
     const scheme = typeof v === 'object' ? (v.scheme || 'http') : 'http';
-    const host = typeof v === 'object' ? String(v.host || '').trim() : '';
+    let host = typeof v === 'object' ? String(v.host || '').trim() : '';
+    if (host.toLowerCase() === defaultHost) host = '';
     const kind = typeof v === 'object' ? (v.kind || '') : '';
     if (scheme === 'http' && !host && kind === 'hidden') expose[name] = port;
     else expose[name] = { port, scheme, link: scheme !== 'none' && kind !== 'hidden', ...(host ? { host } : {}), ...(kind ? { kind } : {}) };
   }
+  const rawSlots = d.ports?.slots;
+  const slots = rawSlots !== '' && rawSlots != null && Number.isInteger(Number(rawSlots)) && Number(rawSlots) >= 1
+    ? Number(rawSlots)
+    : undefined;
+  const recipeHost = String(d.ports?.host || '').trim();
   return {
     version: 1,
+    prereq: d.prereq || undefined,
     setup: d.setup || undefined,
     shared,
     run: d.run || undefined,
@@ -7537,6 +7584,8 @@ function draftToWritePayload(d) {
     },
     ports: {
       offset: Number(d.ports?.offset ?? 100),
+      ...(recipeHost && recipeHost.toLowerCase() !== 'localhost' ? { host: recipeHost } : {}),
+      ...(slots != null ? { slots } : {}),
       expose,
     },
     services,
@@ -7672,7 +7721,7 @@ function lanePageHTML() {
     const kindSel = `<select class="select" data-lane-expose-kind="${i}" aria-label="Kind ${i + 1}">${opts([['', 'No kind'], ['frontend', 'Frontend'], ['backend', 'Backend'], ['hidden', 'Hidden']], kind)}</select>`;
     const label = name || `row ${i + 1}`;
     const move = (dir, icon, off) => `<button class="iconbtn" type="button" data-lane-expose-move="${dir}" data-lane-expose-at="${i}" title="Move ${dir}" aria-label="Move ${esc(label)} ${dir}"${off ? ' disabled' : ''}>${iconHTML(icon, 'sm')}</button>`;
-    return `<div class="setup-port-row port"><input class="input mono" data-lane-expose-name="${i}" value="${esc(name)}" placeholder="web" aria-label="Port name ${i + 1}" /><input class="input mono" data-lane-expose-port="${i}" value="${esc(port)}" placeholder="5173" aria-label="Base port ${i + 1}" />${schemeSel}<span class="row-actions">${move('up', 'arrow-up', i === 0)}${move('down', 'arrow-down', i === all.length - 1)}<button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></span><input class="input mono" data-lane-expose-host="${i}" value="${esc(host)}" placeholder="localhost" aria-label="Host ${i + 1}" />${kindSel}</div>`;
+    return `<div class="setup-port-row port"><input class="input mono" data-lane-expose-name="${i}" value="${esc(name)}" placeholder="web" aria-label="Port name ${i + 1}" /><input class="input mono" data-lane-expose-port="${i}" value="${esc(port)}" placeholder="5173" aria-label="Base port ${i + 1}" />${schemeSel}<span class="row-actions">${move('up', 'arrow-up', i === 0)}${move('down', 'arrow-down', i === all.length - 1)}<button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></span><input class="input mono" data-lane-expose-host="${i}" value="${esc(host)}" placeholder="${esc(d.ports?.host || 'localhost')}" aria-label="Host ${i + 1}" />${kindSel}</div>`;
   }).join('');
   const copyList = (d.env.copy || []).length
     ? (d.env.copy || []).map((p, i) =>
@@ -7680,7 +7729,7 @@ function lanePageHTML() {
     : `<div class="lane-empty">None yet — copy untracked env files into each lane on prepare.</div>`;
   const setEntries = Object.entries(d.env.set || {});
   const setRows = (setEntries.length ? setEntries : [['', '']]).map(([k, v], i) =>
-    `<div class="setup-port-row pair"><input class="input mono" data-lane-set-key="${i}" value="${esc(k)}" placeholder="API_URL" aria-label="Env key ${i + 1}" /><input class="input mono" data-lane-set-val="${i}" value="${esc(v)}" placeholder="http://127.0.0.1:{port.api}" aria-label="Env value ${i + 1}" /><button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('');
+    `<div class="setup-port-row pair"><input class="input mono" data-lane-set-key="${i}" value="${esc(k)}" placeholder="API_URL" aria-label="Env key ${i + 1}" /><input class="input mono" data-lane-set-val="${i}" value="${esc(v)}" placeholder="http://localhost:{port.api}" aria-label="Env value ${i + 1}" /><button class="iconbtn" type="button" data-lane-row-remove title="Remove" aria-label="Remove ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('');
   const shEnvEntries = Object.entries(d.shared?.env || {});
   const shEnvRows = shEnvEntries.length
     ? shEnvEntries.map(([k, v], i) =>
@@ -7696,15 +7745,16 @@ function lanePageHTML() {
   const foot = `<div class="foot lane-foot"${dirty ? '' : ' hidden'}><div class="row-end"><button class="btn" type="button" data-lane-revert>Revert</button><button class="btn primary" type="button" data-lane-save>${iconHTML('files', 'sm')}Save</button></div></div>`;
   return `${head}
     <div class="list">
-      ${settingsRow('stack', 'Lane recipe', '<span class="mono">.plenum/lane.yaml</span>', `<span data-lane-state>${dirty ? 'Unsaved changes' : 'Saved'}</span>`, `<span class="row-actions">${status}<button class="btn" type="button" data-edit-manifest="${esc(lane.root)}" title="Open .plenum/lane.yaml in your editor">${iconHTML('pencil-simple', 'sm')}Edit file</button><button class="btn" type="button" data-setup-root="${esc(lane.root)}" title="Doctor the repo and review a proposed lane.yaml">${iconHTML('stethoscope', 'sm')}Re-run setup</button></span>`, 'Save writes the form to disk. Re-run setup replaces the file from a doctor proposal (comments in the yaml are lost).')}
+      ${settingsRow('stack', 'Lane recipe', '<span class="mono">.plenum/lane.yaml</span>', `<span data-lane-state>${dirty ? 'Unsaved changes' : 'Saved'}</span>`, `<span class="row-actions">${status}<button class="btn" type="button" data-edit-manifest="${esc(lane.root)}" title="Open .plenum/lane.yaml in your editor">${iconHTML('pencil-simple', 'sm')}Edit file</button><button class="btn" type="button" data-setup-root="${esc(lane.root)}" title="Doctor the repo and review a proposed lane.yaml">${iconHTML('stethoscope', 'sm')}Re-run setup</button></span>`, 'Save patches .plenum/lane.yaml in place and preserves comments. Re-run setup replaces the file from a doctor proposal.')}
       ${disk}
     </div>
     <div class="group-head">Commands</div>
     <div class="list">
-      ${settingsRow('play', 'run', 'Required — Start', '', `<input class="input mono" data-lane-field="run" value="${esc(d.run || '')}" placeholder="npm run dev -- --port {port.web}" aria-label="run" />`, 'What Plenum runs when you press Start. Use {port.web} for the lane port.')}
-      ${settingsRow('check-circle', 'ready', 'Optional — Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="readyText" value="${esc(d.readyText || '')}" placeholder="http://127.0.0.1:{port.web}/health" aria-label="Lane ready probes" />`, 'Comma-separated ports/URLs or a shell probe. Marks lane Starting… until ready.')}
+      ${settingsRow('play', 'run', 'Required — Start', '', `<input class="input mono" data-lane-field="run" value="${esc(d.run || '')}" placeholder="npm run dev -- --port {port.web}" aria-label="run" />`, 'What Plenum runs when you press Start. Auto-exports PLENUM_PORT_* and PLENUM_URL_*; use {port.web} or {url.web} when needed.')}
+      ${settingsRow('check-circle', 'ready', 'Optional — Ports, URLs, or probe', '', `<input class="input mono" data-lane-field="readyText" value="${esc(d.readyText || '')}" placeholder="http://localhost:{port.web}/health" aria-label="Lane ready probes" />`, 'Comma-separated ports/URLs or a shell probe. Marks lane Starting… until ready.')}
       ${settingsRow('check-circle', 'test', 'Optional', '', `<input class="input mono" data-lane-field="test" value="${esc(d.test || '')}" placeholder="npm test" aria-label="test" />`, 'Lane Test button / lane.test.')}
-      ${settingsRow('gear-six', 'setup', 'On create / Open as lane', '', `<input class="input mono" data-lane-field="setup" value="${esc(d.setup || '')}" placeholder="npm install" aria-label="setup" />`, 'Runs once when preparing a worktree.')}
+      ${settingsRow('gear-six', 'setup', 'On create / Open as lane', '', `<input class="input mono" data-lane-field="setup" value="${esc(d.setup || '')}" placeholder="npm install" aria-label="setup" />`, 'Runs each time a worktree is prepared.')}
+      ${settingsRow('gear-six', 'prereq', 'Once per machine (non-interactive)', '', `<input class="input mono" data-lane-field="prereq" value="${esc(d.prereq || '')}" placeholder="pnpm --version" aria-label="prereq" />`, 'Runs once per machine before setup on lane create/repair (non-interactive; avoid login prompts).')}
     </div>
     <div class="group-head">Infrastructure<small><span class="mono">shared:</span> in lane.yaml · supervised once in Protected; survives lane Stop and skips when ready externally.</small></div>
     <div class="list">
@@ -7718,6 +7768,8 @@ function lanePageHTML() {
     <div class="group-head">Ports<small>Base + offset × stored slot. Protected is always slot 0.</small></div>
     <div class="list">
       ${settingsRow('plugs-connected', 'Offset', '', '', `<input class="input mono" data-lane-field="offset" type="number" min="0" value="${esc(d.ports.offset ?? 100)}" aria-label="Port offset" />`, 'Each prepared lane gets a stored slot so adding or removing worktrees never shifts ports.')}
+      ${settingsRow('globe-simple', 'Host', 'Default for exposed links', '', `<input class="input mono" data-lane-field="portsHost" value="${esc(d.ports.host || '')}" placeholder="localhost" aria-label="Default port host" />`, 'Hostname used for all exposed ports unless overridden per port.')}
+      ${settingsRow('stack', 'Slots', 'Total cap including Protected (slot 0)', '', `<input class="input mono" data-lane-field="portsSlots" type="number" min="1" value="${esc(d.ports.slots ?? '')}" placeholder="Unlimited" aria-label="Max port slots" />`, 'Total slots including Protected (slot 0). e.g. 4 allows slots 0–3 (Protected + 3 lanes).')}
     </div>
     <div class="col-head">Expose</div>
     <div class="setup-ports" data-lane-expose-list>${exposeRows}</div>
@@ -7753,8 +7805,11 @@ function syncLaneDraftFromDom(root) {
   if (field('sharedReady')) d.shared.readyText = field('sharedReady').value;
   if (field('sharedStop')) d.shared.stop = field('sharedStop').value;
   if (field('test')) d.test = field('test').value;
+  if (field('prereq')) d.prereq = field('prereq').value;
   if (field('setup')) d.setup = field('setup').value;
   if (field('offset')) d.ports.offset = Number(field('offset').value) || 0;
+  if (field('portsHost')) d.ports.host = field('portsHost').value.trim();
+  if (field('portsSlots')) d.ports.slots = field('portsSlots').value.trim();
   if (field('pending')) d.data.pending = field('pending').value;
   if (field('apply')) d.data.apply = field('apply').value;
   if (field('migrations')) d.data.migrations = field('migrations').value;
@@ -7843,7 +7898,19 @@ function bindLane(root) {
       toast('Needs a run command', 'warn');
       return;
     }
-    const badHost = Object.entries(d.ports.expose).find(([, v]) => v.host && (v.host.includes('..') || !/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(v.host)));
+    const hostRe = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
+    if (d.ports.host && (d.ports.host.includes('..') || !hostRe.test(d.ports.host))) {
+      toast('Ports host must be a hostname like localhost, no scheme or port', 'warn');
+      return;
+    }
+    if (d.ports.slots !== '' && d.ports.slots != null) {
+      const n = Number(d.ports.slots);
+      if (!Number.isInteger(n) || n < 1) {
+        toast('Slots must be a whole number >= 1 (or blank for unlimited)', 'warn');
+        return;
+      }
+    }
+    const badHost = Object.entries(d.ports.expose).find(([, v]) => v.host && (v.host.includes('..') || !hostRe.test(v.host)));
     if (badHost) {
       toast(`Host for ${badHost[0]} must be a hostname like localhost, no scheme or port`, 'warn');
       return;
@@ -8002,6 +8069,8 @@ async function loadSetup(root) {
       proposedYaml: res.proposedYaml || '',
       proposed,
       hits: res.hits || [],
+      origins: res.origins || [],
+      scanStats: res.scanStats || null,
       wiring: res.wiring || null,
       agentPrompt: res.agentPrompt || '',
       canAccept: !!res.canAccept,
@@ -8012,7 +8081,17 @@ async function loadSetup(root) {
         setup: proposed.setup || '',
         offset: proposed.ports?.offset ?? 100,
         expose: Object.fromEntries(
-          Object.entries(proposed.ports?.expose || {}).map(([k, v]) => [k, typeof v === 'object' ? Number(v.port) : Number(v)]),
+          Object.entries(proposed.ports?.expose || {}).map(([k, v]) => [
+            k,
+            v != null && typeof v === 'object'
+              ? {
+                port: Number(v.port),
+                scheme: v.scheme || 'http',
+                ...(v.host ? { host: v.host } : {}),
+                ...(v.kind ? { kind: v.kind } : {}),
+              }
+              : { port: Number(v), scheme: 'http', kind: 'hidden' },
+          ]),
         ),
         envCopy: [...(proposed.env?.copy || [])],
         envSet: { ...(proposed.env?.set || {}) },
@@ -8041,9 +8120,24 @@ function draftToYaml(d) {
     lines.push('  set:');
     for (const [k, v] of Object.entries(set)) lines.push(`    ${k}: ${JSON.stringify(v)}`);
   }
-  lines.push('ports:', `  offset: ${Number(d.offset) || 100}`, '  expose:');
+  lines.push('ports:', `  offset: ${d.offset ?? 100}`, '  expose:');
   for (const [k, v] of Object.entries(d.expose || {})) {
-    if (k && v != null && v !== '') lines.push(`    ${k}: ${Number(v)}`);
+    if (!k || v == null || v === '') continue;
+    const obj = typeof v === 'object';
+    const port = Number(obj ? v.port : v);
+    if (!Number.isFinite(port) || port <= 0) continue;
+    const kind = obj ? (v.kind || '') : '';
+    const scheme = obj ? (v.scheme || 'http') : 'http';
+    const host = obj ? (v.host || '') : '';
+    if (kind === 'hidden' && scheme === 'http' && !host) {
+      lines.push(`    ${k}: ${port}`);
+    } else {
+      lines.push(`    ${k}:`);
+      lines.push(`      port: ${port}`);
+      if (host && host !== 'localhost') lines.push(`      host: ${JSON.stringify(host)}`);
+      if (kind) lines.push(`      kind: ${kind}`);
+      if (scheme && scheme !== 'http') lines.push(`      scheme: ${scheme}`);
+    }
   }
   return `${lines.join('\n')}\n`;
 }
@@ -8075,13 +8169,15 @@ function setupWizardHTML() {
       <p class="lede">Worktrees with the recipe applied show under Lanes; the rest stay under Worktrees until you Open as lane. Data is shared by default (local throwaway DBs only); isolation needs a snapshot seed.</p>`;
   } else if (step === 1) {
     body = `<h1>Start command</h1>
-      <p class="lede">What Plenum runs when you press Start. Use <span class="mono">{'{port.web}'}</span> if the process should bind the lane’s port.</p>
+      <p class="lede">What Plenum runs when you press Start. Use <span class="mono">{port.web}</span> if the process should bind the lane’s port.</p>
       <label class="field">run<input class="input mono" data-draft="run" value="${esc(d.run || '')}" placeholder="npm run dev -- --port {port.web}" /></label>
       <label class="field"><span>shared <span class="muted">(optional — runs in Protected before first lane starts)</span></span><input class="input mono" data-draft="shared" value="${esc(d.shared || '')}" placeholder="docker compose up -d" /></label>
       <label class="field"><span>test <span class="muted">(optional)</span></span><input class="input mono" data-draft="test" value="${esc(d.test || '')}" placeholder="npm test" /></label>`;
   } else if (step === 2) {
-    const exposeRows = Object.entries(d.expose || {}).map(([name, port], i) =>
-      `<div class="setup-port-row"><input class="input mono" data-expose-name="${i}" value="${esc(name)}" placeholder="web" /><input class="input mono" data-expose-port="${i}" value="${esc(port)}" placeholder="5173" /></div>`).join('')
+    const exposeRows = Object.entries(d.expose || {}).map(([name, val], i) => {
+      const port = val != null && typeof val === 'object' ? val.port : val;
+      return `<div class="setup-port-row"><input class="input mono" data-expose-name="${i}" value="${esc(name)}" placeholder="web" /><input class="input mono" data-expose-port="${i}" value="${esc(port ?? '')}" placeholder="5173" /></div>`;
+    }).join('')
       || `<div class="setup-port-row"><input class="input mono" data-expose-name="0" value="web" placeholder="web" /><input class="input mono" data-expose-port="0" value="5173" placeholder="5173" /></div>`;
     body = `<h1>Named ports</h1>
       <p class="lede">Base ports plus an offset × lane index so each worktree stays unique. Protected uses index 0 (base ports).</p>
@@ -8092,12 +8188,19 @@ function setupWizardHTML() {
   } else if (step === 3) {
     const hits = s.hits || [];
     const hitRows = hits.length
-      ? hits.slice(0, 24).map((h) => `<div class="list-row compact" data-hit-hash="${esc(h.hash)}" data-hit-path="${esc(h.path)}" data-hit-line="${esc(h.line)}">
+      ? [
+        ...hits.slice(0, 24).map((h) => `<div class="list-row compact" data-hit-hash="${esc(h.hash)}" data-hit-path="${esc(h.path)}" data-hit-line="${esc(h.line)}">
           ${iconHTML('warning-circle')}
           <div class="name"><span class="mono">${esc(h.path)}:${h.line}</span><small class="mono">${esc(h.snippet)}</small></div>
           <button class="btn" type="button" data-allow-hit>Allowlist</button>
-        </div>`).join('')
+        </div>`),
+        ...(hits.length > 24 ? [`<div class="list-row compact"><div class="name muted">…and ${hits.length - 24} more (listed in the agent prompt below)</div></div>`] : []),
+      ].join('')
       : `<div class="list-row compact">${iconHTML('check-circle')}<div class="name">No open port hits</div></div>`;
+    const scanNotes = [
+      ...(s.scanStats?.truncated ? [`Scan stopped early (${s.scanStats.scannedFiles}/${s.scanStats.totalFiles} files).`] : []),
+      ...(s.origins?.length ? [`${s.origins.length} origin/OAuth allowlist hit${s.origins.length === 1 ? '' : 's'} found (see prompt).`] : []),
+    ];
     const wires = Object.entries(d.envSet || {}).map(([k, v]) =>
       `<div class="setup-port-row"><input class="input mono" data-wire-key value="${esc(k)}" /><input class="input mono" data-wire-val value="${esc(v)}" /></div>`).join('');
     const proposed = s.wiring?.proposedWires || {};
@@ -8106,11 +8209,12 @@ function setupWizardHTML() {
       ? `<pre class="setup-agent-prompt mono" data-agent-prompt tabindex="0">${esc(prompt)}</pre>`
       : `<p class="muted">No wiring prompt from doctor yet.</p>`;
     body = `<h1>Port hits & wires</h1>
-      <p class="lede">Hard-coded localhost ports break per-lane listeners. Wire them with <span class="mono">env.set</span> and <span class="mono">{'{port.*}'}</span>, or allowlist intentional ones. Writing the recipe alone does not change how the app binds ports.</p>
+      <p class="lede">Hard-coded localhost ports break per-lane listeners. Wire them with <span class="mono">env.set</span> and <span class="mono">{port.*}</span>, or allowlist intentional ones. Writing the recipe alone does not change how the app binds ports.</p>
       <div class="col-head">Open hits</div>
       <div class="list">${hitRows}</div>
+      ${scanNotes.length ? `<p class="muted">${esc(scanNotes.join(' '))}</p>` : ''}
       <div class="col-head">env.set wires</div>
-      <div class="setup-ports" data-wire-list>${wires || `<div class="setup-port-row"><input class="input mono" data-wire-key placeholder="API_URL" /><input class="input mono" data-wire-val placeholder="http://127.0.0.1:{port.api}" /></div>`}</div>
+      <div class="setup-ports" data-wire-list>${wires || `<div class="setup-port-row"><input class="input mono" data-wire-key placeholder="API_URL" /><input class="input mono" data-wire-val placeholder="http://localhost:{port.api}" /></div>`}</div>
       <div class="row-end">
         ${Object.keys(proposed).length ? `<button class="btn" type="button" data-apply-wires>Apply proposed wires</button>` : ''}
         <button class="btn" type="button" data-add-wire>${iconHTML('plus', 'sm')}Add wire</button>
@@ -8158,12 +8262,20 @@ function syncSetupDraft(root) {
   });
   const copy = root.querySelector('[data-draft-copy]');
   if (copy) d.envCopy = copy.value.split(/\n/).map((x) => x.trim()).filter(Boolean);
+  const prevExpose = d.expose || {};
   const expose = {};
   root.querySelectorAll('[data-expose-name]').forEach((inp) => {
     const i = inp.dataset.exposeName;
     const name = inp.value.trim();
     const port = root.querySelector(`[data-expose-port="${i}"]`)?.value;
-    if (name && port) expose[name] = Number(port);
+    if (name && port) {
+      const prev = prevExpose[name];
+      const kind = (prev && typeof prev === 'object' ? prev.kind : '')
+        || (name === 'web' || name === 'app' ? 'frontend' : (name === 'api' ? 'backend' : ''));
+      const scheme = prev && typeof prev === 'object' ? (prev.scheme || 'http') : 'http';
+      const host = prev && typeof prev === 'object' ? (prev.host || '') : '';
+      expose[name] = { port: Number(port), scheme, ...(host ? { host } : {}), ...(kind ? { kind } : {}) };
+    }
   });
   if (root.querySelector('[data-expose-list]')) d.expose = expose;
   const envSet = {};
@@ -8202,7 +8314,7 @@ function bindSetup(root) {
   root.querySelector('[data-add-port]')?.addEventListener('click', () => {
     syncSetupDraft(root);
     const keys = Object.keys(s.draft.expose || {});
-    s.draft.expose = { ...s.draft.expose, [`port${keys.length + 1}`]: 3000 + keys.length };
+    s.draft.expose = { ...s.draft.expose, [`port${keys.length + 1}`]: { port: 3000 + keys.length, scheme: 'http' } };
     renderSettings();
   });
   root.querySelector('[data-add-wire]')?.addEventListener('click', () => {
@@ -8219,6 +8331,7 @@ function bindSetup(root) {
     btn.addEventListener('click', async () => {
       const row = btn.closest('[data-hit-hash]');
       if (!row) return;
+      syncSetupDraft(root);
       try {
         const res = await invoke('repo.allowlistPort', {
           path: row.dataset.hitPath,
@@ -8227,6 +8340,8 @@ function bindSetup(root) {
           note: 'allowlisted from Lane setup',
         }, s.root);
         s.hits = res.hits || [];
+        s.origins = res.origins || s.origins;
+        s.scanStats = res.scanStats || s.scanStats;
         s.findings = res.findings || s.findings;
         s.agentPrompt = res.agentPrompt || s.agentPrompt;
         s.wiring = res.wiring || s.wiring;
@@ -9784,7 +9899,8 @@ function paletteCommands() {
     { id: 'shared-go', label: 'Go to Infrastructure', run: () => { closePalette(); targetInfra(); }, when: Boolean(state.board?.shared?.configured) },
     { id: 'shared-logs', label: 'Infrastructure: Show terminal', run: () => { closePalette(); openRunLog('shared'); paint(); }, when: Boolean(state.board?.shared?.configured) },
     { id: 'test', label: 'Test lane', run: () => handleAction('test', lane), when: lane && lane.runnable && (lane.prepared !== false || lane.isPrimary) },
-    { id: 'repair', label: 'Repair lane', run: () => handleAction('repair', lane), when: lane && !lane.isPrimary && lane.runnable && lane.prepared === false },
+    { id: 'openAsLane', label: 'Open as lane…', run: () => handleAction('openAsLane', lane), when: lane && !lane.isPrimary && (lane.runnable || state.board?.hasManifest) && lane.prepared === false },
+    { id: 'repair', label: 'Repair lane', run: () => handleAction('repair', lane), when: lane && !lane.isPrimary && (lane.runnable || state.board?.hasManifest) && lane.prepared === false },
     { id: 'reveal', label: REVEAL_LABEL, run: () => handleAction('reveal', lane), when: !!lane },
     { id: 'editor', label: `Open in ${editorName()}`, run: () => handleAction('editor', lane), when: !!lane },
     { id: 'terminal', label: 'Open in terminal', run: () => invoke('os.openTerminal', lane.path).catch(() => {}), when: !!lane },

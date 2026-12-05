@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isLanePrepared, listWorktrees } from '../git/board.mjs';
 import {
+  buildLaneEnv,
+  isLaneEnvKey,
   loadManifest,
   renderTemplate,
   resolvePorts,
@@ -190,7 +192,7 @@ function tailLogLines(file, maxLines = DISPLAY_LOG_LINES) {
 }
 
 function emptyReg(root) {
-  return { version: 2, root: absRoot(root), lanes: {}, slots: {}, shared: null };
+  return { version: 2, root: absRoot(root), lanes: {}, slots: {}, prereqsDone: {}, shared: null };
 }
 
 function readReg(root) {
@@ -199,6 +201,7 @@ function readReg(root) {
     if (!data || typeof data !== 'object') return emptyReg(root);
     const lanes = {};
     const slots = {};
+    const prereqsDone = {};
     let v1Trees = null;
     if (data.lanes && typeof data.lanes === 'object') {
       for (const [k, v] of Object.entries(data.lanes)) {
@@ -225,8 +228,13 @@ function readReg(root) {
         }
       }
     }
+    if (data.prereqsDone && typeof data.prereqsDone === 'object' && !Array.isArray(data.prereqsDone)) {
+      for (const [k, v] of Object.entries(data.prereqsDone)) {
+        if (k && v) prereqsDone[k] = v;
+      }
+    }
     const shared = data.shared && typeof data.shared === 'object' ? data.shared : null;
-    return { version: 2, root: absRoot(root), lanes, slots, shared };
+    return { version: 2, root: absRoot(root), lanes, slots, prereqsDone, shared };
   } catch {
     return emptyReg(root);
   }
@@ -241,10 +249,32 @@ function writeReg(root, data) {
     root: absRoot(root),
     lanes: data.lanes || {},
     slots: data.slots || {},
+    ...(data.prereqsDone && Object.keys(data.prereqsDone).length ? { prereqsDone: data.prereqsDone } : {}),
     ...(data.shared ? { shared: data.shared } : {}),
   };
   fs.writeFileSync(tmp, JSON.stringify(payload, null, 0));
   fs.renameSync(tmp, file);
+}
+
+export function prereqKey(command) {
+  return crypto.createHash('sha256').update(String(command || '')).digest('hex').slice(0, 16);
+}
+
+export function isPrereqDone(root, command) {
+  if (!command) return true;
+  const reg = readReg(root);
+  return Boolean(reg.prereqsDone?.[prereqKey(command)]);
+}
+
+export async function markPrereqDone(root, command) {
+  if (!command) return;
+  const top = absRoot(root);
+  const key = prereqKey(command);
+  await withRepoLock(top, async () => {
+    const data = readReg(top);
+    data.prereqsDone = { ...(data.prereqsDone || {}), [key]: Date.now() };
+    writeReg(top, data);
+  });
 }
 
 function alive(pid) {
@@ -322,7 +352,7 @@ function pushLog(lines, chunk, max = LOG_LINES) {
 
 function snapshot(stored, local, { running } = {}) {
   if (!stored) return null;
-  const isRunning = running ?? alive(stored.pid);
+  const isRunning = running ?? Boolean(stored.pid && alive(stored.pid));
   const state = isRunning
     ? (stored.state || (stored.ready === false ? 'starting' : 'ready'))
     : (stored.state === 'failed' ? 'failed' : 'stopped');
@@ -339,6 +369,7 @@ function snapshot(stored, local, { running } = {}) {
     running: isRunning,
     ready,
     state,
+    ...(stored.error ? { error: stored.error } : {}),
     logs: {
       stdout: local?.logs?.stdout?.slice() ?? [],
       stderr: local?.logs?.stderr?.slice() ?? [],
@@ -350,7 +381,7 @@ function getStored(root, target, { laneIndex = null } = {}) {
   const data = readReg(root);
   const wtPath = target === 'shared' ? 'shared' : canonicalPath(target);
   const raw = data.lanes[wtPath];
-  if (!raw?.pid) return { data, stored: null, wtPath };
+  if (!raw || (!raw.pid && raw.state !== 'failed')) return { data, stored: null, wtPath };
   return {
     data,
     wtPath,
@@ -359,13 +390,14 @@ function getStored(root, target, { laneIndex = null } = {}) {
       laneIndex,
       worktreePath: wtPath,
       portSlot: raw.portSlot ?? null,
-      pid: raw.pid,
+      pid: raw.pid ?? null,
       startedAt: raw.startedAt,
       urls: raw.urls ?? {},
       command: raw.command ?? '',
       hup: !!raw.hup,
       ready: raw.ready,
       state: raw.state,
+      ...(raw.error ? { error: raw.error } : {}),
     },
   };
 }
@@ -408,7 +440,7 @@ export function getProc(root, laneOrPath) {
     return null;
   }
   const local = children.get(key);
-  if (!alive(stored.pid)) {
+  if (!stored.pid || !alive(stored.pid)) {
     children.delete(key);
     return snapshot(stored, local, { running: false });
   }
@@ -518,7 +550,11 @@ function pruneDeadRegistryEntries(data, activeTreePaths) {
   const activeSet = activeTreePaths ? new Set(activeTreePaths.map(canonicalPath)) : null;
   for (const [p, entry] of Object.entries(data.lanes || {})) {
     if (!entry?.pid || !alive(entry.pid)) {
-      delete data.lanes[p];
+      if (entry?.state === 'failed' && entry?.error && (!activeSet || activeSet.has(p))) {
+        data.lanes[p] = { ...entry, pid: null, ready: false };
+      } else {
+        delete data.lanes[p];
+      }
     }
   }
   if (activeSet) {
@@ -546,14 +582,34 @@ function pruneDeadRegistryEntries(data, activeTreePaths) {
   }
 }
 
-async function pickFreeSlot(usedSlots, manifest, { checkFree = true } = {}) {
+function slotsExhaustedError(maxSlots) {
+  const err = new Error(
+    `All ${maxSlots} port slot${maxSlots === 1 ? '' : 's'} (0..${maxSlots - 1}) are in use. Remove an existing lane or raise ports.slots in .plenum/lane.yaml (and update external origin allowlists).`,
+  );
+  err.code = 'SLOTS_EXHAUSTED';
+  err.slots = maxSlots;
+  return err;
+}
+
+async function pickFreeSlot(usedSlots, manifest, { checkFree = true, strictSlots = false } = {}) {
   const hasExposed = Object.keys(manifest?.ports?.expose || {}).length > 0;
   const offset = Number(manifest?.ports?.offset ?? 0);
+  const rawSlots = manifest?.ports?.slots;
+  const maxSlots = rawSlots != null && Number.isInteger(Number(rawSlots)) && Number(rawSlots) >= 1
+    ? Number(rawSlots)
+    : null;
   let candidate = 1;
   while (usedSlots.has(candidate)) candidate += 1;
+  if (maxSlots != null && candidate >= maxSlots) {
+    if (strictSlots) throw slotsExhaustedError(maxSlots);
+    return null;
+  }
   if (!checkFree || !hasExposed || offset <= 0) return candidate;
 
-  for (let tries = 0; tries < 50; tries += 1) {
+  const limit = maxSlots != null ? Math.min(50, maxSlots - candidate) : 50;
+  let firstUnused = candidate;
+  for (let tries = 0; tries < limit; tries += 1) {
+    if (maxSlots != null && candidate >= maxSlots) break;
     if (!usedSlots.has(candidate)) {
       const ports = resolvePorts(manifest, candidate);
       const checks = await Promise.all(Object.values(ports).map((p) => isPortFree(p)));
@@ -561,16 +617,19 @@ async function pickFreeSlot(usedSlots, manifest, { checkFree = true } = {}) {
     }
     candidate += 1;
   }
-  // Fall back to lowest unused slot if all 50 candidates failed probe.
-  let fallback = 1;
-  while (usedSlots.has(fallback)) fallback += 1;
-  return fallback;
+  // Fall back to lowest unused slot within the slot cap if probe failed.
+  while (usedSlots.has(firstUnused)) firstUnused += 1;
+  if (maxSlots != null && firstUnused >= maxSlots) {
+    if (strictSlots) throw slotsExhaustedError(maxSlots);
+    return null;
+  }
+  return firstUnused;
 }
 
 /**
  * Get or allocate a persistent `portSlot` for `worktreePath` (0 for primary).
  */
-export async function ensurePortSlot(root, worktreePath, { trees = null, manifest = null, checkFree = true } = {}) {
+export async function ensurePortSlot(root, worktreePath, { trees = null, manifest = null, checkFree = true, strictSlots = true } = {}) {
   const top = absRoot(root);
   const wt = canonicalPath(worktreePath);
   if (wt === top) return 0;
@@ -579,15 +638,20 @@ export async function ensurePortSlot(root, worktreePath, { trees = null, manifes
     const data = readReg(top);
     const activePaths = Array.isArray(trees) ? trees.map((t) => canonicalPath(t.path)) : null;
     pruneDeadRegistryEntries(data, activePaths);
-    if (Number.isInteger(data.slots[wt]) && data.slots[wt] >= 1) {
+    const m = manifest ?? await loadManifest(manifestPath(top)).catch(() => null);
+    const maxSlots = m?.ports?.slots != null ? Number(m.ports.slots) : null;
+    if (Number.isInteger(data.slots[wt]) && data.slots[wt] >= 1 && (maxSlots == null || data.slots[wt] < maxSlots)) {
       return data.slots[wt];
     }
-    const used = new Set(Object.values(data.slots));
-    for (const entry of Object.values(data.lanes)) {
-      if (Number.isInteger(entry?.portSlot) && entry.portSlot >= 1) used.add(entry.portSlot);
+    const used = new Set();
+    for (const [p, s] of Object.entries(data.slots)) {
+      if (p !== wt && Number.isInteger(s) && s >= 1) used.add(s);
     }
-    const m = manifest ?? await loadManifest(manifestPath(top)).catch(() => null);
-    const slot = await pickFreeSlot(used, m, { checkFree });
+    for (const [p, entry] of Object.entries(data.lanes)) {
+      if (p !== wt && Number.isInteger(entry?.portSlot) && entry.portSlot >= 1) used.add(entry.portSlot);
+    }
+    const slot = await pickFreeSlot(used, m, { checkFree, strictSlots });
+    if (slot == null) return null;
     // Re-read after the awaits: register() writes without the lock.
     const fresh = readReg(top);
     pruneDeadRegistryEntries(fresh, activePaths);
@@ -638,8 +702,12 @@ export async function syncBoardSlots(root, trees, manifest) {
   }
 
   const fastReg = readReg(top);
+  const maxSlots = manifest?.ports?.slots != null ? Number(manifest.ports.slots) : null;
   const activeSet = new Set(canonicalTrees.map((t) => t.path));
-  const missingPrepared = preparedPaths.filter((p) => !Number.isInteger(fastReg.slots[p]));
+  const missingPrepared = preparedPaths.filter((p) => {
+    const s = fastReg.slots[p];
+    return !Number.isInteger(s) || (maxSlots != null && s >= maxSlots);
+  });
   const hasStale = Object.keys(fastReg.slots).some((p) => !activeSet.has(p) && !alive(fastReg.lanes[p]?.pid));
   // Worktree deleted outside Plenum while its lane ran: stop it so it stops holding ports.
   // The next board load prunes the dead entry and frees the slot.
@@ -659,7 +727,15 @@ export async function syncBoardSlots(root, trees, manifest) {
     pruneDeadRegistryEntries(data, canonicalTrees.map((t) => t.path));
     let dirty = hasStale;
     const assigned = {};
-    const used = new Set(Object.values(data.slots));
+    const used = new Set();
+    for (const [p, s] of Object.entries(data.slots)) {
+      if (Number.isInteger(s) && s >= 1 && (maxSlots == null || s < maxSlots)) {
+        used.add(s);
+      } else if (maxSlots != null && s >= maxSlots) {
+        delete data.slots[p];
+        dirty = true;
+      }
+    }
     for (const entry of Object.values(data.lanes)) {
       if (Number.isInteger(entry?.portSlot) && entry.portSlot >= 1) used.add(entry.portSlot);
     }
@@ -668,7 +744,11 @@ export async function syncBoardSlots(root, trees, manifest) {
         map.set(p, data.slots[p]);
         continue;
       }
-      const slot = await pickFreeSlot(used, manifest, { checkFree: false });
+      const slot = await pickFreeSlot(used, manifest, { checkFree: false, strictSlots: false });
+      if (slot == null) {
+        map.set(p, null);
+        continue;
+      }
       assigned[p] = slot;
       used.add(slot);
       map.set(p, slot);
@@ -677,6 +757,11 @@ export async function syncBoardSlots(root, trees, manifest) {
     if (dirty) {
       const fresh = readReg(top);
       pruneDeadRegistryEntries(fresh, canonicalTrees.map((t) => t.path));
+      if (maxSlots != null) {
+        for (const [p, s] of Object.entries(fresh.slots)) {
+          if (s >= maxSlots) delete fresh.slots[p];
+        }
+      }
       Object.assign(fresh.slots, assigned);
       writeReg(top, fresh);
     }
@@ -709,8 +794,10 @@ export async function reassignSlot(root, laneOrPath) {
     }
     if (current != null) used.add(current);
 
+    const maxSlots = manifest.ports?.slots != null ? Number(manifest.ports.slots) : null;
+    const upper = maxSlots != null ? Math.min(100, maxSlots - 1) : 100;
     let chosen = null;
-    for (let candidate = 1; candidate <= 100; candidate += 1) {
+    for (let candidate = 1; candidate <= upper; candidate += 1) {
       if (used.has(candidate)) continue;
       const ports = resolvePorts(manifest, candidate);
       const free = await Promise.all(Object.values(ports).map((p) => isPortFree(p)));
@@ -720,6 +807,7 @@ export async function reassignSlot(root, laneOrPath) {
       }
     }
     if (chosen == null) {
+      if (maxSlots != null) throw slotsExhaustedError(maxSlots);
       throw new Error('Could not find a free port slot without port conflicts.');
     }
     const fresh = readReg(top);
@@ -736,24 +824,21 @@ export async function reassignSlot(root, laneOrPath) {
   });
 }
 
-async function prepareLane(root, laneOrPath) {
+async function prepareLane(root, laneOrPath, { checkPrepared = false } = {}) {
   const { top, trees, laneIndex, cwd, isPrimary } = await resolveLaneTarget(root, laneOrPath);
   const manifest = await loadManifest(manifestPath(top));
+  if (checkPrepared && !isPrimary && manifest && !isLanePrepared(manifest, cwd, false)) {
+    const err = new Error(
+      'Worktree is not opened as a lane yet. Open as lane in Plenum or run `plenum repair <lane>` first.',
+    );
+    err.code = 'UNPREPARED';
+    throw err;
+  }
   const portSlot = isPrimary
     ? 0
-    : await ensurePortSlot(top, cwd, { trees, manifest, checkFree: true });
-  const ports = resolvePorts(manifest ?? { ports: { offset: 0, expose: {} } }, portSlot);
+    : await ensurePortSlot(top, cwd, { trees, manifest, checkFree: true, strictSlots: true });
   const urls = resolveUrls(manifest ?? { ports: { offset: 0, expose: {} } }, portSlot);
-  const offset = (manifest?.ports?.offset ?? 0) * portSlot;
-  const ctx = { offset, lane: portSlot, slot: portSlot, port: ports, ports };
-  const env = {
-    ...process.env,
-    PLENUM_LANE: String(portSlot),
-    PLENUM_OFFSET: String(offset),
-  };
-  for (const [k, v] of Object.entries(manifest?.env?.set ?? {})) {
-    env[k] = renderTemplate(String(v), ctx);
-  }
+  const { env, ctx, ports, offset } = buildLaneEnv(manifest, portSlot, process.env);
   return { top, cwd, laneIndex, isPrimary, manifest, ports, portSlot, offset, urls, ctx, env };
 }
 
@@ -1052,7 +1137,10 @@ export async function sharedStatus(root, manifest = null, { probeExternal = fals
 /** process.env minus anything a lane terminal injects (a CLI run from a lane inherits it). */
 function buildCleanSharedEnv(cfg, manifest) {
   const env = { ...process.env };
-  for (const k of ['PLENUM_LANE', 'PLENUM_OFFSET', ...Object.keys(manifest?.env?.set || {})]) delete env[k];
+  for (const k of Object.keys(env)) {
+    if (isLaneEnvKey(k)) delete env[k];
+  }
+  for (const k of Object.keys(manifest?.env?.set || {})) delete env[k];
   return { ...env, ...(cfg.env || {}) };
 }
 
@@ -1083,8 +1171,7 @@ export async function sharedUp(root, { restart = false, wait = true } = {}) {
     if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
 
     const cleanEnv = buildCleanSharedEnv(cfg, manifest);
-    const sharedPorts = resolvePorts(manifest, 0);
-    const sharedCtx = { offset: 0, lane: 0, slot: 0, port: sharedPorts, ports: sharedPorts };
+    const { ctx: sharedCtx } = buildLaneEnv(manifest, 0, cleanEnv);
     const sharedCmd = cfg.run ? renderTemplate(cfg.run, sharedCtx) : '';
     const readyEntries = cfg.ready.map((r) => (typeof r === 'string' ? renderTemplate(r, sharedCtx) : r));
 
@@ -1326,8 +1413,8 @@ export async function sharedDown(root) {
   const manifest = await loadManifest(manifestPath(top)).catch(() => null);
   const cfg = sharedConfig(manifest);
   if (cfg?.stop) {
-    const ports = resolvePorts(manifest, 0);
-    const cmd = renderTemplate(cfg.stop, { offset: 0, lane: 0, slot: 0, port: ports, ports });
+    const { ctx: sharedCtx } = buildLaneEnv(manifest, 0, process.env);
+    const cmd = renderTemplate(cfg.stop, sharedCtx);
     try {
       await runOnce(cmd, top, buildCleanSharedEnv(cfg, manifest), 'shared.stop');
     } finally {
@@ -1358,18 +1445,46 @@ export async function applyLaneMigrations(root, laneOrPath) {
   return applyMigrations({ laneRoot: cwd, manifest, env, ctx });
 }
 
+async function checkRecipeMismatch(top, cwd, manifest) {
+  if (!manifest) return [];
+  try {
+    execFileSync('git', ['ls-files', '--error-unmatch', '.plenum/lane.yaml'], { cwd: top, stdio: 'ignore' });
+  } catch {
+    return [];
+  }
+  const wtManifest = await loadManifest(manifestPath(cwd)).catch(() => null);
+  if (!wtManifest) {
+    return [{
+      code: 'recipe-mismatch',
+      message: 'Lane branch is missing .plenum/lane.yaml (using Protected’s recipe).',
+    }];
+  }
+  const sameRun = String(wtManifest.run || '') === String(manifest.run || '');
+  const sameExpose = JSON.stringify(Object.keys(wtManifest.ports?.expose || {}))
+    === JSON.stringify(Object.keys(manifest.ports?.expose || {}));
+  if (!sameRun || !sameExpose) {
+    return [{
+      code: 'recipe-mismatch',
+      message: 'Lane branch .plenum/lane.yaml differs from Protected’s recipe (using Protected’s recipe).',
+    }];
+  }
+  return [];
+}
+
 /**
  * Everything before spawning a lane's run command:
- * idempotency → port-free check → shared readiness → drift check → snapshots → rendered command.
+ * prepared check → idempotency → port-free check → shared readiness → drift check → snapshots → rendered command.
  */
 export async function prepareUp(root, laneOrPath, { force = false } = {}) {
-  const prep = await prepareLane(root, laneOrPath);
+  const prep = await prepareLane(root, laneOrPath, { checkPrepared: true });
   const { top, cwd, laneIndex, isPrimary, manifest, ports, portSlot, offset, ctx, env } = prep;
 
   // 1. Idempotency check BEFORE port-free check so an already-running lane isn't flagged against itself.
   const existing = getProc(top, cwd);
-  if (existing?.running) return { existing, laneIndex };
+  if (existing?.running) return { existing, laneIndex, warnings: [] };
   if (!manifest?.run) throw new Error('lane.yaml has no run command');
+
+  const warnings = isPrimary ? [] : await checkRecipeMismatch(top, cwd, manifest);
 
   // 2. Port-free check before starting shared or lane.
   await assertPortsFree(ports, { offset, isPrimary });
@@ -1409,6 +1524,7 @@ export async function prepareUp(root, laneOrPath, { force = false } = {}) {
     command: runCmd,
     displayCommand: runCmd,
     readyEntries,
+    warnings,
   };
 }
 
@@ -1455,12 +1571,18 @@ function startReadinessMonitor(top, wtPath, pid, readyEntries, readyEnv) {
       return true;
     } catch (err) {
       if (abort.signal.aborted) return false;
+      const tail = tailLogLines(logPathFor(top, wtPath), 12).lines.join('\n');
+      const fullMsg = tail ? `${err.message}\n${tail}` : err.message;
       await withRepoLock(top, async () => {
         const data = readReg(top);
         const cur = data.lanes[wtPath];
         if (cur?.pid === pid) {
           cur.ready = false;
           cur.state = (cmdExitCode === 0) ? 'stopped' : 'failed';
+          if (cur.state === 'failed') {
+            cur.error = fullMsg;
+            if (!alive(pid)) cur.pid = null;
+          }
           writeReg(top, data);
         }
       });
@@ -1555,13 +1677,13 @@ export function register(top, worktreePathOrIndex, {
       // If no readiness monitor was running, leave shell status managed by terminal/exited.
     },
     /** Call when the session/process ends on its own. */
-    exited() {
+    exited(code) {
       const mon = readinessMonitors.get(key);
-      if (mon) {
-        mon.setCommandExit(1);
-        mon.abort.abort();
-      }
       if (children.get(key) === local) children.delete(key);
+      if (mon) {
+        mon.setCommandExit(Number.isFinite(Number(code)) ? Number(code) : 1);
+        return;
+      }
       withRepoLock(canonTop, async () => {
         const cur = readReg(canonTop);
         if (cur.lanes[wtPath]?.pid === pid) {
@@ -1579,39 +1701,50 @@ export async function waitUntilLaneReady(root, laneOrPath, { timeoutMs = LANE_RE
   const mon = readinessMonitors.get(key);
   if (mon) {
     const ok = await mon.promise;
-    if (!ok) throw new Error('Lane exited or failed before becoming ready');
+    if (!ok) {
+      const proc = getProc(top, cwd);
+      const tail = tailLogLines(logPathFor(top, cwd), 12).lines.join('\n');
+      const detail = proc?.error || (tail ? `Lane exited or failed before becoming ready:\n${tail}` : 'Lane exited or failed before becoming ready');
+      throw new Error(detail);
+    }
     return getProc(top, cwd);
   }
   const manifest = await loadManifest(manifestPath(top)).catch(() => null);
   const proc = getProc(top, cwd);
   if (!proc?.running) return proc;
   const slot = proc.portSlot ?? 0;
-  const ports = resolvePorts(manifest ?? { ports: { offset: 0, expose: {} } }, slot);
-  const offset = (manifest?.ports?.offset ?? 0) * slot;
-  const ctx = { offset, lane: slot, slot, port: ports, ports };
+  const { ctx, ports } = buildLaneEnv(manifest, slot, process.env);
   const readyEntries = manifest?.ready?.length
     ? manifest.ready.map((r) => (typeof r === 'string' ? renderTemplate(r, ctx) : r))
     : Object.values(ports);
   if (!readyEntries.length) return proc;
 
-  await waitForReady(readyEntries, {
-    cwd,
-    env: process.env,
-    timeoutMs,
-    getExitCode: () => (alive(proc.pid) ? null : 1),
-    label: path.basename(cwd),
-  });
+  try {
+    await waitForReady(readyEntries, {
+      cwd,
+      env: process.env,
+      timeoutMs,
+      getExitCode: () => (alive(proc.pid) ? null : 1),
+      label: path.basename(cwd),
+    });
+  } catch (err) {
+    const tail = tailLogLines(logPathFor(top, cwd), 12).lines.join('\n');
+    const detail = tail ? `${err.message}\n${tail}` : err.message;
+    throw new Error(detail);
+  }
   return getProc(top, cwd);
 }
 
 export async function up(root, laneOrPath, opts = {}) {
   const prep = await prepareUp(root, laneOrPath, opts);
-  const withIndex = (snap) => (snap ? { ...snap, laneIndex: snap.laneIndex ?? prep.laneIndex } : snap);
+  const withMeta = (snap) => (snap
+    ? { ...snap, laneIndex: snap.laneIndex ?? prep.laneIndex, ...(prep.warnings?.length ? { warnings: prep.warnings } : {}) }
+    : snap);
   if (prep.existing) {
     if (opts.wait && !prep.existing.ready) {
-      return withIndex(await waitUntilLaneReady(root, laneOrPath, { timeoutMs: opts.timeoutMs }));
+      return withMeta(await waitUntilLaneReady(root, laneOrPath, { timeoutMs: opts.timeoutMs }));
     }
-    return withIndex(prep.existing);
+    return withMeta(prep.existing);
   }
   const { top, cwd, laneIndex, portSlot, urls, env, command, displayCommand, readyEntries } = prep;
 
@@ -1620,8 +1753,8 @@ export async function up(root, laneOrPath, opts = {}) {
   while (spawningLanes.has(key)) await spawningLanes.get(key);
   const again = getProc(top, cwd);
   if (again?.running) {
-    if (opts.wait && !again.ready) return withIndex(await waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs }));
-    return withIndex(again);
+    if (opts.wait && !again.ready) return withMeta(await waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs }));
+    return withMeta(again);
   }
   let releaseSpawn;
   spawningLanes.set(key, new Promise((r) => { releaseSpawn = r; }));
@@ -1672,9 +1805,9 @@ export async function up(root, laneOrPath, opts = {}) {
   }
 
   if (opts.wait) {
-    return withIndex(await waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs }));
+    return withMeta(await waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs }));
   }
-  return { ...reg.snapshot, laneIndex };
+  return withMeta({ ...reg.snapshot, laneIndex });
 }
 
 /**
@@ -1712,7 +1845,7 @@ export async function down(root, laneOrPath) {
  * Run the lane's `test` command to completion. Does not touch the long-lived procs map.
  */
 export async function test(root, laneOrPath, { timeoutMs = TEST_TIMEOUT_MS } = {}) {
-  const { top, cwd, manifest, ctx, env } = await prepareLane(root, laneOrPath);
+  const { top, cwd, manifest, ctx, env } = await prepareLane(root, laneOrPath, { checkPrepared: true });
   const key = procKey(top, cwd);
   if (inflightTests.has(key)) throw new Error('test already in progress for this lane');
 

@@ -42,3 +42,14 @@ test('force message wins over the turned-off message', () => {
   assert.equal(refusal('lane.remove', { lane: 1, force: true }, { ...d, remove: 'never' }), FORCE_REMOVE);
   assert.match(refusal('lane.up', { lane: 1, force: true }, { ...d, run: false }), /can't start a lane with force/);
 });
+
+test('shared.up and shared.down are gated by settings.run', () => {
+  for (const n of ['shared.up', 'shared.down']) {
+    assert.equal(refusal(n, {}, d), null, n);
+    assert.match(refusal(n, {}, { ...d, run: false }), /shared infrastructure is turned off/);
+  }
+  assert.equal(refusal('shared.status', {}, { ...d, run: false }), null);
+  assert.equal(refusal('lane.logs', {}, { ...d, run: false }), null);
+  assert.equal(refusal('shared.logs', {}, { ...d, run: false }), null);
+  assert.equal(refusal('manifest.reference', {}, { ...d, run: false }), null);
+});

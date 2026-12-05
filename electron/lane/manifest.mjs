@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { manifestPath } from '../paths.mjs';
 
 /** Tiny YAML subset: maps, string/scalar lists, inline arrays, `#` comments. Enough for lane.yaml. */
-function parseYaml(text) {
+export function parseYaml(text) {
   const root = {};
   const stack = [{ indent: -1, obj: root }];
 
@@ -45,7 +45,7 @@ function parseYaml(text) {
   return root;
 }
 
-function commentStart(line) {
+export function commentStart(line) {
   let inSingle = false;
   let inDouble = false;
   for (let i = 0; i < line.length; i++) {
@@ -208,7 +208,14 @@ function cleanExposeKind(raw) {
   return EXPOSE_KINDS.includes(k) ? k : '';
 }
 
-function normalizeExposeEntry(val) {
+function cleanSlotsCount(raw) {
+  if (raw == null || raw === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) return undefined;
+  return n;
+}
+
+function normalizeExposeEntry(val, defaultHost = DEFAULT_EXPOSE_HOST) {
   if (val != null && typeof val === 'object' && !Array.isArray(val)) {
     const port = Number(val.port);
     if (!Number.isFinite(port) || port <= 0) return null;
@@ -219,7 +226,8 @@ function normalizeExposeEntry(val) {
     // kind: hidden is the same as link: false; it is written back as kind only.
     const link = val.link !== false && scheme !== 'none' && kind !== 'hidden';
     let host = cleanExposeHost(val.host);
-    if (host === DEFAULT_EXPOSE_HOST) host = '';
+    // Collapse host only when it matches the recipe default (or global default when recipe has none).
+    if (host === defaultHost) host = '';
     // Bare number is the hidden shorthand; a visible port, even a plain one, keeps its object form.
     if (kind === 'hidden' && scheme === 'http' && !host) return port;
     return { port, scheme, link, ...(host ? { host } : {}), ...(kind ? { kind } : {}) };
@@ -229,16 +237,57 @@ function normalizeExposeEntry(val) {
   return port;
 }
 
-function normalizeExposeMap(raw) {
+function normalizeExposeMap(raw, defaultHost = DEFAULT_EXPOSE_HOST) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out = {};
   for (const [k, v] of Object.entries(raw)) {
     const key = String(k || '').trim();
     if (!key) continue;
-    const norm = normalizeExposeEntry(v);
+    const norm = normalizeExposeEntry(v, defaultHost);
     if (norm != null) out[key] = norm;
   }
   return out;
+}
+
+/** Build normalized manifest object from a raw parsed YAML map. */
+export function buildManifestFromRaw(raw) {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('unsupported lane manifest version: undefined');
+  }
+  if (raw.version !== 1) {
+    throw new Error(`unsupported lane manifest version: ${raw.version}`);
+  }
+  const hostRaw = cleanExposeHost(raw.ports?.host ?? raw.urls?.host);
+  const defaultHost = hostRaw || DEFAULT_EXPOSE_HOST;
+  const slots = cleanSlotsCount(raw.ports?.slots);
+  const ports = {
+    offset: Number(raw.ports?.offset ?? 0),
+    ...(hostRaw && hostRaw !== DEFAULT_EXPOSE_HOST ? { host: hostRaw } : {}),
+    ...(slots != null ? { slots } : {}),
+    expose: normalizeExposeMap(raw.ports?.expose, defaultHost),
+  };
+
+  return {
+    version: 1,
+    ...(raw.prereq ? { prereq: String(raw.prereq) } : {}),
+    setup: raw.setup ?? undefined,
+    shared: normalizeSharedField(raw.shared),
+    run: raw.run ?? undefined,
+    ready: normalizeReadyList(raw.ready),
+    test: raw.test ?? undefined,
+    env: {
+      copy: Array.isArray(raw.env?.copy) ? raw.env.copy : [],
+      set: raw.env?.set && typeof raw.env.set === 'object' && !Array.isArray(raw.env.set) ? raw.env.set : {},
+    },
+    ports,
+    services: normalizeServices(raw.services),
+    data: {
+      migrations: raw.data?.migrations ?? undefined,
+      pending: raw.data?.pending ?? undefined,
+      apply: raw.data?.apply ?? undefined,
+      snapshot: raw.data?.snapshot ?? undefined,
+    },
+  };
 }
 
 /**
@@ -254,34 +303,7 @@ export async function loadManifest(filePath) {
     throw err;
   }
 
-  const raw = parseYaml(text);
-  if (raw.version !== 1) {
-    throw new Error(`unsupported lane manifest version: ${raw.version}`);
-  }
-
-  return {
-    version: 1,
-    setup: raw.setup ?? undefined,
-    shared: normalizeSharedField(raw.shared),
-    run: raw.run ?? undefined,
-    ready: normalizeReadyList(raw.ready),
-    test: raw.test ?? undefined,
-    env: {
-      copy: Array.isArray(raw.env?.copy) ? raw.env.copy : [],
-      set: raw.env?.set && typeof raw.env.set === 'object' && !Array.isArray(raw.env.set) ? raw.env.set : {},
-    },
-    ports: {
-      offset: Number(raw.ports?.offset ?? 0),
-      expose: normalizeExposeMap(raw.ports?.expose),
-    },
-    services: normalizeServices(raw.services),
-    data: {
-      migrations: raw.data?.migrations ?? undefined,
-      pending: raw.data?.pending ?? undefined,
-      apply: raw.data?.apply ?? undefined,
-      snapshot: raw.data?.snapshot ?? undefined,
-    },
-  };
+  return buildManifestFromRaw(parseYaml(text));
 }
 
 function normalizeServices(services) {
@@ -298,10 +320,16 @@ function normalizeServices(services) {
   return out;
 }
 
+/** Recipe-level default host for exposed ports (`ports.host` or `'localhost'`). */
+export function recipeHost(manifest) {
+  return cleanExposeHost(manifest?.ports?.host) || DEFAULT_EXPOSE_HOST;
+}
+
 /** `{ name: { port, scheme, link, host, kind } }` for each `ports.expose` entry at `laneIndex`. */
 export function resolvePortSpecs(manifest, laneIndex) {
   const offset = manifest?.ports?.offset ?? 0;
   const expose = manifest?.ports?.expose ?? {};
+  const defaultHost = recipeHost(manifest);
   const slot = Number(laneIndex) || 0;
   const out = {};
   for (const [name, entry] of Object.entries(expose)) {
@@ -310,10 +338,10 @@ export function resolvePortSpecs(manifest, laneIndex) {
       const scheme = entry.scheme === 'https' ? 'https' : (entry.scheme === 'none' || entry.link === false ? 'none' : 'http');
       const kind = cleanExposeKind(entry.kind);
       const link = entry.link !== false && scheme !== 'none' && kind !== 'hidden';
-      out[name] = { port: base + offset * slot, scheme, link, host: cleanExposeHost(entry.host) || DEFAULT_EXPOSE_HOST, kind };
+      out[name] = { port: base + offset * slot, scheme, link, host: cleanExposeHost(entry.host) || defaultHost, kind };
     } else {
       // A bare number is hidden: allocated and available as {port.*}, but not listed as a link.
-      out[name] = { port: Number(entry) + offset * slot, scheme: 'http', link: false, host: DEFAULT_EXPOSE_HOST, kind: 'hidden' };
+      out[name] = { port: Number(entry) + offset * slot, scheme: 'http', link: false, host: defaultHost, kind: 'hidden' };
     }
   }
   return out;
@@ -340,6 +368,17 @@ export function resolveUrls(manifest, laneIndex) {
   return out;
 }
 
+/** `{ name: "${scheme}://${host}:${port}" }` for all non-`none` `ports.expose` entries (for env/templates). */
+export function resolveAllUrls(manifest, laneIndex) {
+  const specs = resolvePortSpecs(manifest, laneIndex);
+  const out = {};
+  for (const [name, spec] of Object.entries(specs)) {
+    if (spec.scheme === 'none') continue;
+    out[name] = `${spec.scheme}://${spec.host}:${spec.port}`;
+  }
+  return out;
+}
+
 /** `{ name: 'frontend' | 'backend' }` for browsable entries that set a kind. */
 export function resolveUrlKinds(manifest, laneIndex) {
   const out = {};
@@ -349,18 +388,106 @@ export function resolveUrlKinds(manifest, laneIndex) {
   return out;
 }
 
-/** Replace `{offset}`, `{port.<name>}`, `{lane}`, `{slot}` in command/env templates. */
-export function renderTemplate(str, ctx) {
+/** Convert a `ports.expose` key into an uppercase env var suffix (`web-app` → `WEB_APP`). */
+export function exposeEnvSuffix(name) {
+  return String(name || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+/** True when `key` is a per-lane Plenum variable injected by `buildLaneEnv`. */
+export function isLaneEnvKey(key) {
+  return key === 'PLENUM_LANE'
+    || key === 'PLENUM_OFFSET'
+    || key === 'PLENUM_SLOTS'
+    || key.startsWith('PLENUM_PORT_')
+    || key.startsWith('PLENUM_URL_');
+}
+
+/**
+ * Build template context and full lane environment (`PLENUM_LANE`, `PLENUM_OFFSET`,
+ * `PLENUM_SLOTS`, `PLENUM_PORT_<NAME>`, `PLENUM_URL_<NAME>`, plus `manifest.env.set`).
+ * Strips inherited lane `PLENUM_*` vars so spawning from inside another lane stays clean.
+ */
+export function buildLaneEnv(manifest, portSlot, baseEnv = process.env) {
+  const safeManifest = manifest ?? { ports: { offset: 0, expose: {} } };
+  const slot = Number(portSlot) || 0;
+  const ports = resolvePorts(safeManifest, slot);
+  const urls = resolveAllUrls(safeManifest, slot);
+  const offset = (safeManifest.ports?.offset ?? 0) * slot;
+  const ctx = {
+    offset,
+    lane: slot,
+    slot,
+    port: ports,
+    ports,
+    url: urls,
+    urls,
+    manifest: safeManifest,
+  };
+  const env = { ...baseEnv };
+  for (const k of Object.keys(env)) {
+    if (isLaneEnvKey(k)) delete env[k];
+  }
+  env.PLENUM_LANE = String(slot);
+  env.PLENUM_OFFSET = String(offset);
+  if (safeManifest.ports?.slots != null) {
+    env.PLENUM_SLOTS = String(safeManifest.ports.slots);
+  }
+  for (const [name, port] of Object.entries(ports)) {
+    const suffix = exposeEnvSuffix(name);
+    if (!suffix) continue;
+    env[`PLENUM_PORT_${suffix}`] = String(port);
+    if (urls[name]) env[`PLENUM_URL_${suffix}`] = urls[name];
+  }
+  for (const [k, v] of Object.entries(safeManifest.env?.set ?? {})) {
+    env[k] = renderTemplate(String(v), ctx);
+  }
+  return { env, ctx, ports, offset };
+}
+
+/**
+ * Replace `{offset}`, `{lane}`, `{slot}`, `{port.<name>}`, `{ports.<name>}`,
+ * `{url.<name>}`, `{urls.<name>}`, `{ports.<name>.all}`, and `{urls.<name>.all}`.
+ */
+export function renderTemplate(str, ctx = {}) {
   if (typeof str !== 'string') return str;
+  const allSlotCount = Math.max(1, Math.min(100, Number(ctx.manifest?.ports?.slots) || 10));
+  const resolveAllPorts = (name) => {
+    if (!ctx.manifest) {
+      const p = ctx.port?.[name] ?? ctx.ports?.[name];
+      return p != null ? String(p) : '';
+    }
+    const vals = [];
+    for (let s = 0; s < allSlotCount; s += 1) {
+      const p = resolvePorts(ctx.manifest, s)[name];
+      if (p != null) vals.push(String(p));
+    }
+    return vals.join(',');
+  };
+  const resolveAllUrlsList = (name) => {
+    if (!ctx.manifest) {
+      const u = ctx.url?.[name] ?? ctx.urls?.[name];
+      return u != null ? String(u) : '';
+    }
+    const vals = [];
+    for (let s = 0; s < allSlotCount; s += 1) {
+      const u = resolveAllUrls(ctx.manifest, s)[name];
+      if (u != null) vals.push(u);
+    }
+    return vals.join(',');
+  };
   return str
     .replaceAll('{offset}', String(ctx.offset ?? ''))
     .replaceAll('{lane}', String(ctx.lane ?? ''))
     .replaceAll('{slot}', String(ctx.slot ?? ctx.lane ?? ''))
+    .replace(/\{ports\.([^.}]+)\.all\}/g, (_, name) => resolveAllPorts(name))
+    .replace(/\{urls\.([^.}]+)\.all\}/g, (_, name) => resolveAllUrlsList(name))
+    .replace(/\{url\.([^}]+)\}/g, (_, name) => String(ctx.url?.[name] ?? ctx.urls?.[name] ?? ''))
+    .replace(/\{urls\.([^}]+)\}/g, (_, name) => String(ctx.urls?.[name] ?? ctx.url?.[name] ?? ''))
     .replace(/\{port\.([^}]+)\}/g, (_, name) => String(ctx.port?.[name] ?? ctx.ports?.[name] ?? ''))
     .replace(/\{ports\.([^}]+)\}/g, (_, name) => String(ctx.ports?.[name] ?? ctx.port?.[name] ?? ''));
 }
 
-function dumpInlineArray(arr) {
+export function dumpInlineArray(arr) {
   return `[${arr.map((v) => (typeof v === 'number' ? String(v) : yamlScalar(v))).join(', ')}]`;
 }
 
@@ -368,26 +495,29 @@ function dumpInlineArray(arr) {
  * Serialize a normalized (or doctor-proposed) manifest to the tiny YAML subset.
  * Omits empty services / data so doctor proposedYaml stays stable.
  * @param {object} m
+ * @param {{ indent?: number, eol?: string }} [opts]
  * @returns {string}
  */
-export function dumpManifest(m) {
+export function dumpManifest(m, { indent = 2, eol = '\n' } = {}) {
+  const pad = (level) => ' '.repeat(indent * level);
   const lines = [`version: ${m.version ?? 1}`];
+  if (m.prereq) lines.push(`prereq: ${yamlScalar(m.prereq)}`);
   if (m.setup) lines.push(`setup: ${yamlScalar(m.setup)}`);
   if (typeof m.shared === 'string' && m.shared) {
     lines.push(`shared: ${yamlScalar(m.shared)}`);
   } else if (m.shared && typeof m.shared === 'object') {
     lines.push('shared:');
-    if (m.shared.run) lines.push(`  run: ${yamlScalar(m.shared.run)}`);
+    if (m.shared.run) lines.push(`${pad(1)}run: ${yamlScalar(m.shared.run)}`);
     if (Array.isArray(m.shared.ready) && m.shared.ready.length) {
-      lines.push(`  ready: ${dumpInlineArray(m.shared.ready)}`);
+      lines.push(`${pad(1)}ready: ${dumpInlineArray(m.shared.ready)}`);
     }
-    if (m.shared.stop) lines.push(`  stop: ${yamlScalar(m.shared.stop)}`);
-    if (m.shared.timeout) lines.push(`  timeout: ${Number(m.shared.timeout)}`);
+    if (m.shared.stop) lines.push(`${pad(1)}stop: ${yamlScalar(m.shared.stop)}`);
+    if (m.shared.timeout) lines.push(`${pad(1)}timeout: ${Number(m.shared.timeout)}`);
     const shEnv = m.shared.env && typeof m.shared.env === 'object' ? m.shared.env : {};
     if (Object.keys(shEnv).length) {
-      lines.push('  env:');
+      lines.push(`${pad(1)}env:`);
       for (const [k, v] of Object.entries(shEnv)) {
-        lines.push(`    ${k}: ${yamlScalar(v)}`);
+        lines.push(`${pad(2)}${k}: ${yamlScalar(v)}`);
       }
     }
   }
@@ -400,28 +530,34 @@ export function dumpManifest(m) {
   const set = m.env?.set && typeof m.env.set === 'object' && !Array.isArray(m.env.set) ? m.env.set : {};
   if (copy.length || Object.keys(set).length) lines.push('env:');
   if (copy.length) {
-    lines.push('  copy:');
-    for (const p of copy) lines.push(`    - ${yamlScalar(p)}`);
+    lines.push(`${pad(1)}copy:`);
+    for (const p of copy) lines.push(`${pad(2)}- ${yamlScalar(p)}`);
   }
   if (Object.keys(set).length) {
-    lines.push('  set:');
+    lines.push(`${pad(1)}set:`);
     for (const [k, v] of Object.entries(set)) {
-      lines.push(`    ${k}: ${yamlScalar(v)}`);
+      lines.push(`${pad(2)}${k}: ${yamlScalar(v)}`);
     }
   }
   lines.push('ports:');
-  lines.push(`  offset: ${m.ports?.offset ?? 100}`);
-  lines.push('  expose:');
+  lines.push(`${pad(1)}offset: ${m.ports?.offset ?? 100}`);
+  if (m.ports?.host && m.ports.host !== DEFAULT_EXPOSE_HOST) {
+    lines.push(`${pad(1)}host: ${yamlScalar(m.ports.host)}`);
+  }
+  if (m.ports?.slots != null) {
+    lines.push(`${pad(1)}slots: ${Number(m.ports.slots)}`);
+  }
+  lines.push(`${pad(1)}expose:`);
   for (const [k, v] of Object.entries(m.ports?.expose || {})) {
     if (v != null && typeof v === 'object') {
-      lines.push(`    ${k}:`);
-      lines.push(`      port: ${Number(v.port)}`);
-      if (v.host && v.host !== DEFAULT_EXPOSE_HOST) lines.push(`      host: ${yamlScalar(v.host)}`);
-      if (v.kind) lines.push(`      kind: ${v.kind}`);
-      if (v.scheme && v.scheme !== 'http') lines.push(`      scheme: ${yamlScalar(v.scheme)}`);
-      if (v.link === false && v.kind !== 'hidden') lines.push('      link: false');
+      lines.push(`${pad(2)}${k}:`);
+      lines.push(`${pad(3)}port: ${Number(v.port)}`);
+      if (v.host && v.host !== (m.ports?.host || DEFAULT_EXPOSE_HOST)) lines.push(`${pad(3)}host: ${yamlScalar(v.host)}`);
+      if (v.kind) lines.push(`${pad(3)}kind: ${v.kind}`);
+      if (v.scheme && v.scheme !== 'http') lines.push(`${pad(3)}scheme: ${yamlScalar(v.scheme)}`);
+      if (v.link === false && v.kind !== 'hidden') lines.push(`${pad(3)}link: false`);
     } else {
-      lines.push(`    ${k}: ${v}`);
+      lines.push(`${pad(2)}${k}: ${v}`);
     }
   }
   const services = m.services && typeof m.services === 'object' ? m.services : {};
@@ -430,10 +566,10 @@ export function dumpManifest(m) {
     lines.push('services:');
     for (const name of svcNames) {
       const svc = services[name] || {};
-      lines.push(`  ${name}:`);
-      if (svc.mode) lines.push(`    mode: ${yamlScalar(svc.mode)}`);
-      if (svc.snapshot) lines.push(`    snapshot: ${yamlScalar(svc.snapshot)}`);
-      if (svc.teardown) lines.push(`    teardown: ${yamlScalar(svc.teardown)}`);
+      lines.push(`${pad(1)}${name}:`);
+      if (svc.mode) lines.push(`${pad(2)}mode: ${yamlScalar(svc.mode)}`);
+      if (svc.snapshot) lines.push(`${pad(2)}snapshot: ${yamlScalar(svc.snapshot)}`);
+      if (svc.teardown) lines.push(`${pad(2)}teardown: ${yamlScalar(svc.teardown)}`);
     }
   }
   const migrations = m.data?.migrations;
@@ -442,12 +578,12 @@ export function dumpManifest(m) {
   const dataSnap = m.data?.snapshot;
   if (migrations || pending || apply || dataSnap) {
     lines.push('data:');
-    if (migrations) lines.push(`  migrations: ${yamlScalar(migrations)}`);
-    if (pending) lines.push(`  pending: ${yamlScalar(pending)}`);
-    if (apply) lines.push(`  apply: ${yamlScalar(apply)}`);
-    if (dataSnap) lines.push(`  snapshot: ${yamlScalar(dataSnap)}`);
+    if (migrations) lines.push(`${pad(1)}migrations: ${yamlScalar(migrations)}`);
+    if (pending) lines.push(`${pad(1)}pending: ${yamlScalar(pending)}`);
+    if (apply) lines.push(`${pad(1)}apply: ${yamlScalar(apply)}`);
+    if (dataSnap) lines.push(`${pad(1)}snapshot: ${yamlScalar(dataSnap)}`);
   }
-  return `${lines.join('\n')}\n`;
+  return `${lines.join(eol)}${eol}`;
 }
 
 /** Quote when the scalar would break our tiny YAML subset (colon, #, whitespace edges, quotes, newlines). */
@@ -500,8 +636,12 @@ export function normalizeManifestInput(obj) {
   const portsIn = raw.ports && typeof raw.ports === 'object' ? raw.ports : {};
   const servicesIn = normalizeServices(raw.services);
   const dataIn = raw.data && typeof raw.data === 'object' ? raw.data : {};
+  const hostRaw = cleanExposeHost(portsIn.host ?? raw.urls?.host);
+  const defaultHost = hostRaw || DEFAULT_EXPOSE_HOST;
+  const slots = cleanSlotsCount(portsIn.slots);
   return {
     version: 1,
+    ...(raw.prereq ? { prereq: String(raw.prereq).trim() } : {}),
     setup: raw.setup || undefined,
     shared: normalizeSharedField(raw.shared),
     run: raw.run || undefined,
@@ -515,7 +655,9 @@ export function normalizeManifestInput(obj) {
     },
     ports: {
       offset: Number(portsIn.offset ?? 100),
-      expose: normalizeExposeMap(portsIn.expose),
+      ...(hostRaw && hostRaw !== DEFAULT_EXPOSE_HOST ? { host: hostRaw } : {}),
+      ...(slots != null ? { slots } : {}),
+      expose: normalizeExposeMap(portsIn.expose, defaultHost),
     },
     services: servicesIn,
     data: {
@@ -524,5 +666,45 @@ export function normalizeManifestInput(obj) {
       apply: dataIn.apply || undefined,
       snapshot: dataIn.snapshot || undefined,
     },
+  };
+}
+
+/** Authoritative schema/reference for `.plenum/lane.yaml` exposed via MCP `manifest.reference`. */
+export function manifestReference() {
+  return {
+    version: 1,
+    file: '.plenum/lane.yaml',
+    yamlSubset: {
+      supported: ['top-level and nested maps', 'string/number/boolean scalars', 'inline arrays ([1338, 1433])', 'dash lists (- .env)', '# comments (preserved by Settings → Lane Save)'],
+      unsupported: ['YAML anchors/aliases (&foo / *foo)', 'multi-line block scalars (| or >)', 'nested flow maps ({ a: { b: 1 } })'],
+    },
+    keys: {
+      version: 'Required. Must be 1.',
+      prereq: 'Optional one-time per-machine command (non-interactive) run before setup on lane creation/repair.',
+      setup: 'Optional per-worktree command run on lane creation or Repair (e.g. pnpm install).',
+      shared: 'Optional repo-level infrastructure (runs once in Protected with clean env, survives lane down). String or { run, ready, stop, env, timeout }.',
+      run: 'Required lane start command. Supports templates like {port.web}.',
+      ready: 'Optional readiness checks before marking lane ready: port numbers, http(s) URLs, or shell commands.',
+      test: 'Optional one-shot test command run by Test / lane.test.',
+      'env.copy': 'Optional list of repo-relative files copied from Protected to new lanes (e.g. .env).',
+      'env.set': 'Optional map of extra/renamed env vars with template substitution.',
+      'ports.offset': 'Port increment per slot (lane port = base + offset * slot; Protected is slot 0).',
+      'ports.host': 'Optional default hostname for all exposed ports (default: localhost).',
+      'ports.slots': 'Optional total slot cap including Protected slot 0 (e.g. 10 allows slots 0..9).',
+      'ports.expose': 'Map of port names to { port, host?, kind?, scheme?, link? } or bare number (shorthand for kind: hidden). kind: frontend | backend | hidden.',
+      services: 'Optional per-service mode: { <name>: { mode: shared | snapshot | isolated, snapshot?, teardown? } }.',
+      'data.pending': 'Optional shell probe printing pending migration names (one per stdout line).',
+      'data.apply': 'Optional shell command to apply pending migrations.',
+      'data.migrations': 'Optional relative directory of migration files compared against .plenum/applied-migrations when data.pending is unset.',
+      'data.snapshot': 'Optional default snapshot command for mode: snapshot services.',
+    },
+    autoEnv: {
+      PLENUM_LANE: 'Assigned port slot (0 for Protected, >=1 for lanes).',
+      PLENUM_OFFSET: 'Computed offset = ports.offset * slot.',
+      PLENUM_SLOTS: 'Set when ports.slots is configured.',
+      'PLENUM_PORT_<NAME>': 'Resolved port for every entry in ports.expose (non-alphanumerics in <NAME> become _, uppercased).',
+      'PLENUM_URL_<NAME>': 'Resolved <scheme>://<host>:<port> for every non-none scheme entry in ports.expose.',
+    },
+    templates: ['{lane}', '{slot}', '{offset}', '{port.<name>}', '{ports.<name>}', '{url.<name>}', '{urls.<name>}', '{ports.<name>.all}', '{urls.<name>.all}'],
   };
 }

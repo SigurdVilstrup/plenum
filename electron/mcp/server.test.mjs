@@ -45,14 +45,14 @@ test('switched-off tools stay in tools/list', async () => {
   try {
     setAgentSettings({ run: false, create: false, remove: 'never' }, HOME);
     const res = await handleMessage({ jsonrpc: '2.0', id: 10, method: 'tools/list' });
-    assert.equal(res.result.tools.length, 7);
+    assert.equal(res.result.tools.length, 13);
     assert.deepEqual(res.result.tools.map((t) => t.name), toolNames());
   } finally {
     resetSettings();
   }
 });
 
-test('tools/list returns the 7 PRODUCT tool names', async () => {
+test('tools/list returns the 13 PRODUCT tool names', async () => {
   const names = toolNames();
   assert.deepEqual(names, [
     'repo.doctor',
@@ -62,6 +62,12 @@ test('tools/list returns the 7 PRODUCT tool names', async () => {
     'lane.test',
     'lane.status',
     'lane.remove',
+    'lane.logs',
+    'shared.status',
+    'shared.up',
+    'shared.down',
+    'shared.logs',
+    'manifest.reference',
   ]);
 
   const res = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
@@ -189,6 +195,40 @@ test('repo.doctor write never replaces an existing lane.yaml', async () => {
     assert.equal(fs.readFileSync(file, 'utf8'), '# user wrote this\n');
   } finally {
     resetSettings();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('manifest.reference returns schema and env vars; lane.status is compact by default', async () => {
+  const refRes = await callMsg('manifest.reference', {});
+  assert.equal(refRes.result.isError, undefined);
+  const ref = JSON.parse(refRes.result.content[0].text);
+  assert.equal(ref.version, 1);
+  assert.ok(ref.autoEnv['PLENUM_PORT_<NAME>']);
+
+  const root = doctorFixture();
+  try {
+    fs.mkdirSync(path.join(root, '.plenum'));
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      'version: 1\nrun: node -e "console.log(1)"\nports:\n  offset: 100\n  expose:\n    web:\n      port: 5001\n',
+    );
+    const compactRes = await callMsg('lane.status', { path: root });
+    const compact = JSON.parse(compactRes.result.content[0].text);
+    assert.equal(compact.commits, undefined);
+    assert.equal(compact.branches, undefined);
+    assert.equal(compact.lanes[0].ports.web, 5001);
+
+    const detailRes = await callMsg('lane.status', { path: root, detail: true });
+    const detail = JSON.parse(detailRes.result.content[0].text);
+    assert.ok(Array.isArray(detail.commits));
+    assert.ok(Array.isArray(detail.branches));
+
+    const logsRes = await callMsg('lane.logs', { path: root, lane: 0, lines: 50 });
+    assert.equal(logsRes.result.isError, undefined);
+    const shStatusRes = await callMsg('shared.status', { path: root });
+    assert.equal(shStatusRes.result.isError, undefined);
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

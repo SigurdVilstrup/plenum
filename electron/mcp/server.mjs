@@ -8,7 +8,17 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { manifestPath } from '../paths.mjs';
 import { doctor, acceptManifest } from '../lane/doctor.mjs';
-import { up, down, test as runTest } from '../lane/supervisor.mjs';
+import { manifestReference } from '../lane/manifest.mjs';
+import {
+  up,
+  down,
+  test as runTest,
+  readLogs,
+  sharedStatus,
+  sharedUp,
+  sharedDown,
+  readSharedLogs,
+} from '../lane/supervisor.mjs';
 import { loadBoard } from '../git/board.mjs';
 import { createLane, removeLane } from '../git/ops.mjs';
 import { getAgentSettings } from '../agents/settings.mjs';
@@ -21,7 +31,7 @@ const TOOLS = [
   {
     name: 'repo.doctor',
     description:
-      'Scan the repo and propose a lane manifest plus an agentPrompt. Always read agentPrompt after this call — the recipe alone does not make parallel lanes work; follow the prompt to wire the app (env vars with non-Plenum defaults). Writes nothing unless write is true, and then only when the repo has no lane.yaml yet (writes .plenum/lane.yaml and ensures local .plenum markers are in .gitignore).',
+      'Scan the repo and propose a lane manifest plus diff (when .plenum/lane.yaml exists), origin audit, frontends, and agentPrompt. Always read agentPrompt after this call — the recipe alone does not make parallel lanes work; follow the prompt to wire the app. Writes nothing unless write is true, and then only when the repo has no lane.yaml yet (writes .plenum/lane.yaml and ensures local .plenum markers are in .gitignore).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -32,7 +42,7 @@ const TOOLS = [
   },
   {
     name: 'lane.create',
-    description: 'Create a feature lane (worktree + setup + env copy).',
+    description: 'Create a feature lane (worktree + prereq/setup + env copy).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -83,10 +93,13 @@ const TOOLS = [
   },
   {
     name: 'lane.status',
-    description: 'Board JSON for every worktree.',
+    description: 'Compact board status by default (lanes, ports, URLs, running/readiness, shared). Pass detail: true for full commits, branches, and dirtyFiles.',
     inputSchema: {
       type: 'object',
-      properties: { path: { type: 'string', description: 'Repo root (default: cwd)' } },
+      properties: {
+        path: { type: 'string', description: 'Repo root (default: cwd)' },
+        detail: { type: 'boolean', description: 'Include commits, branches, and dirtyFiles (default: false)' },
+      },
     },
   },
   {
@@ -100,6 +113,62 @@ const TOOLS = [
         force: { type: 'boolean', description: 'Not available to agents: a forced remove is always refused. Ask the user to remove an unsafe lane from the Plenum board.' },
       },
       required: ['lane'],
+    },
+  },
+  {
+    name: 'lane.logs',
+    description: 'Read the tail of a lane run log.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lane: { type: ['integer', 'string'], description: 'Lane index' },
+        lines: { type: 'integer', description: 'Max trailing lines (default: 200, max: 1000)' },
+        path: { type: 'string', description: 'Repo root (default: cwd)' },
+      },
+      required: ['lane'],
+    },
+  },
+  {
+    name: 'shared.status',
+    description: 'Status of the repo-level shared infrastructure service.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Repo root (default: cwd)' } },
+    },
+  },
+  {
+    name: 'shared.up',
+    description: 'Start the repo-level shared infrastructure service and wait for readiness.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Repo root (default: cwd)' } },
+    },
+  },
+  {
+    name: 'shared.down',
+    description: 'Stop the repo-level shared infrastructure service.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Repo root (default: cwd)' } },
+    },
+  },
+  {
+    name: 'shared.logs',
+    description: 'Read the tail of the repo-level shared infrastructure log.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lines: { type: 'integer', description: 'Max trailing lines (default: 200, max: 1000)' },
+        path: { type: 'string', description: 'Repo root (default: cwd)' },
+      },
+    },
+  },
+  {
+    name: 'manifest.reference',
+    description: 'Return the authoritative .plenum/lane.yaml schema, supported YAML subset, template helpers, and auto-exported PLENUM_* env variables for this Plenum version.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
     },
   },
 ];
@@ -117,6 +186,44 @@ function laneIndex(raw) {
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 0) throw new Error(`invalid lane: ${raw}`);
   return n;
+}
+
+function clampLogLines(raw) {
+  const n = raw == null ? 200 : Number(raw);
+  if (!Number.isFinite(n) || n < 1) return 200;
+  return Math.min(1000, Math.floor(n));
+}
+
+function compactBoardStatus(board) {
+  return {
+    repoName: board.repoName,
+    root: board.root,
+    teamBranch: board.teamBranch,
+    hasManifest: board.hasManifest,
+    shared: board.shared,
+    manifestSummary: board.manifestSummary,
+    lanes: (board.lanes || []).map((l) => ({
+      index: l.index,
+      name: l.name,
+      branch: l.branch,
+      path: l.path,
+      isPrimary: l.isPrimary,
+      prepared: l.prepared,
+      runnable: l.runnable,
+      readiness: l.readiness,
+      dirty: l.dirty,
+      ahead: l.ahead,
+      behind: l.behind,
+      portSlot: l.portSlot,
+      ports: l.ports,
+      urls: l.urls,
+      running: l.running,
+      ready: l.ready,
+      state: l.state,
+      ...(l.slotOverflow ? { slotOverflow: true } : {}),
+      ...(l.error ? { error: l.error } : {}),
+    })),
+  };
 }
 
 function textResult(data) {
@@ -170,14 +277,28 @@ export async function callTool(name, args = {}) {
       return textResult(await down(repoPath(args.path), laneIndex(args.lane)));
     case 'lane.test':
       return textResult(await runTest(repoPath(args.path), laneIndex(args.lane)));
-    case 'lane.status':
-      return textResult(await loadBoard(repoPath(args.path)));
+    case 'lane.status': {
+      const board = await loadBoard(repoPath(args.path), args.detail ? undefined : { tier: 'local' });
+      return textResult(args.detail ? board : compactBoardStatus(board));
+    }
     case 'lane.remove':
       return textResult(await removeLane(
         repoPath(args.path),
         laneIndex(args.lane),
         args.force ? { force: true } : {},
       ));
+    case 'lane.logs':
+      return textResult(readLogs(repoPath(args.path), laneIndex(args.lane), { maxLines: clampLogLines(args.lines) }));
+    case 'shared.status':
+      return textResult(await sharedStatus(repoPath(args.path), null, { probeExternal: true }));
+    case 'shared.up':
+      return textResult(await sharedUp(repoPath(args.path), { wait: true }));
+    case 'shared.down':
+      return textResult(await sharedDown(repoPath(args.path)));
+    case 'shared.logs':
+      return textResult(readSharedLogs(repoPath(args.path), { maxLines: clampLogLines(args.lines) }));
+    case 'manifest.reference':
+      return textResult(manifestReference());
     default:
       throw new Error(`unknown tool: ${name}`);
   }
