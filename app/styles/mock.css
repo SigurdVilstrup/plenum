@@ -2767,6 +2767,9 @@ a.navitem.back {
   min-width: 0;
   /* line-height 1 + overflow hidden clipped descenders (g, p, y). */
   line-height: 1.4;
+  /* SF Mono's descent > ascent parks lowercase ~1px under the icons' center; lift half of that. */
+  position: relative;
+  top: -0.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2864,7 +2867,7 @@ button.ref.current:hover,
   align-items: center;
   margin-left: 3px; /* + flex gap = 7px from the name */
   position: relative;
-  top: 1px; /* smaller type centers above the name's baseline; settle between the two */
+  top: 0.5px; /* smaller type centers above the name's baseline; settle between the two (name sits 0.5px up) */
   font-size: 9px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
