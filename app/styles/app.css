@@ -2441,7 +2441,8 @@ body.is-row-resizing * {
 }
 
 .window.app .panel .branch-row {
-  grid-template-columns: 14px minmax(0, 1fr) auto;
+  /* mark + lane-main only; a third column left a 6px gap on the right */
+  grid-template-columns: 14px minmax(0, 1fr);
   column-gap: 6px;
   min-height: 24px;
   padding: 4px 12px 4px 12px;
@@ -2463,7 +2464,14 @@ body.is-row-resizing * {
 .window.app .panel .branch-row .name {
   font-size: 12px;
 }
+.window.app .panel .branch-folder .meta {
+  /* fixed count column, left-aligned so every count starts at the same x as the branch rows' */
+  justify-self: start;
+}
 .window.app .panel .branch-row .metas {
+  flex: 0 0 56px;
+  width: 56px;
+  justify-content: flex-start;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2490,7 +2498,7 @@ body.is-row-resizing * {
   color: inherit;
 }
 .window.app .panel .branch-folder {
-  grid-template-columns: 14px minmax(0, 1fr) auto;
+  grid-template-columns: 14px minmax(0, 1fr) 56px;
   column-gap: 6px;
   min-height: 24px;
   padding: 4px 12px 4px 12px;
