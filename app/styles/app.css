@@ -2494,7 +2494,8 @@ body.is-row-resizing * {
   column-gap: 6px;
   min-height: 24px;
   padding: 4px 12px 4px 12px;
-  width: 100%;
+  /* stretch with the list's 8px left pad; width:100% overflowed it and pushed the count right */
+  width: auto;
   color: var(--ink-subtle);
   border-radius: 0;
 }
