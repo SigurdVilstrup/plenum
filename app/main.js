@@ -2990,11 +2990,8 @@ function laneRunHTML(l) {
   const finish = !l.isPrimary && l.ahead && !l.dirty
     ? `<button class="btn" type="button" data-act="finish" title="Finish: merge, stop, remove">${iconHTML('git-merge', 'sm')}Finish</button>`
     : '';
-  const resolve = l.operation
-    ? `<button class="btn primary" type="button" data-act="conflicts" title="${esc(l.operation)} is stopped half-way · continue or abort it">${iconHTML('warning-circle', 'sm')}Resolve</button>`
-    : '';
   return `<div class="lane-run">
-    ${resolve}${runToggle}
+    ${runToggle}
     <button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>
     ${services}
     ${logs}
