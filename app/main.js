@@ -1233,7 +1233,7 @@ function followSelectedLane() {
   requestAnimationFrame(() => {
     const g = el.graph;
     (g?.querySelector('.row.current-tip') || g?.querySelector('.row.wip.selected-lane'))
-      ?.scrollIntoView({ block: 'nearest' });
+      ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   });
 }
 
