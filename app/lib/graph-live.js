@@ -56,7 +56,7 @@ const driftHTML = (r) => {
   const unpushed = Number(r.driftUnpushed) || 0;
   const one = (n, name) => `<span class="ref-drift-n">${icon(name)}${n}</span>`;
   return (behind ? one(behind, 'arrow-down') : '') + (ahead ? one(ahead, 'arrow-up') : '')
-    + (unpushed ? `<span class="ref-drift-n" title="${unpushed} commit${unpushed === 1 ? '' : 's'}, branch not on origin yet">${icon('cloud')}${unpushed}</span>` : '');
+    + (unpushed ? `<span class="ref-drift-n" title="${unpushed} commit${unpushed === 1 ? '' : 's'}, branch not on origin yet">${icon('cloud-arrow-up')}${unpushed}</span>` : '');
 };
 
 /** Branch/Tag cell: pills clip inside the column; +N popover stays outside the clip. */

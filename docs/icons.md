@@ -38,7 +38,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Unstage file / all | `minus` | Staged section and file rows |
 | Branch / tip mark | `git-branch` | Local list rows |
 | Remote tip mark | `cloud-arrow-down` | |
-| Commits on a branch with no remote copy yet | `cloud` + count | Local list and graph pill only; plain ink. Disappears after the first push |
+| Commits on a branch with no remote copy yet | `cloud-arrow-up` + count | Local list and graph pill only; plain ink. Disappears after the first push |
 | Pin / Unpin | `push-pin` | |
 | Rename (tab or branch) | `pencil-simple` | |
 | Delete branch / Close tab | `x` | Danger styling |

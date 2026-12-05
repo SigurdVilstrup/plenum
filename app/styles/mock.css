@@ -2862,7 +2862,9 @@ button.ref.current:hover,
 .ref.drift .ref-drift {
   display: inline-flex;
   align-items: center;
-  margin-left: 1px; /* + flex gap = 5px from the name */
+  margin-left: 3px; /* + flex gap = 7px from the name */
+  position: relative;
+  top: 1px; /* smaller type centers above the name's baseline; settle between the two */
   font-size: 9px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
@@ -2879,6 +2881,10 @@ button.ref.current:hover,
   width: 1em;
   height: 1em;
   color: inherit;
+}
+.ref .ref-drift-n .icon:has(use[href$="cloud-arrow-up"]) {
+  width: 1.25em; /* the cloud glyph reads small next to a bare arrow */
+  height: 1.25em;
 }
 
 .ref.overflow {

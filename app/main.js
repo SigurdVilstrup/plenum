@@ -2701,7 +2701,7 @@ function branchMetaHTML(br, board) {
   const d = branchDrift(br, board);
   const local = !d && unpushedOnlyCount(br);
   if (local) {
-    return `<span class="metas"><span class="meta drift" title="${local} commit${local === 1 ? '' : 's'}, branch not on origin yet"><span class="drift-n">${iconHTML('cloud')}${local}</span></span></span>`;
+    return `<span class="metas"><span class="meta drift" title="${local} commit${local === 1 ? '' : 's'}, branch not on origin yet"><span class="drift-n">${iconHTML('cloud-arrow-up')}${local}</span></span></span>`;
   }
   if (!d?.behind && !d?.ahead) return `<span class="metas"></span>`;
   const one = (n, name) => `<span class="drift-n">${iconHTML(name)}${n}</span>`;
