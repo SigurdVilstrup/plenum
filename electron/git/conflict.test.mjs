@@ -53,6 +53,30 @@ test('rebase conflict continue and abort', async () => {
   assert.equal(after.operation, null);
 });
 
+test('aborting a rebase pops the auto-stash back', async () => {
+  const { root } = await fixture();
+  let board = await ops.createLane(root, { name: 'rs', branch: 'feat/rs' });
+  const lane = board.lanes.find((l) => l.name === 'feat/rs');
+  fs.writeFileSync(path.join(lane.path, 'a.txt'), 'lane\n');
+  await git(['add', 'a.txt'], lane.path);
+  await git(['commit', '-m', 'lane'], lane.path);
+  fs.writeFileSync(path.join(root, 'a.txt'), 'main\n');
+  await git(['add', 'a.txt'], root);
+  await git(['commit', '-m', 'main'], root);
+  fs.writeFileSync(path.join(lane.path, 'wip.txt'), 'wip');
+  let caught;
+  try {
+    await ops.rebaseLane(root, lane.index, 'main');
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(caught?.code, 'CONFLICT');
+  assert.ok((await git(['stash', 'list'], lane.path)).trim(), 'stash held during the walk');
+  await ops.conflictAbort(root, lane.index, caught.conflictRoot);
+  assert.equal(fs.readFileSync(path.join(lane.path, 'wip.txt'), 'utf8'), 'wip');
+  assert.equal((await git(['stash', 'list'], lane.path)).trim(), '');
+});
+
 test('cherry-pick conflict continue', async () => {
   const { root } = await fixture();
   sh(['checkout', '-b', 'feat/cp'], root);

@@ -13,6 +13,7 @@ import {
   conflictAbortAt,
   conflictSkipAt,
   rememberStashSnap,
+  rememberRebaseStash,
   isConflictError,
   conflictPayload,
 } from './conflict.mjs';
@@ -478,8 +479,9 @@ export async function rebaseLane(root, laneIndex, onto, opts = {}) {
   } catch (e) {
     const conflicts = await listConflictsAt(lane.path);
     if (conflicts.length || isConflictError(e)) {
-      // ponytail: stash stays put until the walk ends; Pop stash restores it. Auto-pop after the walk if it bites.
+      // Abort pops the stash back (conflict.mjs); finishing the walk leaves it for Pop stash.
       paused = true;
+      if (stashed) rememberRebaseStash(lane.path, (await git(['rev-parse', 'stash@{0}'], lane.path)).trim());
       throw conflictPayload(lane.path, conflicts, 'rebase');
     }
     throw e;

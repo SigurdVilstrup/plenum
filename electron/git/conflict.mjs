@@ -22,6 +22,26 @@ export function peekStashSnap(cwd) {
   return stashSnaps.get(path.resolve(cwd)) || null;
 }
 
+/** Stash commit sha made by a rebase that paused on conflicts (keyed by absolute cwd), so Abort can pop it back. */
+const rebaseStashes = new Map();
+
+export function rememberRebaseStash(cwd, sha) {
+  rebaseStashes.set(path.resolve(cwd), sha);
+}
+
+async function popRebaseStash(cwd) {
+  const key = path.resolve(cwd);
+  const sha = rebaseStashes.get(key);
+  rebaseStashes.delete(key);
+  if (!sha) return;
+  try {
+    const list = await git(['stash', 'list', '--format=%gd %H'], cwd);
+    const ref = list.split(/\n/).map((l) => l.split(' ')).find(([, h]) => h === sha)?.[0];
+    // Abort restored the original HEAD, so this applies cleanly; if not, the entry stays for Pop stash.
+    if (ref) await git(['stash', 'pop', ref], cwd);
+  } catch { /* leave the stash in place */ }
+}
+
 export async function listConflicts(cwd) {
   try {
     const raw = await git(['diff', '--name-only', '--diff-filter=U'], cwd);
@@ -75,6 +95,7 @@ export async function conflictContinueAt(cwd) {
   try {
     if (op === 'rebase' || op === 'rebase-edit') {
       await git(['-c', 'core.editor=true', 'rebase', '--continue'], cwd);
+      rebaseStashes.delete(path.resolve(cwd)); // rebase finished; stash stays for Pop stash
     } else if (op === 'merge') {
       await git(['-c', 'core.editor=true', 'commit', '--no-edit'], cwd);
     } else if (op === 'cherry-pick') {
@@ -105,8 +126,10 @@ export async function conflictContinueAt(cwd) {
 export async function conflictAbortAt(cwd) {
   const status = await conflictStatusAt(cwd);
   const op = status.operation;
-  if (op === 'rebase' || op === 'rebase-edit') await git(['rebase', '--abort'], cwd);
-  else if (op === 'merge') await git(['merge', '--abort'], cwd);
+  if (op === 'rebase' || op === 'rebase-edit') {
+    await git(['rebase', '--abort'], cwd);
+    await popRebaseStash(cwd);
+  } else if (op === 'merge') await git(['merge', '--abort'], cwd);
   else if (op === 'cherry-pick') await git(['cherry-pick', '--abort'], cwd);
   else if (op === 'revert') await git(['revert', '--abort'], cwd);
   else if (op === 'stash') {
