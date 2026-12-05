@@ -7010,9 +7010,9 @@ async function openConflictSheet(lane, snapshot) {
         ${editPause ? `<div class="list-row compact"><div class="name">No file conflicts — tip is stopped for edit</div>
           <button class="btn" type="button" data-amend-tip>Amend…</button></div>`
           : files.length ? files.map((f) => `
-          <div class="list-row compact" data-file="${esc(f)}">
+          <div class="list-row compact conflict-row" data-file="${esc(f)}">
             ${iconHTML('files')}
-            <div class="name"><span class="mono">${esc(f)}</span></div>
+            <div class="name"><span class="mono" title="${esc(f)}">${esc(f)}</span></div>
             <button class="btn" type="button" data-open-file>Open</button>
             <button class="btn" type="button" data-stage-file>Stage</button>
           </div>`).join('') : `<div class="list-row compact"><div class="name">All conflicts staged</div></div>`}

@@ -1295,6 +1295,20 @@ button.env-link {
   overflow: auto;
 }
 
+.conflict-row {
+  grid-template-columns: 20px minmax(0, 1fr) auto auto;
+  gap: 10px;
+}
+
+.conflict-row .name .mono {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
 .ctx-menu {
   position: fixed;
   z-index: 30;
