@@ -2276,7 +2276,7 @@ body.is-row-resizing * {
   flex-shrink: 0;
 }
 .window.app .panel .lane-row {
-  padding: 8px 8px 8px 10px;
+  padding: 8px 12px 8px 10px;
   column-gap: 10px;
   min-height: 34px;
 }
@@ -3152,15 +3152,19 @@ body.is-row-resizing * {
 .body.new-tab-open #changes,
 .body.new-tab-open #run-log { display: none !important; }
 
-/* WIP count on lane cards — same look as the graph's WIP row (.wip-files) */
+/* WIP count on lane cards: same gray 10px treatment as the branch list's drift counts */
 .window.app .panel .lane-row .lane-wip {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 10px;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
-  color: color-mix(in srgb, var(--warning) 65%, var(--ink-muted));
+  color: var(--ink-subtle);
 }
-.window.app .panel .lane-row .lane-wip .icon { color: inherit; }
+.window.app .panel .lane-row .lane-wip .icon {
+  width: 1em;
+  height: 1em;
+  color: inherit;
+}
