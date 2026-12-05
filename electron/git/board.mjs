@@ -781,6 +781,7 @@ export async function listBranches(cwd, lanes, team, teamRef, extra = [], { refS
       upstreamBehind: info.upstreamBehind || 0,
       hasLane: Boolean(lane),
       laneIndex: lane ? lane.index : null,
+      operation: lane?.operation || null,
       isPrimary: Boolean(lane?.isPrimary),
       isTeam: name === team,
       hasRemote: snap.remotes.has(name),

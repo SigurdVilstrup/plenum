@@ -2701,6 +2701,7 @@ function unpushedOnlyCount(br) {
 }
 
 function branchMetaHTML(br, board) {
+  if (br.operation) return `<span class="metas"><span class="meta bad" title="${esc(br.operation)} is stopped half-way on this branch's lane">${esc(PAUSED_OP_LABEL[br.operation] || 'paused')}</span></span>`;
   // Branch list: vs upstream by default (pull/push); a named baseline when one is picked in the header (#46).
   const d = branchDrift(br, board);
   const local = !d && unpushedOnlyCount(br);
@@ -2728,6 +2729,7 @@ function branchRowHTML(br, label, board, selectedLane, refreshing = false, pinne
   const title = [
     br.name,
     refreshing ? 'list refreshing' : null,
+    br.operation ? `${br.operation} stopped half-way · select the lane to resolve` : null,
     isCurrent ? 'checked out here' : where,
     'Double-click to checkout · Right-click for more',
     br.upstream ? `tracks ${br.upstream}` : 'no upstream',
@@ -2735,7 +2737,9 @@ function branchRowHTML(br, label, board, selectedLane, refreshing = false, pinne
       ? `vs ${drift.ref}: ${drift.behind} behind, ${drift.ahead} ahead`
       : (drift ? `in sync with ${drift.ref}` : ''),
   ].filter(Boolean).join(' · ');
-  const mark = isCurrent
+  const mark = br.operation
+    ? iconHTML('warning-circle', 'sm')
+    : isCurrent
     ? iconHTML('check-circle', 'sm current')
     : iconHTML(pinned ? 'push-pin' : br.remote ? 'cloud-arrow-down' : 'git-branch', 'sm');
   const kind = br.remote ? 'remote' : 'local';
