@@ -2490,6 +2490,9 @@ body.is-row-resizing * {
   height: 1em;
   color: inherit;
 }
+.window.app .panel .branch-row .meta.drift .icon:has(use[href$="cloud-arrow-up"]) {
+  margin-right: 2px;
+}
 .window.app .panel .branch-folder {
   grid-template-columns: 14px minmax(0, 1fr) auto;
   column-gap: 6px;

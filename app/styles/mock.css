@@ -2888,6 +2888,7 @@ button.ref.current:hover,
 .ref .ref-drift-n .icon:has(use[href$="cloud-arrow-up"]) {
   width: 1.25em; /* the cloud glyph reads small next to a bare arrow */
   height: 1.25em;
+  margin-right: 2px;
 }
 
 .ref.overflow {
