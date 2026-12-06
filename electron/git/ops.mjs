@@ -68,7 +68,7 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
     // origin/foo → ensure local foo tracks it, then use foo
     if (branchName.startsWith('origin/')) {
       const local = branchName.slice('origin/'.length);
-      if (!local) throw new Error('Invalid branch name.');
+      if (!local || local.startsWith('-') || local.includes('..') || /\s/.test(local)) throw new Error('Invalid branch name.');
       if (!(await gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${local}`], primary.path))) {
         await git(['branch', '--track', local, branchName], primary.path);
       }

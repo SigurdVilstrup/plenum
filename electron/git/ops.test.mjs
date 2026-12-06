@@ -233,6 +233,13 @@ test('createLane existing with a manifest stamps the lane prepared and pokes the
   assert.ok(fs.existsSync(path.join(root, '.git', 'plenum-lane-prepared')));
 });
 
+test('createLane existing rejects option-shaped branch names, including origin/-x', async () => {
+  const { root } = await fixture();
+  for (const branch of ['-x', 'origin/-x', 'origin/a..b']) {
+    await assert.rejects(ops.createLane(root, { existing: true, branch }), /Invalid branch name/);
+  }
+});
+
 test('createLane copies env and runs setup', async () => {
   const { root } = await fixture();
   fs.writeFileSync(path.join(root, '.env'), 'SECRET=1\n');
