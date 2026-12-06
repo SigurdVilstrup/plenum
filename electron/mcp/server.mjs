@@ -42,15 +42,15 @@ const TOOLS = [
   },
   {
     name: 'lane.create',
-    description: 'Create a feature lane (worktree + prereq/setup + env copy).',
+    description: 'Create a feature lane (worktree + prereq/setup + env copy), or with existing: true open a branch that already exists as a lane.',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Feature name' },
+        name: { type: 'string', description: 'Feature name (default with existing: the branch\'s last path segment)' },
         path: { type: 'string', description: 'Repo root (default: cwd)' },
-        base: { type: 'string', description: 'Branch name (default: feat/<name>)' },
+        base: { type: 'string', description: 'Branch name (default: feat/<name>; required with existing)' },
+        existing: { type: 'boolean', description: 'Open the existing local branch in `base` as a lane instead of creating a new one' },
       },
-      required: ['name'],
     },
   },
   {
@@ -258,10 +258,12 @@ export async function callTool(name, args = {}) {
       return textResult({ ...result, written: manifestPath(root) });
     }
     case 'lane.create': {
-      if (!args.name) throw new Error('name required');
+      const existing = args.existing === true;
+      if (!args.name && !existing) throw new Error('name required');
       return textResult(await createLane(repoPath(args.path), {
-        name: String(args.name),
+        name: args.name ? String(args.name) : undefined,
         branch: args.base != null ? String(args.base) : undefined,
+        existing,
       }));
     }
     case 'lane.up':

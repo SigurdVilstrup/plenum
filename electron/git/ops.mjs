@@ -203,6 +203,9 @@ async function prepareWorktreeEnvAndSetup({
     }
   }
   writePreparedStamp(worktreePath);
+  // The stamp lives outside .git, so the repo watcher never sees it. Touch a file it does,
+  // so an open board moves this worktree into Lanes even when the create came from MCP.
+  try { fs.writeFileSync(path.join(primaryPath, '.git', 'plenum-lane-prepared'), `${Date.now()}\n`); } catch { /* best effort */ }
 }
 
 function runSetup(command, cwd, env, label = 'setup') {

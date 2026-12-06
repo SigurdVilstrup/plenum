@@ -221,6 +221,18 @@ function writeManifest(root, yaml) {
   fs.writeFileSync(path.join(dir, 'lane.yaml'), yaml);
 }
 
+test('createLane existing with a manifest stamps the lane prepared and pokes the repo watcher', async () => {
+  const { root } = await fixture();
+  writeManifest(root, 'version: 1\nsetup: node -e "0"\n');
+  sh(['branch', 'plan/wrapped'], root);
+  const board = await ops.createLane(root, { existing: true, branch: 'plan/wrapped' });
+  const lane = board.lanes.find((l) => l.branch === 'plan/wrapped');
+  assert.ok(lane);
+  assert.equal(lane.prepared, true);
+  assert.ok(fs.existsSync(path.join(lane.path, '.plenum', 'prepared')));
+  assert.ok(fs.existsSync(path.join(root, '.git', 'plenum-lane-prepared')));
+});
+
 test('createLane copies env and runs setup', async () => {
   const { root } = await fixture();
   fs.writeFileSync(path.join(root, '.env'), 'SECRET=1\n');
