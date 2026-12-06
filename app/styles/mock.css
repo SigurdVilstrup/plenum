@@ -924,6 +924,10 @@ a.iconbtn,
   overflow: auto;
 }
 
+.changes-tree .fx-empty {
+  padding: 4px 8px;
+}
+
 .changes-tree .changes-split-resize {
   flex: 0 0 5px;
   cursor: row-resize;

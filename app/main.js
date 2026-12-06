@@ -6526,7 +6526,6 @@ function bindWipSectionResize() {
   const staged = el.changes.querySelector('[data-wip-section="staged"]');
   const unstaged = el.changes.querySelector('[data-wip-section="unstaged"]');
   const split = el.changes.querySelector('[data-wip-split]');
-  // #180: resize only when both sections are present (empty sides are omitted).
   if (!handle || !staged || !unstaged || !split) return;
   const apply = (topH) => {
     const total = split.clientHeight - handle.offsetHeight;
@@ -6560,38 +6559,29 @@ function bindWipSectionResize() {
   });
 }
 
-/** #180 Unstaged above Staged; omit empty sides; resize only when both exist. */
+/** #191 Unstaged above Staged; both sections always show, an empty side says so. */
 function renderWipSections(files, selected) {
   const staged = files.filter((f) => dirtyIsStaged(f.code));
   const unstaged = files.filter((f) => dirtyIsUnstaged(f.code));
   const heights = readWipSectionHeights();
-  const both = staged.length > 0 && unstaged.length > 0;
-  const parts = [];
-  if (unstaged.length) {
-    const unstagedTree = renderDirtyTree(nestDirty(unstaged), 0, '', true, selected, 'stage');
-    const style = both
-      ? `flex-basis:${heights.unstaged}px`
-      : `flex:1 1 ${heights.unstaged}px; min-height:${Math.min(heights.unstaged, 120)}px`;
-    parts.push(`<div class="fx-section" role="group" aria-label="Unstaged" data-wip-section="unstaged" style="${style}">
+  const body = (list, mode, empty) => (list.length
+    ? renderDirtyTree(nestDirty(list), 0, '', true, selected, mode)
+    : `<div class="fx-empty">${empty}</div>`);
+  return `<div class="changes-split" data-wip-split>
+    <div class="fx-section" role="group" aria-label="Unstaged" data-wip-section="unstaged" style="flex-basis:${heights.unstaged}px">
       <div class="fx-section-label">Unstaged · ${unstaged.length}
-        <button class="iconbtn fx-stage-act" type="button" data-stage-all title="Stage all" aria-label="Stage all">${iconHTML('plus', 'sm')}</button>
+        ${unstaged.length ? `<button class="iconbtn fx-stage-act" type="button" data-stage-all title="Stage all" aria-label="Stage all">${iconHTML('plus', 'sm')}</button>` : ''}
       </div>
-      <div class="fx-scroll" data-wip-scroll="unstaged">${unstagedTree}</div>
-    </div>`);
-  }
-  if (both) {
-    parts.push('<div class="changes-split-resize" data-wip-resize role="separator" aria-orientation="horizontal" aria-label="Resize unstaged and staged" tabindex="0"></div>');
-  }
-  if (staged.length) {
-    const stagedTree = renderDirtyTree(nestDirty(staged), 0, '', true, selected, 'unstage');
-    parts.push(`<div class="fx-section" role="group" aria-label="Staged" data-wip-section="staged" style="flex:1 1 ${heights.staged}px; min-height:${Math.min(heights.staged, 120)}px">
+      <div class="fx-scroll" data-wip-scroll="unstaged">${body(unstaged, 'stage', 'Nothing unstaged')}</div>
+    </div>
+    <div class="changes-split-resize" data-wip-resize role="separator" aria-orientation="horizontal" aria-label="Resize unstaged and staged" tabindex="0"></div>
+    <div class="fx-section" role="group" aria-label="Staged" data-wip-section="staged" style="flex:1 1 ${heights.staged}px">
       <div class="fx-section-label">Staged · ${staged.length}
-        <button class="iconbtn fx-stage-act" type="button" data-unstage-all title="Unstage all" aria-label="Unstage all">${iconHTML('minus', 'sm')}</button>
+        ${staged.length ? `<button class="iconbtn fx-stage-act" type="button" data-unstage-all title="Unstage all" aria-label="Unstage all">${iconHTML('minus', 'sm')}</button>` : ''}
       </div>
-      <div class="fx-scroll" data-wip-scroll="staged">${stagedTree}</div>
-    </div>`);
-  }
-  return `<div class="changes-split" data-wip-split>${parts.join('')}</div>`;
+      <div class="fx-scroll" data-wip-scroll="staged">${body(staged, 'unstage', 'Nothing staged')}</div>
+    </div>
+  </div>`;
 }
 
 async function paintChanges({ skipFilePane = false } = {}) {
