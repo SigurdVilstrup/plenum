@@ -937,6 +937,12 @@ ipcMain.handle('lane.finish', async (e, ...args) => {
     throw err;
   }
 });
+ipcMain.handle('lane.finishCleanup', (e, ...args) => withMutatedRoot((root, opts) => ops.finishLaneCleanup(root, {
+  ...(opts && typeof opts === 'object' ? opts : {}),
+  onProgress: progressSender(e, 'finish', root),
+  onStop: (stopRoot, stopIdx) => terminal.markStopping(stopRoot, stopIdx),
+  onDestroy: (stopRoot, stopIdx) => terminal.destroy(stopRoot, stopIdx),
+}), ...args));
 ipcMain.handle('lane.repair', (e, ...args) => withMutatedRoot((root, idx) => ops.repairLane(root, idx, {
   onProgress: progressSender(e, 'repair', root),
   runSetup: setupRunnerFor(e, 'repair', root),

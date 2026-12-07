@@ -3815,6 +3815,15 @@ a.navitem {
 .list-row.choice .name small {
   white-space: normal;
 }
+.list-row.choice:has(input:disabled) {
+  cursor: default;
+}
+.list-row.choice:has(input:disabled) .name {
+  color: var(--ink-subtle);
+}
+.list-row.choice .name small .warn {
+  color: var(--warning);
+}
 
 /* Lane setup (the doctor): a Settings page under Repository, two columns */
 .crumbs {

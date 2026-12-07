@@ -14,6 +14,7 @@ import {
   conflictSkipAt,
   rememberStashSnap,
   rememberRebaseStash,
+  rememberSquashConflict,
   isConflictError,
   conflictPayload,
   detectOperation,
@@ -232,7 +233,7 @@ function runSetup(command, cwd, env, label = 'setup') {
   });
 }
 
-export async function removeLane(root, laneIndex, { force = false } = {}) {
+export async function removeLane(root, laneIndex, { force = false, skipLoadBoard = false } = {}) {
   // Mutate gate must evaluate real `isPatchMerged` readiness (`local` or `full`).
   const ctx = force
     ? await resolveLaneContext(root, laneIndex)
@@ -255,7 +256,7 @@ export async function removeLane(root, laneIndex, { force = false } = {}) {
   if (force || lane.readiness !== 'safe') args.push('--force');
   await git(args, ctx.root);
   await releasePortSlot(ctx.root, lane.path).catch(() => {});
-  return loadBoard(root, { tier: 'local' });
+  return skipLoadBoard ? null : loadBoard(root, { tier: 'local' });
 }
 
 function laneOrPrimary(board, laneIndex) {
@@ -701,9 +702,20 @@ export async function renameBranch(root, from, to) {
   return loadBoard(root, { tier: 'local' });
 }
 
-export async function deleteBranch(root, name, { force = false, remote = false } = {}) {
+function resolveMergeTarget(ctx, into) {
+  const targetName = String(into || '').trim() || ctx.teamBranch;
+  let target = ctx.lanes.find((l) => l.branch === targetName || l.name === targetName);
+  // Default Finish/merge into Protected’s checkout when the tip isn’t open elsewhere.
+  if (!target && targetName === ctx.teamBranch) target = ctx.lanes[0];
+  if (!target) {
+    throw new Error(`No worktree checked out for ${targetName}. Open that branch first.`);
+  }
+  return { targetName, target };
+}
+
+export async function deleteBranch(root, name, { force = false, remote = false, into } = {}) {
   const ctx = await resolveRepoContext(root, { needTeam: true });
-  let ref = assertBranchName(name);
+  const ref = assertBranchName(name);
   if (remote || ref.startsWith('origin/')) {
     const short = ref.startsWith('origin/') ? ref.slice(7) : ref;
     if (short === ctx.teamBranch) throw new Error(`Cannot delete remote team branch ${short}.`);
@@ -713,20 +725,15 @@ export async function deleteBranch(root, name, { force = false, remote = false }
   if (ref === ctx.teamBranch) throw new Error(`Cannot delete team branch ${ref}.`);
   const holder = ctx.lanes.find((l) => l.branch === ref);
   if (holder) throw new Error(`Branch ${ref} is checked out in ${holder.isPrimary ? 'primary' : `lane ${holder.name}`}.`);
-  await git(['branch', force ? '-D' : '-d', ref], ctx.root);
+  const cwd = into ? resolveMergeTarget(ctx, into).target.path : ctx.root;
+  await git(['branch', force ? '-D' : '-d', ref], cwd);
   return loadBoard(root, { tier: 'local' });
 }
 
 export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into, onProgress, skipLoadBoard = false } = {}) {
   const ctx = await resolveLaneContext(root, laneIndex, { needTeam: true });
   const lane = assertLaneObj(ctx.lane);
-  const targetName = String(into || '').trim() || ctx.teamBranch;
-  let target = ctx.lanes.find((l) => l.branch === targetName || l.name === targetName);
-  // Default Finish/merge into Protected’s checkout when the tip isn’t open elsewhere.
-  if (!target && targetName === ctx.teamBranch) target = ctx.lanes[0];
-  if (!target) {
-    throw new Error(`No worktree checked out for ${targetName}. Open that branch first.`);
-  }
+  const { targetName, target } = resolveMergeTarget(ctx, into);
   if (target.index === lane.index) throw new Error('Cannot merge a lane into itself.');
   const [targetDirty, laneDirty] = await Promise.all([
     hasAnyDirty(target.path),
@@ -753,10 +760,12 @@ export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into,
   } catch (e) {
     const conflicts = await listConflicts(target.path);
     if (conflicts.length) {
+      const op = mode === 'squash' ? 'squash' : 'merge';
+      if (mode === 'squash') rememberSquashConflict(target.path, true);
       const err = new Error(`Merge paused on conflicts in ${targetName}.`);
       err.code = 'CONFLICT';
       err.conflicts = conflicts;
-      err.operation = 'merge';
+      err.operation = op;
       err.conflictRoot = target.path;
       throw err;
     }
@@ -765,28 +774,134 @@ export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into,
   return skipLoadBoard ? null : loadBoard(root, { tier: 'local' });
 }
 
-/** Merge → stop → remove. `remove: false` keeps the worktree after merge. */
-export async function finishLane(root, laneIndex, { mode = 'merge', into, remove = true, onProgress, onStop, onDestroy } = {}) {
-  const { lane } = await resolveLaneContext(root, laneIndex);
-  const branch = lane.branch;
-  const lanePath = lane.path;
-  await mergeLaneIntoMain(root, laneIndex, { mode, into, onProgress, skipLoadBoard: true });
-  const after = await resolveRepoContext(root);
-  const still = after.lanes.find((l) => path.resolve(l.path) === path.resolve(lanePath) || l.branch === branch);
-  if (still && getProc(after.root, still.path)?.running) {
+function validateFinishCleanupArgs(teamBranch, branch, { remove = true, deleteBranch: delLocal = false, deleteRemote = false } = {}) {
+  if (delLocal && !remove) {
+    throw new Error('Cannot delete local branch while keeping the worktree.');
+  }
+  if ((delLocal || deleteRemote) && !branch) {
+    throw new Error('Cannot delete branch for a detached lane.');
+  }
+  if (branch && (delLocal || deleteRemote)) {
+    assertBranchName(branch, 'Branch');
+  }
+  if ((delLocal || deleteRemote) && branch === teamBranch) {
+    throw new Error(`Cannot delete team branch ${teamBranch}.`);
+  }
+}
+
+function isRemoteRefMissingError(err) {
+  const msg = `${err?.message || ''} ${err?.stderr || ''}`;
+  return /remote ref does not exist/i.test(msg);
+}
+
+/** Post-merge cleanup: stop → remove worktree → delete local branch → delete remote branch. */
+export async function finishLaneCleanup(root, {
+  lanePath,
+  branch,
+  into,
+  mode = 'merge',
+  remove = true,
+  deleteBranch: delLocal = false,
+  deleteRemote = false,
+  onProgress,
+  onStop,
+  onDestroy,
+} = {}) {
+  const ctx = await resolveRepoContext(root, { needTeam: true });
+  const still = ctx.lanes.find((l) =>
+    (lanePath && path.resolve(l.path) === path.resolve(lanePath))
+    || (branch && l.branch === branch));
+  const laneBranch = still?.branch || branch || null;
+  validateFinishCleanupArgs(ctx.teamBranch, laneBranch, { remove, deleteBranch: delLocal, deleteRemote });
+
+  if (still && getProc(ctx.root, still.path)?.running) {
     onProgress?.('Stopping lane…');
-    onStop?.(after.root, still.path);
-    await down(after.root, still.path).catch(() => {});
-    onDestroy?.(after.root, still.path);
+    onStop?.(ctx.root, still.path);
+    await down(ctx.root, still.path).catch(() => {});
+    onDestroy?.(ctx.root, still.path);
   }
   if (remove && still && !still.isPrimary) {
     const removedPath = still.path;
     onProgress?.('Removing lane…');
-    const board = await removeLane(root, still.index, { force: true });
-    onDestroy?.(after.root, removedPath);
-    return board;
+    await removeLane(root, still.index, { force: true, skipLoadBoard: true });
+    onDestroy?.(ctx.root, removedPath);
   }
-  return loadBoard(root, { tier: 'local' });
+
+  let after = ctx;
+  if (delLocal && remove && laneBranch) {
+    after = await resolveRepoContext(root, { needTeam: true });
+    const holder = after.lanes.find((l) => l.branch === laneBranch);
+    if (holder) {
+      throw new Error(`Branch ${laneBranch} is still checked out in ${holder.isPrimary ? 'primary' : `lane ${holder.name}`}.`);
+    }
+    const localExists = await gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${laneBranch}`], after.root);
+    if (localExists) {
+      onProgress?.('Deleting local branch…');
+      let cwd = after.root;
+      if (into) {
+        try {
+          cwd = resolveMergeTarget(after, into).target.path;
+        } catch {
+          cwd = after.root;
+        }
+      }
+      const forceDelete = mode === 'squash' || mode === 'no-commit';
+      await git(['branch', forceDelete ? '-D' : '-d', laneBranch], cwd);
+    }
+  }
+
+  const warnings = [];
+  if (deleteRemote && laneBranch) {
+    onProgress?.('Deleting remote branch…');
+    try {
+      await git(['push', 'origin', '--delete', laneBranch], after.root);
+    } catch (err) {
+      if (isRemoteRefMissingError(err)) {
+        // Remote already deleted it; prune stale local remote-tracking ref if present.
+        await git(['update-ref', '-d', `refs/remotes/origin/${laneBranch}`], after.root).catch(() => {});
+      } else {
+        const detail = (err?.message || String(err)).split(/\r?\n/)[0].trim();
+        warnings.push(`could not delete origin/${laneBranch}${detail ? ` (${detail})` : ''}. You can delete it from Branches.`);
+      }
+    }
+  }
+
+  const board = deleteRemote
+    ? await postRemoteBoard(root)
+    : await loadBoard(root, { tier: 'local' });
+  if (warnings.length) board.finishWarnings = warnings;
+  return board;
+}
+
+/** Merge → stop → remove → optional local & remote branch delete. */
+export async function finishLane(root, laneIndex, {
+  mode = 'merge',
+  into,
+  remove = true,
+  deleteBranch: delLocal = false,
+  deleteRemote = false,
+  onProgress,
+  onStop,
+  onDestroy,
+} = {}) {
+  const ctx = await resolveLaneContext(root, laneIndex, { needTeam: true });
+  const lane = assertLaneObj(ctx.lane);
+  validateFinishCleanupArgs(ctx.teamBranch, lane.branch, { remove, deleteBranch: delLocal, deleteRemote });
+  const branch = lane.branch;
+  const lanePath = lane.path;
+  await mergeLaneIntoMain(root, laneIndex, { mode, into, onProgress, skipLoadBoard: true });
+  return finishLaneCleanup(root, {
+    lanePath,
+    branch,
+    into,
+    mode,
+    remove,
+    deleteBranch: delLocal,
+    deleteRemote,
+    onProgress,
+    onStop,
+    onDestroy,
+  });
 }
 
 /** Re-apply env.copy + prereq + setup for an existing worktree (Repair / Open as lane). */

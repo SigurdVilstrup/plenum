@@ -903,11 +903,23 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   animation: sheet-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
+.window.app .modal .modal-label {
+  font-size: 12px;
+  color: var(--ink-subtle);
+  margin: 0 0 6px;
+}
+
+.window.app .modal .finish-target-warn {
+  margin: -4px 0 10px;
+  font-size: 12px;
+  color: var(--warning);
+}
+
 .window.app .modal .list {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   overflow: hidden;
-  margin: 0 0 16px;
+  margin: 0 0 14px;
 }
 
 .window.app .modal .list-row.choice {
@@ -917,6 +929,11 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   border-radius: 0;
   min-height: 52px;
   padding: 10px 12px;
+}
+
+.window.app .modal .list-row.choice.compact {
+  min-height: 44px;
+  padding: 8px 12px;
 }
 
 .window.app .modal .list-row.choice:last-child {

@@ -10,6 +10,7 @@ import { buildResourceTree } from './resource-tree.mjs';
 import { assignColumns } from './graph-columns.mjs';
 import { BASELINE_KEY, LEGACY_TEAM_BRANCH_KEY, TEAM_BRANCH_KEY, manifestPath } from '../paths.mjs';
 import { probeOrigin, originSummaryFromUrl } from './remote-health.mjs';
+import { peekSquashConflict } from './conflict.mjs';
 
 /** SHA-256 of trimmed lowercase email for Gravatar (empty if no email). */
 export function emailAvatarHash(email) {
@@ -122,6 +123,7 @@ function pausedOperation(worktreePath) {
   const has = (f) => fs.existsSync(path.join(gitDir, f));
   if (has('rebase-merge') || has('rebase-apply')) return 'rebase';
   if (has('MERGE_HEAD')) return 'merge';
+  if (has('SQUASH_MSG') && peekSquashConflict(worktreePath)) return 'squash';
   if (has('CHERRY_PICK_HEAD')) return 'cherry-pick';
   if (has('REVERT_HEAD')) return 'revert';
   return null;

@@ -22,6 +22,19 @@ export function peekStashSnap(cwd) {
   return stashSnaps.get(path.resolve(cwd)) || null;
 }
 
+/** Worktrees paused on a conflicted `git merge --squash` (keyed by absolute cwd), since SQUASH_MSG has no MERGE_HEAD. */
+const squashConflicts = new Set();
+
+export function rememberSquashConflict(cwd, on) {
+  const key = path.resolve(cwd);
+  if (on) squashConflicts.add(key);
+  else squashConflicts.delete(key);
+}
+
+export function peekSquashConflict(cwd) {
+  return squashConflicts.has(path.resolve(cwd));
+}
+
 /** Stash commit sha made by a rebase that paused on conflicts (keyed by absolute cwd), so Abort can pop it back. */
 const rebaseStashes = new Map();
 
@@ -69,6 +82,9 @@ export async function detectOperation(cwd) {
     if (fs.existsSync(path.join(abs, 'CHERRY_PICK_HEAD'))) return 'cherry-pick';
     if (fs.existsSync(path.join(abs, 'REVERT_HEAD'))) return 'revert';
     const conflicts = await listConflicts(cwd);
+    if (fs.existsSync(path.join(abs, 'SQUASH_MSG')) && (conflicts.length || peekSquashConflict(cwd))) {
+      return 'squash';
+    }
     // Stash conflicts have no sequencer head — keep detecting while unmerged OR while a
     // pre-apply snap is still held (so Continue works after the last file is staged).
     if (conflicts.length || peekStashSnap(cwd)) return 'stash';
@@ -96,8 +112,9 @@ export async function conflictContinueAt(cwd) {
     if (op === 'rebase' || op === 'rebase-edit') {
       await git(['-c', 'core.editor=true', 'rebase', '--continue'], cwd);
       rebaseStashes.delete(path.resolve(cwd)); // rebase finished; stash stays for Pop stash
-    } else if (op === 'merge') {
+    } else if (op === 'merge' || op === 'squash') {
       await git(['-c', 'core.editor=true', 'commit', '--no-edit'], cwd);
+      rememberSquashConflict(cwd, false);
     } else if (op === 'cherry-pick') {
       await git(['-c', 'core.editor=true', 'cherry-pick', '--continue'], cwd);
     } else if (op === 'revert') {
@@ -130,7 +147,14 @@ export async function conflictAbortAt(cwd) {
     await git(['rebase', '--abort'], cwd);
     await popRebaseStash(cwd);
   } else if (op === 'merge') await git(['merge', '--abort'], cwd);
-  else if (op === 'cherry-pick') await git(['cherry-pick', '--abort'], cwd);
+  else if (op === 'squash') {
+    await git(['reset', '--merge'], cwd);
+    try {
+      const abs = await gitDirAbs(cwd);
+      fs.rmSync(path.join(abs, 'SQUASH_MSG'), { force: true });
+    } catch { /* ignore */ }
+    rememberSquashConflict(cwd, false);
+  } else if (op === 'cherry-pick') await git(['cherry-pick', '--abort'], cwd);
   else if (op === 'revert') await git(['revert', '--abort'], cwd);
   else if (op === 'stash') {
     const snap = takeStashSnap(cwd);

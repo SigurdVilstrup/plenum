@@ -152,6 +152,7 @@ const state = {
   busy: false,
   /** @type {Map<string, { act?: string }>} in-flight git/lane ops keyed by tab id */
   opsByTab: new Map(),
+  pendingFinishByTab: new Map(),
   conflictRoot: null,
   branchesOpen: true,
   /** Remotes fold-out - collapsed by default; locals are the active work. */
@@ -570,7 +571,7 @@ loadingMark = createMarkField({
 applyTheme();
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
-function toast(msg, kind = '', { undo = false, link = null, action = null } = {}) {
+function toast(msg, kind = '', { undo = false, link = null, action = null, duration = null } = {}) {
   el.toast.hidden = false;
   el.toast.className = `toast ${kind}`.trim();
   el.toast.setAttribute('role', 'status');
@@ -601,7 +602,7 @@ function toast(msg, kind = '', { undo = false, link = null, action = null } = {}
     el.toast.append(a);
   }
   clearTimeout(toast._t);
-  const ms = action ? 8000 : kind === 'bad' ? 6000 : undo ? 5000 : link ? 6000 : 2800;
+  const ms = duration ?? (action ? 8000 : kind === 'bad' ? 6000 : kind === 'warn' ? 5000 : undo ? 5000 : link ? 6000 : 2800);
   toast._t = setTimeout(() => { el.toast.hidden = true; }, ms);
 }
 
@@ -1907,6 +1908,7 @@ async function closeTab(tab) {
   }
   dropWarm(tab.id);
   state.opsByTab.delete(tab.id);
+  state.pendingFinishByTab.delete(tab.id);
   state.refreshingByTab.delete(tab.id);
   state.loudRefreshByTab.delete(tab.id);
   refreshCoalescer.clear(tab.id);
@@ -4623,7 +4625,13 @@ function openDriftSheet(lane, pending, { canApply = false } = {}) {
 
 async function runConflictable(channel, lane, extra, act, okMsg) {
   const tabId = beginOp(act);
-  if (!tabId) return false;
+  if (!tabId) {
+    if (channel === 'lane.finish' && state.store.activeId) {
+      state.pendingFinishByTab.delete(state.store.activeId);
+    }
+    return false;
+  }
+  if (channel !== 'lane.finish') state.pendingFinishByTab.delete(tabId);
   const root = state.board?.root;
   state.opsByTab.get(tabId).lane = lane.index;
   paintOpBusy();
@@ -4637,6 +4645,14 @@ async function runConflictable(channel, lane, extra, act, okMsg) {
       }
       return false;
     }
+    if (channel === 'lane.finish') {
+      const pending = state.pendingFinishByTab.get(tabId);
+      state.pendingFinishByTab.delete(tabId);
+      if (pending) {
+        settleFinishedBoard(tabId, root, res, pending);
+        return true;
+      }
+    }
     if (settleBoard(tabId, root, res)) {
       state.flashMarks.add(lane.index);
       const team = state.board?.teamBranch || 'main';
@@ -4645,6 +4661,9 @@ async function runConflictable(channel, lane, extra, act, okMsg) {
         : `Merged ${lane.name} into ${team}`), 'ok');
     }
     return true;
+  } catch (e) {
+    if (channel === 'lane.finish') state.pendingFinishByTab.delete(tabId);
+    throw e;
   } finally {
     endOp(tabId, act);
   }
@@ -7722,13 +7741,52 @@ function openCommitSheet(lane) {
   ta.focus();
 }
 
+function laneHasRemoteBranch(board, branch) {
+  if (!board || !branch || branch === board.teamBranch) return false;
+  const branches = board.branches || [];
+  return branches.some((b) =>
+    (b.remote && b.short === branch) || (!b.remote && b.name === branch && b.hasRemote));
+}
+
+function settleFinishedBoard(tabId, root, res, info) {
+  if (!res) return false;
+  const warnings = Array.isArray(res.finishWarnings) ? res.finishWarnings : [];
+  if ('finishWarnings' in res) delete res.finishWarnings;
+  if (info.remove && state.changes?.kind === 'wip' && state.changes.laneIndex === info.laneIndex) {
+    state.changes = null;
+  }
+  const target = (res.lanes || []).find((l) => l.branch === info.into || l.name === info.into)
+    || (info.into === res.teamBranch ? res.lanes?.[0] : null);
+  const selectLane = target ? target.index : 0;
+  const settled = settleBoard(tabId, root, res, { selectLane });
+  if (!settled) return false;
+  const label = info.branch || info.laneName || 'lane';
+  const staged = !info.committedAfterConflict && (info.mode === 'squash' || info.mode === 'no-commit');
+  const base = `Finished ${label} → ${info.into} (${info.how})`;
+  const stagedNote = staged ? ` Commit staged changes on ${info.into}.` : '';
+  if (warnings.length) {
+    toast(`${base}, but ${warnings[0]}${stagedNote}`, 'warn', { duration: 6000 });
+  } else {
+    toast(`${base}${staged ? '.' : ''}${stagedNote}`, 'ok');
+  }
+  return true;
+}
+
 function openFinishSheet(lane) {
   const board = state.board;
-  const targets = board.lanes
-    .filter((l) => l.index !== lane.index)
-    .map((l) => {
-      const label = l.isPrimary ? `${l.name} (Protected)` : l.name;
-      const sel = l.isPrimary || l.branch === board.teamBranch ? ' selected' : '';
+  const branch = lane.branch || null;
+  const isTeam = Boolean(branch && branch === board.teamBranch);
+  const hasRemote = laneHasRemoteBranch(board, branch);
+  const targetLanes = board.lanes.filter((l) => l.index !== lane.index);
+  let defaultIdx = targetLanes.findIndex((l) => l.branch === board.teamBranch);
+  if (defaultIdx < 0) defaultIdx = targetLanes.findIndex((l) => l.isPrimary);
+  if (defaultIdx < 0) defaultIdx = 0;
+  const targets = targetLanes
+    .map((l, idx) => {
+      const label = l.isPrimary
+        ? (l.branch && l.branch !== board.teamBranch ? `${l.name} (Protected · ${l.branch})` : `${l.name} (Protected)`)
+        : l.name;
+      const sel = idx === defaultIdx ? ' selected' : '';
       return `<option value="${esc(l.branch || l.name)}"${sel}>${esc(label)}</option>`;
     })
     .join('');
@@ -7736,26 +7794,107 @@ function openFinishSheet(lane) {
     <form class="modal" role="dialog" aria-labelledby="finish-title">
       <div class="eyebrow">${iconHTML('git-merge', 'sm')}Finish lane</div>
       <h1 id="finish-title">Finish ${esc(lane.name)}</h1>
-      <p>Merge into a checkout that is already open, then stop this lane’s services and remove its worktree. Target does not have to be Protected.</p>
+      <p>Merge into an open checkout and clean up this lane. Target does not have to be Protected.</p>
       <label class="field">Merge into<select name="into" class="select mono" required>${targets}</select></label>
+      <div class="finish-target-warn" data-finish-target-warn aria-live="polite" hidden></div>
+      <div class="modal-label">Merge mode</div>
       <div class="list">
         <label class="list-row compact choice"><input type="radio" name="mode" value="merge" checked /><div class="name">Merge commit<small>Always writes a merge commit.</small></div></label>
         <label class="list-row compact choice"><input type="radio" name="mode" value="ff" /><div class="name">Fast-forward<small>Only when history is linear.</small></div></label>
         <label class="list-row compact choice"><input type="radio" name="mode" value="squash" /><div class="name">Squash<small>Stages a single commit on the target; you commit next.</small></div></label>
         <label class="list-row compact choice"><input type="radio" name="mode" value="no-commit" /><div class="name">Merge, no commit<small>Leaves the merge staged for review.</small></div></label>
       </div>
-      <label class="check"><input type="checkbox" name="remove" checked /> Remove worktree after merge</label>
+      <div class="modal-label">Cleanup</div>
+      <div class="list">
+        <label class="list-row compact choice"><input type="checkbox" name="remove" checked /><div class="name">Remove worktree<small>Stop services and delete the lane folder from disk.</small></div></label>
+        <label class="list-row compact choice"><input type="checkbox" name="deleteBranch" ${branch && !isTeam ? 'checked' : 'disabled'} /><div class="name">Delete local branch<small data-finish-local-note></small></div></label>
+        ${hasRemote ? `<label class="list-row compact choice"><input type="checkbox" name="deleteRemote" /><div class="name">Delete remote branch<small data-finish-remote-note></small></div></label>` : ''}
+      </div>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn primary" type="submit">${iconHTML('git-merge', 'sm')}Finish</button>
       </div>
     </form>`);
-  el.sheetLayer.querySelector('form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const form = e.target;
+  const form = el.sheetLayer.querySelector('form');
+  const intoSelect = form.querySelector('[name=into]');
+  const targetWarn = form.querySelector('[data-finish-target-warn]');
+  const submitBtn = form.querySelector('[type=submit]');
+  const removeInput = form.querySelector('[name=remove]');
+  const deleteBranchInput = form.querySelector('[name=deleteBranch]');
+  const localNote = form.querySelector('[data-finish-local-note]');
+  const deleteRemoteInput = form.querySelector('[name=deleteRemote]');
+  const remoteNote = form.querySelector('[data-finish-remote-note]');
+  let wantDeleteBranch = Boolean(branch && !isTeam);
+
+  const syncTargetWarn = () => {
+    const val = intoSelect?.value;
+    const t = targetLanes.find((l) => (l.branch || l.name) === val);
+    const blocked = Boolean(t?.dirty) || Boolean(t?.detached || !t?.branch);
+    if (submitBtn) submitBtn.disabled = blocked;
+    if (t?.dirty) {
+      targetWarn.textContent = `${t.name} has ${t.dirty} uncommitted file${t.dirty === 1 ? '' : 's'}. Clean it before merging.`;
+      targetWarn.hidden = false;
+    } else if (t && (t.detached || !t.branch)) {
+      targetWarn.textContent = `${t.name} is on a detached HEAD. Check out a branch there before merging.`;
+      targetWarn.hidden = false;
+    } else if (t?.isPrimary && board.teamBranch && t.branch !== board.teamBranch) {
+      targetWarn.textContent = `Protected is on ${t.branch}, not ${board.teamBranch}.`;
+      targetWarn.hidden = false;
+    } else {
+      targetWarn.hidden = true;
+      targetWarn.textContent = '';
+    }
+  };
+
+  const syncCleanup = () => {
+    const removeOn = Boolean(removeInput?.checked);
     const mode = form.querySelector('input[name=mode]:checked')?.value || 'merge';
-    const into = form.querySelector('[name=into]').value;
-    const remove = form.querySelector('[name=remove]')?.checked !== false;
+    const stagedMode = mode === 'squash' || mode === 'no-commit';
+    if (!branch || isTeam) {
+      deleteBranchInput.checked = false;
+      deleteBranchInput.disabled = true;
+      localNote.textContent = !branch ? 'No branch on detached HEAD.' : 'Team branch stays protected.';
+    } else if (!removeOn) {
+      deleteBranchInput.checked = false;
+      deleteBranchInput.disabled = true;
+      localNote.textContent = 'Requires removing the worktree first.';
+    } else {
+      deleteBranchInput.disabled = false;
+      deleteBranchInput.checked = wantDeleteBranch;
+      localNote.innerHTML = stagedMode
+        ? `Force-deletes <span class="mono">${esc(branch)}</span> (merge stays staged until committed).`
+        : `Deletes <span class="mono">${esc(branch)}</span> after removing the worktree.`;
+    }
+    if (deleteRemoteInput && remoteNote) {
+      const remoteOn = Boolean(deleteRemoteInput.checked);
+      remoteNote.innerHTML = `Deletes <span class="mono">origin/${esc(branch)}</span> from the remote. <span class="${remoteOn ? 'warn' : ''}">Cannot be undone.</span>`;
+    }
+  };
+
+  deleteBranchInput?.addEventListener('change', () => {
+    if (!deleteBranchInput.disabled) wantDeleteBranch = deleteBranchInput.checked;
+  });
+  removeInput?.addEventListener('change', syncCleanup);
+  deleteRemoteInput?.addEventListener('change', syncCleanup);
+  form.querySelectorAll('input[name=mode]').forEach((r) => r.addEventListener('change', syncCleanup));
+  intoSelect?.addEventListener('change', syncTargetWarn);
+  syncTargetWarn();
+  syncCleanup();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (submitBtn?.disabled) return;
+    if (state.busy) {
+      toast('Wait for the current operation to finish');
+      return;
+    }
+    const mode = form.querySelector('input[name=mode]:checked')?.value || 'merge';
+    const into = intoSelect.value;
+    const remove = removeInput?.checked !== false;
+    const deleteBranch = Boolean(remove && !deleteBranchInput?.disabled && deleteBranchInput?.checked);
+    const deleteRemote = Boolean(deleteRemoteInput?.checked);
+    const tabId = state.store.activeId;
+    const root = state.board?.root;
     closeSheet();
     const how = mode === 'ff'
       ? 'fast-forward'
@@ -7764,37 +7903,66 @@ function openFinishSheet(lane) {
         : mode === 'no-commit'
           ? 'merge (no commit)'
           : 'merge commit';
-    state.pendingFinish = { lanePath: lane.path, branch: lane.branch, into, remove, how };
-    const ok = await runConflictable(
-      'lane.finish',
-      lane,
-      { mode, into, remove },
-      'finish',
-      `Finished ${lane.name} → ${into} (${how})`,
-    );
-    if (ok) state.pendingFinish = null;
+    if (tabId) {
+      state.pendingFinishByTab.set(tabId, {
+        tabId,
+        root,
+        laneIndex: lane.index,
+        lanePath: lane.path,
+        laneName: lane.name,
+        branch: lane.branch,
+        into,
+        mode,
+        remove,
+        deleteBranch,
+        deleteRemote,
+        how,
+      });
+    }
+    try {
+      const ok = await runConflictable(
+        'lane.finish',
+        lane,
+        { mode, into, remove, deleteBranch, deleteRemote },
+        'finish',
+        `Finished ${lane.name} → ${into} (${how})`,
+      );
+      if (ok && tabId) state.pendingFinishByTab.delete(tabId);
+    } catch {
+      if (tabId) state.pendingFinishByTab.delete(tabId);
+    }
   });
 }
 
-async function finalizePendingFinish(tabId, root) {
-  const pending = state.pendingFinish;
-  if (!pending?.remove) {
-    state.pendingFinish = null;
-    return;
+async function finalizePendingFinish(tabId, root, { committedAfterConflict = false } = {}) {
+  const pending = state.pendingFinishByTab.get(tabId);
+  state.pendingFinishByTab.delete(tabId);
+  if (!pending || (root && pending.root && pending.root !== root)) return false;
+  const opTab = beginOp('finish', pending.branch || pending.laneName);
+  if (!opTab) {
+    toast('Wait for the current operation to finish');
+    return true;
   }
+  paintOpBusy();
   try {
-    const board = state.board;
-    const still = board?.lanes?.find((l) =>
-      pathResolveEq(l.path, pending.lanePath) || l.branch === pending.branch);
-    if (still && !still.isPrimary) {
-      if (still.running) await invoke('lane.down', ...pin(still.index));
-      const next = await invoke('lane.remove', ...pin(still.index, { force: true }));
-      if (settleBoard(tabId, root, next)) {
-        toast(`Finished ${pending.branch} → ${pending.into} (${pending.how})`, 'ok');
-      }
-    }
-  } catch { /* toasted */ }
-  state.pendingFinish = null;
+    const payload = {
+      lanePath: pending.lanePath,
+      branch: pending.branch,
+      into: pending.into,
+      mode: pending.mode,
+      remove: pending.remove,
+      deleteBranch: pending.deleteBranch,
+      deleteRemote: pending.deleteRemote,
+    };
+    const args = root ? [payload, { __root: root }] : [payload];
+    const res = await api.invoke('lane.finishCleanup', ...args);
+    settleFinishedBoard(opTab, root, res, { ...pending, committedAfterConflict });
+  } catch (e) {
+    toast(cleanIpcError(e, 'Finish cleanup failed'), 'bad');
+  } finally {
+    endOp(opTab, 'finish');
+  }
+  return true;
 }
 
 function pathResolveEq(a, b) {
@@ -7932,8 +8100,9 @@ async function openConflictSheet(lane, snapshot) {
       state.conflictRoot = null;
       closeSheet();
       if (settleBoard(tabId, root, res)) {
-        if (state.pendingFinish) await finalizePendingFinish(tabId, root);
-        else toast(editPause ? 'Rebase continued.' : 'Conflicts resolved. Continued.', 'ok');
+        const committedAfterConflict = op === 'merge' || op === 'squash';
+        const handled = await finalizePendingFinish(tabId, root, { committedAfterConflict });
+        if (!handled) toast(editPause ? 'Rebase continued.' : 'Conflicts resolved. Continued.', 'ok');
       }
     } catch { /* toasted */ }
   });
@@ -7941,7 +8110,7 @@ async function openConflictSheet(lane, snapshot) {
     try {
       const board = await invoke('lane.conflictAbort', ...pin(lane.index, croot));
       state.conflictRoot = null;
-      state.pendingFinish = null;
+      state.pendingFinishByTab.delete(tabId);
       closeSheet();
       if (settleBoard(tabId, root, board)) {
         toast(stashOp ? 'Restored pre-stash WIP. Stash entry kept.' : 'Aborted. Branch restored.', 'ok');

@@ -9,7 +9,7 @@ const ALLOWED = new Set([
   'repo.clone', 'repo.init',
   'os.pickFolder', 'os.reveal', 'os.openExternal', 'os.openEditor', 'os.openTerminal', 'os.displayPath', 'os.platform', 'os.savePatch',
   'lane.create', 'lane.remove', 'lane.commit', 'lane.stage', 'lane.unstage', 'lane.revert', 'lane.push', 'lane.pull',
-  'lane.rebase', 'lane.merge', 'lane.mergeBranch', 'lane.finish', 'lane.repair', 'lane.conflicts',
+  'lane.rebase', 'lane.merge', 'lane.mergeBranch', 'lane.finish', 'lane.finishCleanup', 'lane.repair', 'lane.conflicts',
   'lane.amend', 'lane.reset', 'lane.revertCommit', 'lane.cherryPick', 'lane.checkoutCommit',
   'lane.branchAtCommit', 'lane.copyBranch', 'lane.rebaseInteractive', 'lane.rebaseRange',
   'lane.applyHunk', 'lane.clean', 'lane.restoreFile', 'lane.pushTags', 'lane.pushAll',
