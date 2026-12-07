@@ -37,7 +37,7 @@ The remote dry run is the real pipeline minus `publish`: signed build (notarize 
 
 ## Time budget
 
-Happy path on a clean `main` is roughly **25–30 minutes** wall clock (local check ~5m + remote dry run ~9m without notarize + tag ship ~12m with notarize). If you are past ~40 minutes, you are almost certainly in **waste** (Mac queue starvation, flake fix loops, or re-running full packs after test-only fixes) — fix the waste, do not grind the happy path harder. See [references/release-cadence.md](references/release-cadence.md).
+Happy path on a clean `main` is roughly **20–25 minutes** wall clock (local check ~2m with ~1m `npm test` + remote dry run ~6m without notarize + tag ship ~9m with notarize). If you are past ~40 minutes, you are almost certainly in **waste** (Mac queue starvation, flake fix loops, or re-running full packs after test-only fixes) — fix the waste, do not grind the happy path harder. See [references/release-cadence.md](references/release-cadence.md).
 
 ## Scripts
 

@@ -9,8 +9,16 @@ export const TEAM_BRANCH_KEY = 'plenum.teamBranch';
 export const LEGACY_TEAM_BRANCH_KEY = 'overlook.teamBranch';
 /** Multi-valued: extra comparison tips for branch ahead/behind (#46). */
 export const BASELINE_KEY = 'plenum.baseline';
-export const RUN_HOME = path.join(os.homedir(), '.plenum');
-export const LEGACY_RUN_HOME = path.join(os.homedir(), '.overlook');
+/** Live homedir (respects process.env.HOME) — do not cache at import time for tests. */
+export function runHome() {
+  return path.join(os.homedir(), '.plenum');
+}
+export function legacyRunHome() {
+  return path.join(os.homedir(), '.overlook');
+}
+/** @deprecated Prefer runHome(); kept for callers that imported the constant. */
+export const RUN_HOME = runHome();
+export const LEGACY_RUN_HOME = legacyRunHome();
 
 /** Dir that holds lane.yaml - prefer `.plenum`, fall back to `.overlook`. */
 export function manifestDir(repoRoot) {
@@ -31,13 +39,15 @@ export function writeManifestDir(repoRoot) {
   return path.join(path.resolve(repoRoot), MANIFEST_DIR);
 }
 
-/** `~/.plenum/run`, migrating from `~/.overlook/run` once if needed. */
+/** `~/.plenum/run`, migrating from `~/.overlook/run` once if needed. Uses live HOME. */
 export function runDir() {
-  const neu = path.join(RUN_HOME, 'run');
-  const old = path.join(LEGACY_RUN_HOME, 'run');
+  const home = runHome();
+  const legacy = legacyRunHome();
+  const neu = path.join(home, 'run');
+  const old = path.join(legacy, 'run');
   if (!fs.existsSync(neu) && fs.existsSync(old)) {
     try {
-      fs.mkdirSync(RUN_HOME, { recursive: true });
+      fs.mkdirSync(home, { recursive: true });
       fs.renameSync(old, neu);
     } catch {
       return old;

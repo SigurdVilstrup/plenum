@@ -34,7 +34,7 @@ test('baseline backend and infra stay while borrowed, wait full grace after beco
   const events = [];
   supervisor.setStatusListener((_root, reason) => events.push(reason));
   try {
-    await withEnv({ PLENUM_IDLE_GRACE_MS: 300, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
+    await withEnv({ PLENUM_IDLE_GRACE_MS: 80, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
       const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
       assert.equal(a.state, 'ready', a.error);
       const baseKey = key(supervisor.baselineOwner(f.root), 'backend');
@@ -43,7 +43,7 @@ test('baseline backend and infra stay while borrowed, wait full grace after beco
       const infraPid = rowOf(f, infraKey).pid;
 
       // Stay alive even when running longer than grace while lane A borrows it.
-      await sleep(360);
+      await sleep(120);
       const whileUsed = await supervisor.cleanupTick(f.root);
       assert.deepEqual(whileUsed.stopped, []);
       assert.ok(alive(basePid), 'baseline stays running while A is active');
@@ -56,7 +56,7 @@ test('baseline backend and infra stay while borrowed, wait full grace after beco
       assert.ok(alive(basePid), 'must wait full grace after losing last dependent');
       assert.ok(alive(infraPid));
 
-      await sleep(360);
+      await sleep(120);
       events.length = 0;
       const afterGrace = await supervisor.cleanupTick(f.root);
       assert.deepEqual(afterGrace.stopped, [baseKey, infraKey]);
@@ -82,14 +82,14 @@ test('baseline backend and infra stay while borrowed, wait full grace after beco
 test('borrowing an idle baseline resets its idle timer; full grace applies again when B stops', async () => {
   const f = await fixture();
   try {
-    await withEnv({ PLENUM_IDLE_GRACE_MS: 350, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
+    await withEnv({ PLENUM_IDLE_GRACE_MS: 100, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
       await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
       const baseKey = key(supervisor.baselineOwner(f.root), 'backend');
       const basePid = rowOf(f, baseKey).pid;
       await supervisor.down(f.root, f.lanes.a);
 
       // Partway through grace, B starts and borrows the same baseline.
-      await sleep(180);
+      await sleep(50);
       await supervisor.cleanupTick(f.root);
       assert.ok(alive(basePid));
       const b = await supervisor.up(f.root, f.lanes.b, { resources: ['web'], wait: true });
@@ -98,19 +98,19 @@ test('borrowing an idle baseline resets its idle timer; full grace applies again
       assert.equal(rowOf(f, baseKey).idleSince, undefined, 'idleSince cleared when borrowed again');
 
       // Past original grace + more: still stays because B uses it.
-      await sleep(300);
+      await sleep(120);
       const tickWhileB = await supervisor.cleanupTick(f.root);
       assert.deepEqual(tickWhileB.stopped, []);
       assert.ok(alive(basePid));
 
-      // Now B stops: full 350ms grace starts fresh from B's stop, not accumulated with A's idle time.
+      // Now B stops: full grace starts fresh from B's stop, not accumulated with A's idle time.
       await supervisor.down(f.root, f.lanes.b);
-      await sleep(180);
+      await sleep(50);
       const tooSoon = await supervisor.cleanupTick(f.root);
       assert.deepEqual(tooSoon.stopped, []);
-      assert.ok(alive(basePid), '180ms < 350ms grace after B stopped');
+      assert.ok(alive(basePid), '50ms < 100ms grace after B stopped');
 
-      await sleep(220);
+      await sleep(80);
       const stopped = await supervisor.cleanupTick(f.root);
       assert.ok(stopped.stopped.includes(baseKey));
       assert.equal(alive(basePid), false);
@@ -123,7 +123,7 @@ test('borrowing an idle baseline resets its idle timer; full grace applies again
 test('Protected (startedBy: user) and external instances are never stopped; Protected yields long-running hints that disappear when borrowed', async () => {
   const f = await fixture();
   try {
-    await withEnv({ PLENUM_IDLE_GRACE_MS: 250, PLENUM_LONG_RUNNING_MS: 450 }, async () => {
+    await withEnv({ PLENUM_IDLE_GRACE_MS: 80, PLENUM_LONG_RUNNING_MS: 150 }, async () => {
       const prot = await supervisor.up(f.root, f.root, { wait: true });
       assert.equal(prot.state, 'ready', prot.error);
       const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
@@ -135,9 +135,9 @@ test('Protected (startedBy: user) and external instances are never stopped; Prot
       const protBackendPid = rowOf(f, protBackendKey).pid;
       const protWebPid = rowOf(f, protWebKey).pid;
 
-      // Stop A, wait past both grace (250ms) and long-running (450ms).
+      // Stop A, wait past both grace and long-running thresholds.
       await supervisor.down(f.root, f.lanes.a);
-      await sleep(500);
+      await sleep(200);
 
       const res = await supervisor.cleanupTick(f.root);
       assert.deepEqual(res.stopped, [baseKey], 'only baseline backend stops; Protected and infra stay');
@@ -175,7 +175,7 @@ test('external baseline yields idle hint with no active lanes, disappears when b
   const f = await fixture();
   let ext;
   try {
-    await withEnv({ PLENUM_IDLE_GRACE_MS: 200, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
+    await withEnv({ PLENUM_IDLE_GRACE_MS: 80, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
       const bslot = await supervisor.ensureBaselineSlot(f.root);
       ext = http.createServer((_q, s) => s.end('{}')).listen(f.port('api', bslot));
       await until(async () => !(await isPortFree(f.port('api', bslot))));
@@ -187,7 +187,7 @@ test('external baseline yields idle hint with no active lanes, disappears when b
       const infraPid = rowOf(f, infraKey).pid;
 
       await supervisor.down(f.root, f.lanes.a);
-      await sleep(250);
+      await sleep(120);
 
       const tick = await supervisor.cleanupTick(f.root);
       assert.deepEqual(tick.stopped, [], 'external baseline is never stopped and pins infra');
@@ -211,16 +211,27 @@ test('registry.notices keeps at most the last 20 entries', async () => {
   const f = await fixture();
   try {
     await withEnv({ PLENUM_IDLE_GRACE_MS: 10, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
-      for (let i = 0; i < 12; i += 1) {
-        await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
-        await supervisor.down(f.root, f.lanes.a);
-        await sleep(25);
-        await supervisor.cleanupTick(f.root);
-      }
-      // 12 cycles * 2 stopped instances (baseline::backend + infra) = 24 notices -> capped at 20.
+      await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
+      await supervisor.down(f.root, f.lanes.a);
+      // Seed 19 notices while idle instances still exist, then cleanup adds ~2 → slice(-20).
+      const data = reg(f);
+      data.notices = Array.from({ length: 19 }, (_, i) => ({
+        id: `seed-${i}`,
+        at: i,
+        kind: 'auto-stop',
+        key: `${f.root}::seed`,
+        resource: 'backend',
+        owner: f.root,
+        message: `seed ${i}`,
+      }));
+      fs.writeFileSync(supervisor.registryPathFor(f.root), JSON.stringify(data));
+      await sleep(25);
+      await supervisor.cleanupTick(f.root);
+
       const notices = reg(f).notices;
       assert.equal(notices.length, 20);
       assert.equal(supervisor.getResourceNotices(f.root).length, 20);
+      assert.ok(!notices.some((n) => n.id === 'seed-0'), 'oldest seeded notice was dropped');
     });
   } finally {
     await cleanup(f);
@@ -248,16 +259,16 @@ test('legacy manifest (no resources): cleanupTick and getResourceHints are clean
 
 test('concurrent cleanupTicks produce one notice, and concurrent up waits cleanly while cleanupTick stops an idle baseline', async () => {
   const f = await fixture({
-    stop: 'node -e "setTimeout(() => {}, 350)"',
+    stop: 'node -e "setTimeout(() => {}, 120)"',
   });
   const SUPERVISOR_URL = new URL('./supervisor.mjs', import.meta.url).href;
   try {
-    await withEnv({ PLENUM_IDLE_GRACE_MS: 120, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
+    await withEnv({ PLENUM_IDLE_GRACE_MS: 60, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
       // 1. Two concurrent cleanupTicks in-process + one cross-process only record 1 notice per stopped instance.
       await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
       const baseKey = key(supervisor.baselineOwner(f.root), 'backend');
       await supervisor.down(f.root, f.lanes.a);
-      await sleep(160);
+      await sleep(80);
 
       const script = `import(${JSON.stringify(SUPERVISOR_URL)}).then((s) => s.cleanupTick(${JSON.stringify(f.root)})).then((r) => { console.log(JSON.stringify(r)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });`;
       const other = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'], env: process.env });
@@ -272,13 +283,13 @@ test('concurrent cleanupTicks produce one notice, and concurrent up waits cleanl
       assert.equal(allStopped.filter((k) => k === baseKey).length, 1, `stopped once across 3 concurrent ticks: ${JSON.stringify([t1, t2, t3])}`);
       assert.equal(reg(f).notices.filter((n) => n.key === baseKey).length, 1, 'exactly one notice recorded');
 
-      // 2. Concurrent `up` while `cleanupTick` is mid-stop (slow 350ms stop) waits cleanly and leaves B with a live backend.
+      // 2. Concurrent `up` while `cleanupTick` is mid-stop (slow stop) waits cleanly and leaves B with a live backend.
       await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
       await supervisor.down(f.root, f.lanes.a);
-      await sleep(160);
+      await sleep(80);
 
       const cleanupPromise = supervisor.cleanupTick(f.root);
-      await sleep(50);
+      await sleep(30);
       assert.equal(supervisor.getReconcileState(f.root), null, 'cleanup claim is hidden from UI reconcile state');
       const bPromise = supervisor.up(f.root, f.lanes.b, { resources: ['web'], wait: true });
 
@@ -325,16 +336,16 @@ test('stopBaseline/stopInstance vs cleanupTick race never emits a false auto-sto
   const origServer = fs.readFileSync(srv, 'utf8');
   fs.writeFileSync(
     srv,
-    `${origServer}\nprocess.on('SIGTERM', () => { setTimeout(() => process.exit(0), 220); });\n`,
+    `${origServer}\nprocess.on('SIGTERM', () => { setTimeout(() => process.exit(0), 80); });\n`,
   );
   try {
-    await withEnv({ PLENUM_IDLE_GRACE_MS: 120, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
+    await withEnv({ PLENUM_IDLE_GRACE_MS: 60, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
       const baseKey = key(supervisor.baselineOwner(f.root), 'backend');
 
       // 1. In-process race: stopBaseline + cleanupTick when baseline is past grace -> stopBaseline wins, 0 notices.
       await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
       await supervisor.down(f.root, f.lanes.a);
-      await sleep(160);
+      await sleep(80);
       const [blRes, tickAfterBl] = await Promise.all([
         supervisor.stopBaseline(f.root, { lanes: [] }),
         supervisor.cleanupTick(f.root),
@@ -348,7 +359,7 @@ test('stopBaseline/stopInstance vs cleanupTick race never emits a false auto-sto
       const infraKey = key(f.root, 'infra');
       await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
       await supervisor.down(f.root, f.lanes.a);
-      await sleep(160);
+      await sleep(80);
       assert.equal((await supervisor.stopInstance(f.root, infraKey))?.removed, true);
       const stopPromise = supervisor.stopInstance(f.root, baseKey);
       // Wait for the claim itself — a fixed sleep is too short on slow CI runners.
@@ -371,7 +382,7 @@ test('stopBaseline/stopInstance vs cleanupTick race never emits a false auto-sto
       //    this process's exit === 0 handler must NOT delete the row before cleanupTick completes, so cleanupTick records 1 notice.
       await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
       await supervisor.down(f.root, f.lanes.a);
-      await sleep(160);
+      await sleep(80);
       const childCleanup = spawn(process.execPath, ['--input-type=module', '-e', tickScript], { stdio: ['ignore', 'pipe', 'inherit'], env: process.env });
       let out3 = '';
       childCleanup.stdout.on('data', (d) => { out3 += d; });

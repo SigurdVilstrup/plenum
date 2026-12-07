@@ -304,13 +304,13 @@ test('quit during a Start: nothing starts afterwards, no process survives, no ro
   const f = await fixture();
   try {
     // A's backend is slow to answer; B's Start queues behind A's reconcile.
-    fs.writeFileSync(path.join(f.lanes.a, 'delay-API'), '3000');
+    fs.writeFileSync(path.join(f.lanes.a, 'delay-API'), '400');
     const a = supervisor.up(f.root, f.lanes.a, { resources: ['backend', 'web'], wait: true }).catch((e) => e);
     const b = supervisor.up(f.root, f.lanes.b, { resources: ['backend', 'web'], wait: true }).catch((e) => e);
     await until(() => supervisor.getInstances(f.root)[supervisor.instanceKey(f.lanes.a, 'backend')]?.state === 'starting');
     await supervisor.stopAll();
     await Promise.all([a, b]);
-    await sleep(800);
+    await sleep(450);
     const survivors = spawnedPids(f).filter((p) => alive(p.pid));
     assert.deepEqual(survivors, [], 'every instance process this runtime started is gone');
     const after = reg(f);
@@ -381,7 +381,7 @@ test('instance hardening: write failure after spawn kills the child; failing sto
 test('Stop during a slow borrowed start: the lane web never starts and no failure row is written', async () => {
   const f = await fixture();
   try {
-    fs.writeFileSync(path.join(f.root, 'delay-API'), '1500'); // the baseline backend answers after 1.5 s
+    fs.writeFileSync(path.join(f.root, 'delay-API'), '350'); // baseline backend answers after a short delay
     const upP = supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
     const baseKey = supervisor.instanceKey(supervisor.baselineOwner(f.root), 'backend');
     await until(() => supervisor.getInstances(f.root)[baseKey]?.state === 'starting');
@@ -390,7 +390,7 @@ test('Stop during a slow borrowed start: the lane web never starts and no failur
     const res = await upP;
     assert.equal(res.state, 'stopped');
     assert.equal(res.stopped, true);
-    await sleep(800);
+    await sleep(450);
     assert.equal(spawnedPids(f).filter((p) => p.name === 'WEB').length, 0, "A's web never started");
     assert.equal(supervisor.getInstances(f.root)[supervisor.instanceKey(f.lanes.a, 'web')], undefined);
     assert.equal(reg(f).lanes?.[f.lanes.a], undefined, 'no failure row');
@@ -404,7 +404,7 @@ test('Stop during a slow borrowed start: the lane web never starts and no failur
 test('Stop during an owned instance readiness wait leaves no failed row and no process', async () => {
   const f = await fixture();
   try {
-    fs.writeFileSync(path.join(f.lanes.a, 'delay-API'), '1500'); // A's own backend answers after 1.5 s
+    fs.writeFileSync(path.join(f.lanes.a, 'delay-API'), '350'); // A's own backend answers after a short delay
     const upP = supervisor.up(f.root, f.lanes.a, { resources: ['backend', 'web'], wait: true });
     const key = supervisor.instanceKey(f.lanes.a, 'backend');
     await until(() => supervisor.getInstances(f.root)[key]?.state === 'starting');
@@ -412,7 +412,7 @@ test('Stop during an owned instance readiness wait leaves no failed row and no p
     await supervisor.down(f.root, f.lanes.a);
     const res = await upP;
     assert.equal(res.state, 'stopped');
-    await sleep(800);
+    await sleep(450);
     assert.equal(alive(pid), false);
     assert.equal(spawnedPids(f).filter((p) => p.name === 'WEB').length, 0, 'web never started');
     assert.equal(Object.keys(supervisor.getInstances(f.root)).filter((k) => k.startsWith(`${f.lanes.a}::`)).length, 0);
@@ -487,7 +487,7 @@ test('a failed re-Start tears down only what it started: the healthy web keeps r
 test('an aborted Start never stops what a newer Start of the same lane launched; stop runs once', async () => {
   const f = await fixture({ cache: true });
   try {
-    fs.writeFileSync(path.join(f.root, 'delay-API'), '3000'); // the borrowed baseline backend is slow
+    fs.writeFileSync(path.join(f.root, 'delay-API'), '400'); // borrowed baseline backend is slow enough to race
     const cacheKey = supervisor.instanceKey(f.lanes.a, 'cache');
     const baseKey = supervisor.instanceKey(supervisor.baselineOwner(f.root), 'backend');
     const call1 = supervisor.up(f.root, f.lanes.a, { resources: ['cache', 'web'], wait: true });
@@ -520,7 +520,7 @@ test('an aborted Start never stops what a newer Start of the same lane launched;
 test('Stop then an immediate Start during an owned slow readiness: 2 spawns, stop once, the new instance survives', async () => {
   const f = await fixture({ cache: true });
   try {
-    fs.writeFileSync(path.join(f.lanes.a, 'delay-CACHE'), '3000'); // A's own cache answers after 3 s
+    fs.writeFileSync(path.join(f.lanes.a, 'delay-CACHE'), '400'); // A's own cache answers after a short delay
     const cacheKey = supervisor.instanceKey(f.lanes.a, 'cache');
     const call1 = supervisor.up(f.root, f.lanes.a, { resources: ['cache'], wait: true });
     await until(() => supervisor.getInstances(f.root)[cacheKey]?.state === 'starting');

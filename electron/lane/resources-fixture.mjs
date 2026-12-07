@@ -78,7 +78,11 @@ export function recipe(base, { cycle = false, stop = '', cache = false, root = '
 }
 
 export async function fixture(opts = {}) {
-  const base = 21000 + Math.floor(Math.random() * 17000);
+  // Spread bases so parallel test-file processes rarely collide (slots×100 + expose span ~800).
+  const stride = 800;
+  const base = 20000
+    + ((process.pid * 17 + Math.floor(Math.random() * 1000)) % 40) * stride
+    + Math.floor(Math.random() * 40);
   const root = supervisor.canonicalPath(fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-rup-z-')));
   sh(['init', '-b', 'main', root]);
   sh(['config', 'user.email', 't@e.com'], root);

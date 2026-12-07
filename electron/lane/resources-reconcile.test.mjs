@@ -330,14 +330,14 @@ test('a reconcile left by a dead process does not block; getReconcileState hides
 test('heartbeat: a long step keeps the claim; a live holder that stopped beating is taken over', async () => {
   const f = await fixture();
   const env = { stale: process.env.PLENUM_RECONCILE_STALE_MS, beat: process.env.PLENUM_RECONCILE_HEARTBEAT_MS };
-  process.env.PLENUM_RECONCILE_STALE_MS = '500';
-  process.env.PLENUM_RECONCILE_HEARTBEAT_MS = '100';
+  process.env.PLENUM_RECONCILE_STALE_MS = '200';
+  process.env.PLENUM_RECONCILE_HEARTBEAT_MS = '50';
   let sleeper;
   let other;
   let done = false;
   try {
     await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
-    fs.writeFileSync(path.join(f.lanes.a, 'delay-API'), '2000'); // one step far longer than the stale time
+    fs.writeFileSync(path.join(f.lanes.a, 'delay-API'), '450'); // longer than stale window, short enough for CI
     await supervisor.setSelection(f.root, f.lanes.a, ['backend', 'web']);
     const mine = supervisor.reconcile(f.root, { reason: 'long' });
     await until(() => supervisor.getReconcileState(f.root)?.steps.some((s) => s.state === 'running'));
