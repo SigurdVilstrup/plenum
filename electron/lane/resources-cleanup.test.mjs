@@ -348,7 +348,8 @@ test('stopBaseline/stopInstance vs cleanupTick race never emits a false auto-sto
       await supervisor.down(f.root, f.lanes.a);
       await sleep(160);
       const stopPromise = supervisor.stopInstance(f.root, baseKey);
-      await sleep(30); // let stopInstance claim `stopping` while stopPidTree waits 220ms
+      // Wait for the claim itself — a fixed sleep is too short on slow CI runners.
+      await until(() => Boolean(rowOf(f, baseKey)?.stopping));
       const tickScript = `import(${JSON.stringify(SUPERVISOR_URL)}).then((s) => s.cleanupTick(${JSON.stringify(f.root)})).then((r) => { console.log(JSON.stringify(r)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });`;
       const childTick = spawn(process.execPath, ['--input-type=module', '-e', tickScript], { stdio: ['ignore', 'pipe', 'inherit'], env: process.env });
       let tickOut = '';

@@ -525,6 +525,8 @@ test('Stop then an immediate Start during an owned slow readiness: 2 spawns, sto
     const call1 = supervisor.up(f.root, f.lanes.a, { resources: ['cache'], wait: true });
     await until(() => supervisor.getInstances(f.root)[cacheKey]?.state === 'starting');
     const pid1 = supervisor.getInstances(f.root)[cacheKey].pid;
+    // Wait until node has written PIDFILE — state=starting can land on the shell pid before exec.
+    await until(() => spawnedPids(f).some((p) => p.name === 'CACHE'));
     await supervisor.down(f.root, f.lanes.a);
     const call2 = supervisor.up(f.root, f.lanes.a, { resources: ['cache'], wait: true }); // immediately
     const r1 = await call1;
