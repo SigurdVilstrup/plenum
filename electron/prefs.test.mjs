@@ -223,3 +223,37 @@ test('resourcesBudgetBytes and showLaneResources default and sanitize', () => {
   assert.equal(setPrefs({ resourcesBudgetBytes: null, showLaneResources: false }, dir).resourcesBudgetBytes, null);
   assert.equal(getPrefs(dir).showLaneResources, false);
 });
+
+test('repoOverrides sanitizes statsGroups and preserves lanesFolder', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  const p1 = setPrefs({
+    repoOverrides: {
+      '/tmp/repo': {
+        lanesFolder: '.lanes',
+        statsGroups: [
+          { name: '  Sigurd  ', keys: ['Sigurd@Work.com', 'sigurd@work.com', 'sigurd@home.com', ''] },
+          { name: '   ', keys: ['a@x.com', 'b@x.com'] },
+          { name: 'Solo', keys: ['solo@x.com'] },
+          { name: 'Overlap', keys: ['sigurd@home.com', 'other@x.com'] },
+          { name: 'Two', keys: ['x@x.com', 'y@x.com'] },
+        ],
+      },
+      '/tmp/empty': { statsGroups: [{ name: 'Bad', keys: ['only-one'] }] },
+    },
+  }, dir);
+  assert.deepEqual(p1.repoOverrides['/tmp/repo'], {
+    lanesFolder: '.lanes',
+    statsGroups: [
+      { name: 'Sigurd', keys: ['sigurd@work.com', 'sigurd@home.com'] },
+      { name: 'Two', keys: ['x@x.com', 'y@x.com'] },
+    ],
+  });
+  assert.equal('/tmp/empty' in p1.repoOverrides, false);
+
+  const p2 = setPrefs({
+    repoOverrides: {
+      '/tmp/repo': { lanesFolder: '.lanes' },
+    },
+  }, dir);
+  assert.deepEqual(p2.repoOverrides['/tmp/repo'], { lanesFolder: '.lanes' });
+});

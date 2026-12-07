@@ -121,6 +121,32 @@ export function getPrefs(userDataDir) {
   return merged;
 }
 
+/** Normalize local Statistics identity-merge groups: non-empty name, disjoint >= 2 lowercase keys. */
+export function sanitizeStatsGroups(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of raw) {
+    if (out.length >= 50) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const name = String(entry.name || '').trim().slice(0, 120);
+    if (!name || !Array.isArray(entry.keys)) continue;
+    const keys = [];
+    const local = new Set();
+    for (const k of entry.keys) {
+      if (keys.length >= 40) break;
+      const norm = String(k || '').trim().toLowerCase().slice(0, 200);
+      if (!norm || seen.has(norm) || local.has(norm)) continue;
+      local.add(norm);
+      keys.push(norm);
+    }
+    if (keys.length < 2) continue;
+    for (const k of keys) seen.add(k);
+    out.push({ name, keys });
+  }
+  return out;
+}
+
 /** Keep only known keys with valid values; drop the rest silently. */
 function sanitize(partial) {
   const out = {};
@@ -147,6 +173,8 @@ function sanitize(partial) {
         if (!o || typeof o !== 'object') continue;
         const row = {};
         if (typeof o.lanesFolder === 'string' && o.lanesFolder.trim()) row.lanesFolder = o.lanesFolder.trim();
+        const groups = sanitizeStatsGroups(o.statsGroups);
+        if (groups.length) row.statsGroups = groups;
         if (Object.keys(row).length) out[k][root] = row;
       }
     } else if (k === 'graphColumns') {

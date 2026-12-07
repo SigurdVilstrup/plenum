@@ -1,65 +1,71 @@
-# Feature plan: tab-polish
+# Feature plan: stats-combine-users
 
 ## Goal
 
-Polish repo tabs in the titlebar: add close (`x`) buttons to normal repo tabs, separate double-click inline rename from right-click `Edit…` (name + icon) and `Set Icon…` (icon picker), and upgrade the auto icon-finder to fall back to the repo image scanner and auto-pick the best 1:1 (`square`) image with `glyph`, `icon`, `logo`, `brand`, `favicon`, `mark`, or `symbol` in the name.
+Update Settings → Statistics so "Who writes the most code" lists all contributors (removing the 12-person cap) with each contributor's commit email visible, and lets users combine multiple git identities into one person (and split them back) stored locally in Plenum preferences without modifying `.mailmap` or any repository files.
 
 ## User-visible behavior
 
-- **Close (`x`) on repo tabs:**
-  - Every repo tab renders a `.close` control (`x` icon, matching `New Tab`), visible on hover, on the active tab, and on keyboard focus (`:focus-visible`).
-  - Clicking `x` (or middle-clicking the tab) closes that tab (with existing `Closed <title> · ⌘Z to undo` toast). Rapid clicks or double-clicks on `x` do not trigger tab rename.
-- **Double-click to rename:**
-  - Double-clicking a repo tab opens inline rename only (`<input>` inside `.tab.renaming`, pre-selected, `Enter` saves, `Escape` cancels, clicking outside saves) without opening the icon picker popover.
-- **Right-click context menu (`Edit…`, `Set Icon…`, `Close Tab`):**
-  - `Rename…` becomes `Edit…` (`pencil-simple`), opening the combined inline name input + icon picker popover.
-  - `Set Icon…` (`globe-simple`, matching the Tab icon sheet eyebrow) opens the icon picker popover anchored below the tab without replacing the tab title with a text input. Clicking `Auto` or a preset icon applies immediately via `tabs.setIcon` with undo toast and closes the popover; clicking `Choose image from repo…` opens the repo image picker sheet (`openTabImageSheet`).
-  - `Close Tab` (`x`, danger) remains after a separator.
-  - Settings → Repo favicons copy updates to match (`Double-click a tab to rename, or right-click to edit name or icon`).
-- **Auto icon-finder (`electron/repo-favicon.mjs` & `electron/tabs.mjs`):**
-  - Fast path: keep checking explicit `CANDIDATES` (`favicon.*`, `apple-touch-icon.*` at repo root and common web folders) first.
-  - Fallback scan: when `CANDIDATES` finds nothing, walk the repo (respecting `SKIP_DIRS`, dot-dirs, symlink containment, `PICK_DEPTH = 5`, `PICK_MAX = 300`) and look at suggested images matching `favicon|glyph|icon|logo|brand|mark|symbol|app[-_]?icon` whose natural dimensions are **1:1 square** (`width > 0 && height > 0 && max/min <= 1.05`).
-  - Dimension parsing (pure Node, zero external deps): PNG (`IHDR`), JPEG (`SOF`), WebP (`VP8`/`VP8L`/`VP8X`), ICO (directory entries), SVG (`viewBox` or numeric `width`/`height` on root `<svg>`, rejecting `display:none` / sprite sheets without dimensions like `app/icons.svg`).
-  - Ranking refinements: bonus for repo-name match (`repoDirName` in path/name), penalty for docs/test/fixture/screenshot folders and unrelated third-party brand marks (e.g., `github-mark.svg`, `twitter-icon.svg`) unless matching the repo name, slight preference for SVG/small crisp assets.
-  - Storage: `readRepoFaviconDataUrl(repoRoot)` returns a `data:` URL for `<= 64 KB` matches; `findRepoAutoFavicon(repoRoot)` (used by `tabs.mjs`) stores `data:` when `<= 64 KB` or `faviconRel` (hydrated via `plenum-img://`) when `> 64 KB` and `<= 2 MB` in `PICK_EXTS`, keeping `tabs.json` slim while still finding high-res 1:1 PNG logos.
+- **All contributors shown with emails:**
+  - `computeStats()` returns every contributor in the selected scope (`Team tip` or `All branches`), sorted by lines changed (`added + deleted` descending, then `commits` descending, then name).
+  - The "Contributors" summary fact reflects the total number of (post-combine) contributors instead of capping at 12.
+  - Each row in "Who writes the most code" displays the contributor's display name, commit email(s) in monospace (or `No email` when a commit has no email), commit count + `% with an agent`, progress bar, and `+added −deleted` line counts.
+  - Rows with multiple combined identities show the combined email list (truncated cleanly with a tooltip listing every email) and a `Split` action to undo the merge.
+- **Combining contributors locally:**
+  - The "Who writes the most code" section header updates its subtitle (no longer tells users to write a `.mailmap`; explains local combining) and offers a `Combine` toggle button when there are 2+ contributors.
+  - Clicking `Combine` enters inline selection mode: checkboxes appear on contributor rows, clicking any row (or its checkbox) toggles selection, and an inline action bar above the list lets the user set the combined display name (defaulting to the highest-commit selected contributor's name, editable via a text input) and click `Combine` (enabled once 2+ rows are selected) or `Cancel`.
+  - Submitting saves the group under `repoOverrides[root].statsGroups` in Plenum `prefs.json` and reloads Statistics. Both `Who writes the most code`, `Contributors` count, and `Hall of fame` awards (including `Your titles` email matching) immediately reflect the combined identities.
+  - Selecting an already-combined row and another row flattens them cleanly into one group.
+  - Clicking `Split` on a combined row removes that group from `repoOverrides[root].statsGroups` and reloads Statistics.
+- **Empty / edge states:**
+  - When a repo has 0 commits, existing empty state stays unchanged.
+  - When a repo has only 1 contributor (and no active saved groups), `Combine` is hidden.
+  - Long names or long lists of combined emails truncate with ellipsis and expose full values in `title` attributes.
+  - Pressing `Escape` while in Combine mode (when focus is in the combine bar/list) cancels Combine mode cleanly.
 
 ## Scope
 
 | In | Out |
 | --- | --- |
-| Close button (`x`) and middle-click close on repo tabs | Drag-to-detach tabs into new windows |
-| Double-click inline rename; right-click `Edit…` & `Set Icon…` | Custom icon upload from outside the repo |
-| Pure-Node 1:1 dimension parser + smart fallback auto-finder | Adding native image-processing npm dependencies |
-| Unit tests (`electron/repo-favicon.test.mjs`, `electron/tabs.test.mjs` if pure/mockable) and adding `repo-favicon.test.mjs` to `npm test` | Changing `listRepoImages` manual picker to hide non-1:1 images |
+| Remove 12-contributor cap in `computeStats` | Creating or editing `.mailmap` files in the repo |
+| Show commit email(s) on every contributor row | Editing author names/emails in git history |
+| Local per-repo contributor groups in `prefs.mjs` (`repoOverrides[root].statsGroups`) | Cross-repo global author merging |
+| Combine / Split UI inside Settings → Statistics | Virtualized scrolling for 10,000+ authors |
+| Accurate `Contributors` count & Hall of Fame award aggregation across combined identities | Changes to git graph author column |
 
 ## Touch list
 
-- `app/main.js` — add `.close` + `dblclick` + `auxclick` to repo tabs in `paintTabs()`; update `openCtxMenu()` (`Edit…`, `Set Icon…`, `Close Tab`); refactor `openRename()` into `openTabEdit(tab, anchor, { mode: 'both' | 'rename' | 'icon' })`; update Settings → Repo favicons copy.
-- `app/styles/app.css` — remove `.tab .close { display: none !important; }` and `.tab.new-tab .close` override; refine `.window.app .titlebar .tab` right padding and `.tab .close` visibility (`opacity: 0`, `1` on `:hover`, `.active`, `:focus-visible`).
-- `electron/repo-favicon.mjs` — add `readImageDimensions` / `isSquareImage`, improved `imageNameScore` (repo-name bonus, third-party/docs penalties), `findRepoAutoFavicon(repoRoot)`, and fallback in `readRepoFaviconDataUrl(repoRoot)`.
-- `electron/tabs.mjs` — use `findRepoAutoFavicon(tab.path)` in `applyFavicon()` and `setTabIcon(tab, 'auto')`.
-- `electron/repo-favicon.test.mjs` & `package.json` — add tests for 1:1 PNG/JPEG/SVG/ICO dimension detection, rejecting wide wordmarks & SVG sprite sheets, picking repo square logo/glyph/brand fallback, repo-name vs third-party ranking, and include `electron/repo-favicon.test.mjs` in `npm test`.
+- `electron/prefs.mjs` — sanitize and persist `repoOverrides[root].statsGroups` (`[{ name, keys }]`, deduplicated, >= 2 non-empty lowercase keys per group, trimmed name).
+- `electron/git/stats.mjs` — accept `groups` in `computeStats` and `loadStats`, build raw-to-group lookup, aggregate stats + `emails` + `identities` + `groupKeys`, return all people (no 12-row slice), return `root: top` from `loadStats`, include `emails` on person awards.
+- `electron/main.mjs` — pass `repoOverrides?.[top]?.statsGroups` into `loadStats` inside `stats.get` handler.
+- `app/main.js` — update `awardIsMine` for `a.emails`, update `statsPageHTML` & `bindStats` for full contributor list with emails, Combine selection mode + inline combine bar, and Split action.
+- `app/styles/mock.css` — styling for `.stat-person` row layout (email subline, wider name column, selection checkbox, `.stat-combine-bar`, `.stat-split-btn`) matching `docs/design.md`.
+- `electron/prefs.test.mjs`, `electron/git/stats.test.mjs` — unit tests for `statsGroups` sanitization, `computeStats` returning >12 people, group merging, award aggregation across merged emails, and `loadStats` with `groups`.
 
 ## Risks
 
 - **Regressions:**
-  - `paintTabs()` rebuilding DOM nodes on first click would swallow `dblclick`: currently when `sig` is unchanged, `paintTabs()` toggles `.active` in place. Ensure `close` click/dblclick/mousedown stop propagation, and `newTabActive` transition doesn't interfere with active tab double-click.
-  - Existing `repo-favicon.test.mjs` tests use minimal synthetic buffers (`Buffer.from([0, 0, 1, 0])` for `favicon.ico`, `<svg xmlns="..."/>` for `public/favicon.svg`) and expect `listRepoImages` to have no size/square filter. Keep `CANDIDATES` check first and keep `listRepoImages` unfiltered.
-  - `tabs.refreshFavicons` runs synchronously on startup: only parse dimensions for files matching `SUGGEST_RE` (and read only headers / first 8 KB), keeping startup fast.
-- **Lane / protected assumptions:** All work stays on `feat/tab-polish`.
+  - `app/main.js:9872` mutates `repoOverrides[root]` when saving `lanesFolder`: verify it preserves `statsGroups` and only deletes `ov[root]` when no override keys remain (it uses `{ ...ov[root] }` and `!Object.keys(ov[root]).length`, so it stays safe).
+  - Empty-email commits: raw key must distinguish `email` from `name` (`c.email ? c.email.trim().toLowerCase() : 'name:' + ...`) so an empty-email author name cannot collide with an email address.
+  - Stale `statsView` state when switching tabs or scope (`protected` vs `all`): reset `statsView.combining` and `statsView.selected` on repo switch or after combine/split.
+- **Lane / protected assumptions:** All work stays on `feat/stats-combine-users`.
 - **MCP / CLI surface:** None touched.
 
 ## Verify
 
-- [x] Manual UI walk (live CDP Electron window on Plenum + brand repo): verified `x` on hover/active/focus-visible, close + undo toast, double-click inline rename (including on inactive tab & post-rename stale-closure check), right-click `Edit…` (both), right-click `Set Icon…` (icon-only popover + Escape), and auto-detected 1:1 icons on repos without root `favicon.ico`.
-- [x] `npm test` (795/795 passing) and `avoid-ai-design/detect.mjs` (0 findings in changed lines)
-- [x] UX edge cases: closing tab with in-flight guard, double-clicking inactive tab, `Set Icon…` escape/outside-click dismissal & viewport clamping, symlinked parent dir containment.
-- [x] Subagent UI, UX, and technical reviews on plan and implementation.
+- [ ] `npm test` (including new tests in `electron/prefs.test.mjs` and `electron/git/stats.test.mjs`)
+- [ ] `node .agents/skills/plenum-dev/scripts/feature-check.mjs 2`
+- [ ] Subagent UI, UX, and technical plan reviews & implementation reviews
+- [ ] Manual visual pass in running Electron UI: open Statistics on a repo with multiple identities, verify all contributors + emails render, combine two identities, verify counts & awards update, split them back, verify clean restore.
 
 ## Plan review decisions (UI / UX / technical)
 
-- **`paintTabs()` DOM reuse & `dblclick` safety:** Remove `newTabActive` (`N1`/`N0`) from `tabsRenderSignature()` and count `state.newTab ? 1 : 0` in the `existing.length` check so switching from New Tab or an inactive tab toggles `.active` in place without destroying the `<button class="tab">` before `dblclick` fires. Preserve any `.tab.renaming` node during in-place updates so async `board.get` completions do not clobber an active inline rename.
-- **`.close` keyboard access, drag/dblclick isolation, & double-close guard:** Give `.close` on both repo tabs and `newTabPill()` `tabindex="0"` + `Enter`/`Space` handling and add `.tab:focus-visible .close, .tab .close:focus-visible { opacity: 1; }`. Stop `mousedown`, `click`, and `dblclick` propagation on `.close`, ignore `.close` targets in `dragstart` and `dblclick` on `.tab`, and guard `closeTab(tab)` with an in-flight `closingTabIds` `Set`.
-- **`Set Icon…` (`mode: 'icon'`) keyboard focus, `Escape`, cleanup & clamping:** Add `document` `Escape` dismissal, central listener cleanup whenever `.rename-pop` closes or is replaced, initial focus on the active/first `.icon-grid` button in `mode: 'icon'`, no-op close when clicking the already-active tile, and horizontal viewport clamping in `placePop()`.
-- **Settings copy & `docs/icons.md`:** Update both the subtitle and description of Settings → Repo favicons (`app/main.js:8101`), and add `Set tab icon | globe-simple` to `docs/icons.md`.
-- **Dimension parsers, symlink safety, & startup speed:** Parse PNG `IHDR`, JPEG marker segments (skipping >8 KB APP/EXIF segments cleanly to reach `SOF0`–`SOF3`), WebP (`VP8`/`VP8L`/`VP8X`), ICO (`type === 1`, `0 -> 256`), and comment-stripped root `<svg>` (`viewBox` / numeric `width`+`height`, rejecting `display:none` / `hidden` / unmeasured sprite sheets). Canonicalize `realRoot = fs.realpathSync(root)` and fix `underRoot` + `isPathUnderRepos`. Bound the auto-scan (`MAX_WALK_ENTRIES = 2000`, `SUGGEST_RE` filtering before candidate cap) and in `applyFavicon` skip re-walking when a tab already has a valid `favicon` or `faviconRel` unless forced. Keep `readRepoFaviconDataUrl` at `<= 64 KB` and `findRepoAutoFavicon` storing `faviconRel` (for `PICK_EXTS` `<= 2 MB`). Include `electron/repo-favicon.test.mjs` in `npm test`.
+- **Preserve `statsGroups` & `lanesFolder` on partial deletes (`app/main.js:9875`):** Update `data-lanes-root` change handler to delete only `lanesFolder` and delete `ov[root]` only when empty; do the same when removing the last `statsGroups` entry.
+- **Standardize `overrideRoot` key (`electron/main.mjs`, `electron/git/stats.mjs`, `app/main.js`):** Return `root: top` from `loadStats`, look up `prefs.repoOverrides?.[top]?.statsGroups || prefs.repoOverrides?.[repo]?.statsGroups`, and store `overrideRoot: data.root` on `statsView.data` without clobbering it with `tab.path`.
+- **Two-line compact row with aligned `Split` column (`app/main.js`, `app/styles/mock.css`):** Keep `.stat-person` compact at 2 lines (Line 1: name + inline monospace email + optional merged badge; Line 2: commits + `% with an agent`) with `minmax(240px, 1.4fr)` and `min-width: 0` ellipsis truncation, plus a consistent trailing column for `Split`.
+- **Sticky combine bar, single `Combine` button, and `Escape` handling (`app/main.js`):** Hide header `Combine` toggle and per-row `Split` buttons while `statsView.combining` is true; make `.stat-combine-bar` sticky; update name input in-place without rebuilding DOM; handle `statsView.combining` in the global `Escape` handler before `closeSettings()`.
+- **Scope-switching & 1-contributor edge cases:** Show `Split` whenever `p.groupKeys?.length >= 2` (even if only 1 identity has commits in `Team tip`), union `p.groupKeys` when combining an already-merged row so off-scope keys are never dropped, hide header `Combine` when `s.people.length < 2`, and disable submit/split while `statsView.saving || statsView.loading`.
+
+## Open questions
+
+- None.

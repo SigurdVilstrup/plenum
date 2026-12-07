@@ -9870,9 +9870,16 @@ function bindRepos(root) {
   }));
   root.querySelectorAll('[data-lanes-root]').forEach((n) => n.addEventListener('change', () => {
     const ov = { ...state.prefs.repoOverrides };
+    const key = n.dataset.lanesRoot;
     const v = n.value.trim();
-    if (v) ov[n.dataset.lanesRoot] = { ...ov[n.dataset.lanesRoot], lanesFolder: v };
-    else delete ov[n.dataset.lanesRoot];
+    if (v) {
+      ov[key] = { ...ov[key], lanesFolder: v };
+    } else if (ov[key]) {
+      const next = { ...ov[key] };
+      delete next.lanesFolder;
+      if (Object.keys(next).length) ov[key] = next;
+      else delete ov[key];
+    }
     setPref({ repoOverrides: ov }, false).catch(() => {});
   }));
   root.querySelectorAll('[data-team-root]').forEach((n) => n.addEventListener('change', async () => {
@@ -9891,25 +9898,108 @@ function bindRepos(root) {
 /** Agents page view-only bits: preview lines and restart notes per client, and the PATH command. */
 const agentsView = { lines: {}, restart: {}, linkCmd: '' };
 
-/* Statistics: read-only numbers from git history (electron/git/stats.mjs). */
-const statsView = { scope: 'protected', data: null, root: null, loading: false, fameCatsOpen: false };
+/* Statistics: read-only numbers from git history (electron/git/stats.mjs), plus local identity grouping. */
+const statsView = {
+  scope: 'protected',
+  data: null,
+  root: null,
+  loading: false,
+  saving: false,
+  error: null,
+  seq: 0,
+  fameCatsOpen: false,
+  combining: false,
+  selected: new Set(),
+  combineName: '',
+  combineNameEdited: false,
+};
+
+function resetStatsCombine() {
+  statsView.combining = false;
+  statsView.selected.clear();
+  statsView.combineName = '';
+  statsView.combineNameEdited = false;
+}
+
+function cancelStatsCombine() {
+  if (!statsView.combining) return;
+  resetStatsCombine();
+  rerenderStats();
+}
+
+function statsOverrideRoot() {
+  return statsView.data?.overrideRoot || state.repoBoards.get(activeTab()?.path)?.root || activeTab()?.path || '';
+}
+
+function defaultCombinedName(s, selected) {
+  let best = null;
+  for (const p of s?.people || []) {
+    if (!selected.has(p.key)) continue;
+    if (!best || p.commits > best.commits || (p.commits === best.commits && (p.added + p.deleted) > (best.added + best.deleted))) {
+      best = p;
+    }
+  }
+  return best?.name || '';
+}
+
+async function saveStatsGroups(nextGroups) {
+  const rootKey = statsOverrideRoot();
+  if (!rootKey) return;
+  const ov = { ...state.prefs.repoOverrides };
+  const cur = { ...(ov[rootKey] || {}) };
+  if (nextGroups.length) cur.statsGroups = nextGroups;
+  else delete cur.statsGroups;
+  if (Object.keys(cur).length) ov[rootKey] = cur;
+  else delete ov[rootKey];
+  statsView.saving = true;
+  rerenderStats();
+  try {
+    await setPref({ repoOverrides: ov }, false);
+    resetStatsCombine();
+    await loadStats();
+  } catch (e) {
+    toast(cleanIpcError(e, 'Couldn’t update combined identities.'), 'bad');
+  } finally {
+    if (statsView.saving) {
+      statsView.saving = false;
+      rerenderStats();
+    }
+  }
+}
 
 async function loadStats() {
   const tab = activeTab();
   if (!tab) return;
-  statsView.root = tab.path;
+  const path = tab.path;
+  const scope = statsView.scope;
+  const seq = ++statsView.seq;
+  const switching = statsView.data?.root !== path || statsView.data?.scope !== scope;
+  statsView.root = path;
   statsView.loading = true;
-  if (statsView.data?.root !== tab.path) statsView.data = null;
+  if (switching) {
+    statsView.data = null;
+    statsView.error = null;
+    resetStatsCombine();
+  }
   if (!state.identity) {
     try { state.identity = await invoke('git.identity.get'); } catch { /* leave prior */ }
   }
   rerenderStats();
   try {
-    const data = await invoke('stats.get', tab.path, statsView.scope);
-    if (statsView.root === tab.path) statsView.data = { ...data, root: tab.path };
-  } catch { statsView.data = null; /* toasted */ }
-  statsView.loading = false;
-  rerenderStats();
+    const data = await invoke('stats.get', path, scope);
+    if (statsView.seq !== seq || statsView.root !== path) return;
+    statsView.data = { ...data, overrideRoot: data.root, root: path };
+    statsView.error = null;
+  } catch (e) {
+    if (statsView.seq !== seq || statsView.root !== path) return;
+    statsView.error = cleanIpcError(e, 'Couldn’t load statistics.');
+    if (switching) statsView.data = null;
+  } finally {
+    if (statsView.seq === seq) {
+      statsView.loading = false;
+      rerenderStats();
+    }
+  }
 }
 
 function rerenderStats() {
@@ -9919,10 +10009,42 @@ function rerenderStats() {
   el.settingsBody.scrollTop = top;
 }
 
+function syncCombineBarState(root) {
+  const applyBtn = root.querySelector('[data-stats-combine-apply]');
+  if (!applyBtn) return;
+  const count = statsView.selected.size;
+  applyBtn.disabled = count < 2 || !statsView.combineName.trim() || statsView.saving || statsView.loading;
+}
+
+function toggleStatsPerson(root, key, restoreFocus = false) {
+  if (!key || statsView.saving || statsView.loading) return;
+  const keepNameFocus = document.activeElement?.matches?.('[data-stats-combine-name]');
+  if (statsView.selected.has(key)) statsView.selected.delete(key);
+  else statsView.selected.add(key);
+  if (!statsView.combineNameEdited) {
+    statsView.combineName = defaultCombinedName(statsView.data, statsView.selected);
+  }
+  rerenderStats();
+  if (keepNameFocus) {
+    const input = el.settingsBody.querySelector('[data-stats-combine-name]');
+    if (input) {
+      input.focus();
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    }
+  } else if (restoreFocus) {
+    el.settingsBody.querySelector(`[data-stats-person-check="${CSS.escape(key)}"]`)?.focus();
+  }
+}
+
 function bindStats(root) {
+  root.querySelector('[data-stats-retry]')?.addEventListener('click', () => {
+    loadStats();
+  });
   root.querySelectorAll('[data-stats-scope]').forEach((b) => b.addEventListener('click', () => {
     if (statsView.scope === b.dataset.statsScope) return;
     statsView.scope = b.dataset.statsScope;
+    resetStatsCombine();
     loadStats();
   }));
   root.querySelectorAll('[data-stats-fame]').forEach((b) => b.addEventListener('click', () => {
@@ -9943,6 +10065,73 @@ function bindStats(root) {
       else cur.add(id);
       setPref({ statsFameCategories: normalizeFameCategories([...cur]) });
       rerenderStats();
+    });
+  });
+  root.querySelector('[data-stats-combine-start]')?.addEventListener('click', () => {
+    if ((statsView.data?.people?.length || 0) < 2) return;
+    resetStatsCombine();
+    statsView.combining = true;
+    rerenderStats();
+    el.settingsBody.querySelector('[data-stats-person-check]')?.focus();
+  });
+  root.querySelector('[data-stats-combine-cancel]')?.addEventListener('click', () => {
+    cancelStatsCombine();
+  });
+  const nameInput = root.querySelector('[data-stats-combine-name]');
+  if (nameInput) {
+    nameInput.addEventListener('input', () => {
+      statsView.combineName = nameInput.value;
+      statsView.combineNameEdited = true;
+      syncCombineBarState(root);
+    });
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        root.querySelector('[data-stats-combine-apply]')?.click();
+      }
+    });
+  }
+  root.querySelector('[data-stats-combine-apply]')?.addEventListener('click', async () => {
+    const s = statsView.data;
+    const name = statsView.combineName.trim();
+    if (!s || statsView.selected.size < 2 || !name || statsView.saving || statsView.loading) return;
+    const mergedKeys = [];
+    const seen = new Set();
+    for (const p of s.people) {
+      if (!statsView.selected.has(p.key)) continue;
+      for (const k of (p.groupKeys?.length ? p.groupKeys : p.keys || [p.key])) {
+        if (!seen.has(k)) { seen.add(k); mergedKeys.push(k); }
+      }
+    }
+    if (mergedKeys.length < 2) return;
+    const existing = state.prefs.repoOverrides?.[statsOverrideRoot()]?.statsGroups || [];
+    const nextGroups = existing.filter((g) => !g.keys.some((k) => seen.has(k)));
+    nextGroups.push({ name, keys: mergedKeys });
+    await saveStatsGroups(nextGroups).catch(() => {});
+  });
+  root.querySelectorAll('[data-stats-person-check]').forEach((chk) => {
+    chk.addEventListener('click', (e) => e.stopPropagation());
+    chk.addEventListener('change', () => {
+      toggleStatsPerson(root, chk.dataset.statsPersonCheck, true);
+    });
+  });
+  root.querySelectorAll('[data-stats-person-row]').forEach((row) => {
+    if (!statsView.combining) return;
+    row.addEventListener('click', () => {
+      toggleStatsPerson(root, row.dataset.statsPersonRow, false);
+    });
+  });
+  root.querySelectorAll('[data-stats-split]').forEach((b) => {
+    b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const s = statsView.data;
+      if (!s || statsView.saving || statsView.loading) return;
+      const person = s.people.find((p) => p.key === b.dataset.statsSplit);
+      if (!person) return;
+      const keySet = new Set(person.groupKeys?.length ? person.groupKeys : person.keys || [person.key]);
+      const existing = state.prefs.repoOverrides?.[statsOverrideRoot()]?.statsGroups || [];
+      const nextGroups = existing.filter((g) => !g.keys.some((k) => keySet.has(k)));
+      await saveStatsGroups(nextGroups).catch(() => {});
     });
   });
 }
@@ -9968,8 +10157,10 @@ function statsIdentity() {
 
 function awardIsMine(a, me) {
   if (a.scope === 'repo') return false;
-  const email = String(a.email || '').trim().toLowerCase();
-  if (me.email && email && email === me.email) return true;
+  if (me.email) {
+    const emails = Array.isArray(a.emails) && a.emails.length ? a.emails : (a.email ? [a.email] : []);
+    if (emails.some((e) => String(e).trim().toLowerCase() === me.email)) return true;
+  }
   if (me.name && a.who && a.who === me.name) return true;
   return false;
 }
@@ -9984,9 +10175,21 @@ function statsPageHTML() {
   const s = statsView.data;
   const scope = `<div class="option-row" role="group" aria-label="Scope">${[['protected', 'Team tip'], ['all', 'All branches']].map(([v, t]) =>
     `<button class="option${statsView.scope === v ? ' on' : ''}" type="button" aria-pressed="${statsView.scope === v}" data-stats-scope="${v}">${t}</button>`).join('')}</div>`;
-  const head = `<h1>Statistics</h1><p class="lede">${s ? `${s.scope === 'all' ? 'Every local and remote branch' : `Commits on <span class="mono">${esc(s.teamRef)}</span>, the team tip`} in ${esc(activeTab()?.title || 'this repository')}.${s.truncated ? ' Newest 20,000 commits only.' : ''}` : 'Reading history…'}</p>${scope}`;
-  if (!s) return head;
+  const lede = s
+    ? `${s.scope === 'all' ? 'Every local and remote branch' : `Commits on <span class="mono">${esc(s.teamRef)}</span>, the team tip`} in ${esc(activeTab()?.title || 'this repository')}.${s.truncated ? ' Newest 20,000 commits only.' : ''}`
+    : (statsView.loading ? 'Reading history…' : (statsView.error ? 'Couldn’t read this history.' : 'No statistics yet.'));
+  const head = `<h1>Statistics</h1><p class="lede">${lede}</p>${scope}`;
+  if (!s) {
+    if (statsView.loading) return head;
+    if (statsView.error) {
+      return `${head}<div class="list">${settingsRow('warning-circle', 'Couldn’t load statistics', '', esc(statsView.error), `<button class="btn" type="button" data-stats-retry>Retry</button>`)}</div>`;
+    }
+    return `${head}<p class="lede stat-empty">Open a repository with commits to see statistics.</p>`;
+  }
   if (!s.commits) return `${head}<p class="lede stat-empty">No commits here yet.</p>`;
+  const softError = statsView.error && !statsView.loading
+    ? `<div class="list">${settingsRow('warning-circle', 'Couldn’t refresh statistics', '', esc(statsView.error), `<button class="btn" type="button" data-stats-retry>Retry</button>`)}</div>`
+    : '';
 
   const n = (x) => Number(x).toLocaleString();
   const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
@@ -10066,8 +10269,62 @@ function statsPageHTML() {
 
   const bar = (v, of) => `<span class="bar"><i style="width:${of ? Math.max(1, Math.round((v / of) * 100)) : 0}%"></i></span>`;
   const topLines = Math.max(1, ...s.people.map((p) => p.added));
-  const people = s.people.map((p) => settingsRow('user', esc(p.name), `${n(p.commits)} commit${p.commits === 1 ? '' : 's'}${p.withAgent ? ` · ${pct(p.withAgent, p.commits)}% with an agent` : ''}`,
-    bar(p.added, topLines), `<span class="stat-num"><b>+${n(p.added)}</b> −${n(p.deleted)}</span>`)).join('');
+  const canCombine = s.people.length > 1;
+  const combining = statsView.combining && canCombine;
+  const busy = statsView.loading || statsView.saving;
+  const hasMerged = s.people.some((p) => p.groupKeys?.length >= 2);
+  const selCount = combining ? statsView.selected.size : 0;
+  const peopleHead = `<div class="group-head stat-people-head">
+    <div>Who writes the most code<small>Lines added, merges left out. Combined identities stay local to Plenum and never modify <span class="mono">.mailmap</span>.</small></div>
+    ${canCombine && !combining ? `<button class="btn" type="button" data-stats-combine-start${busy ? ' disabled' : ''}>Combine</button>` : ''}
+  </div>`;
+  const combineBar = combining ? `<div class="stat-combine-bar" role="region" aria-label="Combine contributors">
+    <div class="stat-combine-summary">
+      <span class="stat-combine-count">${selCount ? `${selCount} selected` : 'Pick 2 or more contributors'}</span>
+      <input class="input stat-combine-name" type="text" data-stats-combine-name value="${esc(statsView.combineName)}" placeholder="Combined display name" aria-label="Combined display name"${busy ? ' disabled' : ''} />
+    </div>
+    <div class="stat-combine-actions">
+      <button class="btn" type="button" data-stats-combine-cancel>Cancel</button>
+      <button class="btn primary" type="button" data-stats-combine-apply${selCount < 2 || !statsView.combineName.trim() || busy ? ' disabled' : ''}>${statsView.saving ? 'Combining…' : selCount >= 2 ? `Combine (${selCount})` : 'Combine'}</button>
+    </div>
+  </div>` : '';
+  const people = s.people.map((p) => {
+    const isMerged = Boolean(p.groupKeys?.length >= 2);
+    const isSelected = combining && statsView.selected.has(p.key);
+    const emails = Array.isArray(p.emails) ? p.emails : (p.email ? [p.email] : []);
+    const emailText = emails.length ? emails.join(', ') : 'No email';
+    const identities = Array.isArray(p.identities) ? p.identities : [];
+    const seenIdKeys = new Set(identities.map((id) => id.key));
+    const tooltipLines = identities.map((id) =>
+      `${id.name || 'Unknown'} ${id.email ? `<${id.email}>` : '(no email)'} · ${n(id.commits)}`);
+    for (const k of (p.groupKeys || [])) {
+      if (!seenIdKeys.has(k)) tooltipLines.push(`${k} · not in this scope`);
+    }
+    const emailTooltip = tooltipLines.length
+      ? tooltipLines.join('\n')
+      : (emails.length ? emails.join(', ') : 'No commit email');
+    const lead = combining
+      ? `<input type="checkbox" class="stat-person-check" data-stats-person-check="${esc(p.key)}"${isSelected ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="Select ${esc(p.name)}" />`
+      : iconHTML('user');
+    const meta = `${n(p.commits)} commit${p.commits === 1 ? '' : 's'}${p.withAgent ? ` · ${pct(p.withAgent, p.commits)}% with an agent` : ''}`;
+    const tail = !combining && isMerged
+      ? `<button class="btn stat-split-btn" type="button" data-stats-split="${esc(p.key)}"${busy ? ' disabled' : ''}>Split</button>`
+      : (hasMerged && !combining ? '<span class="stat-split-slot" aria-hidden="true"></span>' : '<span></span>');
+    return `<div class="list-row stat-person${combining ? ' combining' : ''}${isSelected ? ' selected' : ''}" data-stats-person-row="${esc(p.key)}">
+      ${lead}
+      <div class="name">
+        <div class="stat-person-title">
+          <span class="stat-person-name" title="${esc(p.name)}">${esc(p.name)}</span>
+          <span class="stat-person-email${emails.length ? ' mono' : ' empty'}" title="${esc(emailTooltip)}">${esc(emailText)}</span>
+          ${isMerged ? `<span class="stat-person-badge" title="${esc(emailTooltip)}">${p.groupKeys.length} merged</span>` : ''}
+        </div>
+        <small>${meta}</small>
+      </div>
+      <div class="detail">${bar(p.added, topLines)}</div>
+      <span class="stat-num"><b>+${n(p.added)}</b> −${n(p.deleted)}</span>
+      ${tail}
+    </div>`;
+  }).join('');
 
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const hot = Math.max(1, ...s.heat.flat());
@@ -10088,11 +10345,12 @@ function statsPageHTML() {
   const heat = `<div class="stat-heat-wrap">${heatRead}${heatGrid}${heatLegend}</div>`;
 
   return `${head}
+    ${softError}
     ${hero}${facts}
     ${awards}
     ${over ? `<div class="group-head">Agents over time<small>Commits per ${s.weekly.unit}, last ${wk.length} ${s.weekly.unit}s.</small></div>${over}` : ''}
     <div class="group-head">Commits per day<small>Last ${s.series.length} days.</small></div>${daily}
-    <div class="group-head">Who writes the most code<small>Lines added, merges left out. Two git identities for one person? Merge them with a <span class="mono">.mailmap</span>.</small></div><div class="list">${people}</div>
+    ${peopleHead}${combineBar}<div class="list">${people}</div>
     <div class="group-head">When it happens<small>Weekday × hour in your local time — denser cells mean more commits.</small></div>${heat}`;
 }
 
@@ -11313,6 +11571,7 @@ function openSettings(page = state.settings.page) {
   activeTabEditCancel?.();
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
   if (state.cleanup.open) closeCleanup({ repaint: false });
+  if (page !== 'statistics') resetStatsCombine();
   state.settings.open = true;
   state.settings.page = page;
   if (page === 'repositories' || page === 'lane' || page === 'resources') seedActiveRepoBoard();
@@ -11334,6 +11593,7 @@ function openSettings(page = state.settings.page) {
 
 function closeSettings() {
   state.settings.open = false;
+  resetStatsCombine();
   stopResourcesPolling();
   paint();
   if (state.prefs.showLaneResources && state.board?.root) {
@@ -11696,7 +11956,8 @@ document.addEventListener('keydown', (e) => {
     else if (state.cleanup.open) closeCleanup();
     else if (state.branchOverview.open) closeBranchOverview();
     else if (state.settings.open) {
-      if (state.settings.page === 'setup') openSettings('lane');
+      if (state.settings.page === 'statistics' && statsView.combining) cancelStatsCombine();
+      else if (state.settings.page === 'setup') openSettings('lane');
       else closeSettings();
     }
     else if (state.filePane) {

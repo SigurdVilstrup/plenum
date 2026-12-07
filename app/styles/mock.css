@@ -4243,3 +4243,116 @@ a.btn {
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend span > i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
 .legend b { color: var(--ink); font-weight: 500; }
+
+.stat-people-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.stat-people-head .btn { flex-shrink: 0; }
+
+.stat-combine-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  padding: 10px 14px;
+  margin-bottom: 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.stat-combine-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.stat-combine-count {
+  font-size: 12px;
+  color: var(--ink-subtle);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.stat-combine-name {
+  flex: 1;
+  min-width: 120px;
+  max-width: 260px;
+  background: var(--surface-1);
+}
+.stat-combine-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.list-row.stat-person {
+  grid-template-columns: 20px minmax(0, 1.4fr) minmax(48px, 1fr) auto auto;
+}
+.list-row.stat-person .bar { min-width: 48px; }
+.list-row.stat-person .stat-num { min-width: 0; }
+.list-row.stat-person.combining { cursor: pointer; }
+.list-row.stat-person.combining:hover { background: var(--surface-2); }
+.list-row.stat-person.selected { background: color-mix(in srgb, var(--primary) 8%, var(--surface-1)); }
+.list-row.stat-person.selected:hover { background: color-mix(in srgb, var(--primary) 12%, var(--surface-1)); }
+.list-row.stat-person .stat-person-check {
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.list-row.stat-person .name { min-width: 0; }
+.stat-person-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.stat-person-name {
+  font-weight: 500;
+  color: var(--ink);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stat-person-email {
+  color: var(--ink-subtle);
+  font-size: 11px;
+  font-weight: 400;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stat-person-email.empty {
+  color: var(--ink-tertiary);
+  font-style: italic;
+}
+.stat-person-badge {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--ink-tertiary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.stat-split-btn {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+.stat-split-slot {
+  display: inline-block;
+  min-width: 42px;
+}

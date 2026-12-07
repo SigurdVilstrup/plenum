@@ -517,7 +517,15 @@ ipcMain.handle('feedback.sendViaGh', async (_e, dir) => {
   };
 });
 
-ipcMain.handle('stats.get', (_e, root, scope) => loadStats(root || activePath(), scope));
+ipcMain.handle('stats.get', (_e, root, scope) => {
+  const repo = root || activePath();
+  const prefs = getPrefs(prefsDir());
+  return loadStats(repo, scope, {
+    getGroups: (key) => prefs.repoOverrides?.[key]?.statsGroups
+      || prefs.repoOverrides?.[repo]?.statsGroups
+      || [],
+  });
+});
 const boardCoord = createBoardCoordinator({
   loader: loadBoard,
   onSuppress: suppressWatch,

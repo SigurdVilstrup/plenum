@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { git } from './run.mjs';
-import { classifyAuthorship, parseNumstat, teamBranch, resolveTeamRef } from './board.mjs';
+import { classifyAuthorship, listWorktrees, parseNumstat, teamBranch, resolveTeamRef } from './board.mjs';
+import { sanitizeStatsGroups } from '../prefs.mjs';
 
 const DAY = 86400000;
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -8,12 +9,30 @@ const monday = (d) => { const m = new Date(d); m.setHours(12, 0, 0, 0); m.setDat
 const WEEKS = 52;
 const DAILY_BELOW = 100; // days of history under which the agents chart buckets by day
 
+/** Stable raw contributor key: lowercase email when present, otherwise `name:<lowercase>`. */
+export function rawAuthorKey(name, email) {
+  const e = String(email || '').trim().toLowerCase();
+  if (e) return e;
+  const n = String(name || '').trim().toLowerCase();
+  return n ? `name:${n}` : 'unknown';
+}
+
+function buildGroupIndex(groups) {
+  const map = new Map();
+  for (const [i, g] of sanitizeStatsGroups(groups).entries()) {
+    const entry = { key: `group:${i}`, name: g.name, groupKeys: g.keys };
+    for (const rk of g.keys) map.set(rk, entry);
+  }
+  return map;
+}
+
 /**
  * Pure: commits -> everything the Statistics page draws. Days and hours are local time.
  * commit: { name, email, at (unix s), subject, body, files: Map<path, {added, deleted}> }
  */
-export function computeStats(commits, { merges = 0, now = Date.now(), days = 90 } = {}) {
+export function computeStats(commits, { merges = 0, now = Date.now(), days = 90, groups = [] } = {}) {
   const people = new Map();
+  const groupByRaw = buildGroupIndex(groups);
   const tools = new Map();
   const files = new Map();
   const perDay = new Map();
@@ -54,8 +73,39 @@ export function computeStats(commits, { merges = 0, now = Date.now(), days = 90 
     wk.set(tool, (wk.get(tool) || 0) + 1);
     weekly.set(bucket(when), wk);
 
-    const key = (c.email || c.name).toLowerCase();
-    const p = people.get(key) || { name: c.name, email: c.email, commits: 0, added: 0, deleted: 0, withAgent: 0, night: 0, early: 0, weekend: 0, fixes: 0, humanOnly: 0, big: 0 };
+    const rawKey = rawAuthorKey(c.name, c.email);
+    const grp = groupByRaw.get(rawKey);
+    const key = grp ? grp.key : rawKey;
+    const cleanEmail = String(c.email || '').trim();
+    const cleanEmailLower = cleanEmail.toLowerCase();
+    const p = people.get(key) || {
+      key,
+      name: grp ? grp.name : (String(c.name || '').trim() || cleanEmail || 'Unknown'),
+      email: cleanEmail,
+      emails: [],
+      keys: grp ? [...grp.groupKeys] : [rawKey],
+      groupKeys: grp ? [...grp.groupKeys] : null,
+      _emailSet: new Set(),
+      _idMap: new Map(),
+      commits: 0,
+      added: 0,
+      deleted: 0,
+      withAgent: 0,
+      night: 0,
+      early: 0,
+      weekend: 0,
+      fixes: 0,
+      humanOnly: 0,
+      big: 0,
+    };
+    if (!p.email && cleanEmail) p.email = cleanEmail;
+    if (cleanEmail && !p._emailSet.has(cleanEmailLower)) {
+      p._emailSet.add(cleanEmailLower);
+      p.emails.push(cleanEmail);
+    }
+    const idEntry = p._idMap.get(rawKey) || { key: rawKey, name: String(c.name || '').trim(), email: cleanEmail, commits: 0 };
+    idEntry.commits++;
+    p._idMap.set(rawKey, idEntry);
     p.commits++; p.added += a; p.deleted += d;
     if (who.kind !== 'human') p.withAgent++; else p.humanOnly++;
     if (hour >= 22 || hour < 5) p.night++;
@@ -93,6 +143,12 @@ export function computeStats(commits, { merges = 0, now = Date.now(), days = 90 
   }
   const span = commits.length ? Math.max(1, Math.round((last - first) / 86400) + 1) : 0;
   const top = (m, n, by) => [...m.values()].sort((x, y) => by(y) - by(x)).slice(0, n);
+  const allPeople = [...people.values()]
+    .map(({ _emailSet, _idMap, ...rest }) => ({
+      ...rest,
+      identities: [..._idMap.values()].sort((a, b) => b.commits - a.commits),
+    }))
+    .sort((x, y) => (y.added + y.deleted) - (x.added + x.deleted) || y.commits - x.commits || x.name.localeCompare(y.name));
 
   // Agents over time: Human first, then the five busiest tools, the rest folded into Other.
   const ranked = [...tools.values()].filter((t) => t.tool !== 'Human').sort((x, y) => y.commits - x.commits);
@@ -128,10 +184,10 @@ export function computeStats(commits, { merges = 0, now = Date.now(), days = 90 
     heat,
     heatPeak: heatPeak(heat),
     kinds,
-    people: top(people, 12, (p) => p.added + p.deleted),
+    people: allPeople,
     tools: top(tools, 12, (t) => t.commits),
     weekly: { unit, tools: toolOrder, totals, weeks },
-    awards: awards([...people.values()], { perDay, files, biggest, ranked, commits: commits.length, longest }),
+    awards: awards(allPeople, { perDay, files, biggest, ranked, commits: commits.length, longest }),
   };
 }
 
@@ -170,7 +226,16 @@ function awards(people, { perDay, files, biggest, ranked, commits, longest }) {
   const out = [];
   const n = (x) => Number(x).toLocaleString();
   const give = (id, title, p, stat, quip, scope = 'person') =>
-    out.push({ id, title, who: p?.name ?? null, email: p?.email ?? null, stat, quip, scope });
+    out.push({
+      id,
+      title,
+      who: p?.name ?? null,
+      email: p?.email ?? null,
+      emails: p?.emails ?? (p?.email ? [p.email] : []),
+      stat,
+      quip,
+      scope,
+    });
   const best = (id, by) => {
     const p = people.reduce((b, x) => (!b || by(x) > by(b) ? x : b), null);
     return p && by(p) >= AWARD_MIN[id] ? p : null;
@@ -217,9 +282,18 @@ export function parseLog(raw) {
  * scope 'protected' = history of the team branch; 'all' = every local and remote branch.
  * ponytail: newest STATS_LIMIT commits only; page it or cache by head sha if repos get bigger.
  */
-export async function loadStats(repoPath, scope = 'protected') {
+export async function loadStats(repoPath, scope = 'protected', { groups, getGroups } = {}) {
   const cwd = path.resolve(repoPath);
   const top = (await git(['rev-parse', '--show-toplevel'], cwd)).trim();
+  // Prefs (lanesFolder, statsGroups) key off the primary checkout, not a lane worktree path.
+  let primary = top;
+  try {
+    const { trees } = await listWorktrees(top);
+    if (trees[0]?.path) primary = trees[0].path;
+  } catch { /* keep top */ }
+  const resolvedGroups = typeof getGroups === 'function'
+    ? (getGroups(primary) || getGroups(top) || [])
+    : (groups || []);
   const team = (await teamBranch(top)).name;
   const teamRef = await resolveTeamRef(team, top);
   const revs = scope === 'all' ? ['--branches', '--remotes'] : [teamRef];
@@ -230,5 +304,5 @@ export async function loadStats(repoPath, scope = 'protected') {
     commits = parseLog(await git(['log', '--no-merges', '-n', String(STATS_LIMIT), '--numstat', fmt, ...revs], top));
     merges = parseInt((await git(['rev-list', '--count', '--merges', ...revs], top)).trim(), 10) || 0;
   } catch { /* no commits yet */ }
-  return { scope, teamRef, truncated: commits.length >= STATS_LIMIT, ...computeStats(commits, { merges }) };
+  return { scope, root: primary, teamRef, truncated: commits.length >= STATS_LIMIT, ...computeStats(commits, { merges, groups: resolvedGroups }) };
 }
