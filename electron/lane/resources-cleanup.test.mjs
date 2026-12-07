@@ -343,10 +343,13 @@ test('stopBaseline/stopInstance vs cleanupTick race never emits a false auto-sto
       assert.deepEqual(tickAfterBl.stopped, []);
       assert.equal(reg(f).notices?.length ?? 0, 0, 'no false auto-stop notice when stopBaseline won');
 
-      // 2. Cross-process stopInstance vs cleanupTick race: only one claims `stopping`; if stopInstance wins, 0 notices.
+      // 2. Cross-process stopInstance vs cleanupTick race: only one claims `stopping` on the contested key.
+      // Drop shared infra first so cleanupTick cannot legitimately auto-stop it after backend is gone.
+      const infraKey = key(f.root, 'infra');
       await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
       await supervisor.down(f.root, f.lanes.a);
       await sleep(160);
+      assert.equal((await supervisor.stopInstance(f.root, infraKey))?.removed, true);
       const stopPromise = supervisor.stopInstance(f.root, baseKey);
       // Wait for the claim itself — a fixed sleep is too short on slow CI runners.
       await until(() => Boolean(rowOf(f, baseKey)?.stopping));
@@ -360,8 +363,9 @@ test('stopBaseline/stopInstance vs cleanupTick race never emits a false auto-sto
       assert.equal(tickCode, 0);
       const remoteTick = JSON.parse(tickOut);
       assert.equal(stopRes?.removed, true, 'stopInstance claimed stopping and removed the row');
-      assert.deepEqual(remoteTick.stopped, [], 'cleanupTick must not report stopped when stopInstance won');
-      assert.equal(reg(f).notices?.length ?? 0, 0, 'no false auto-stop notice when stopInstance won');
+      assert.ok(!remoteTick.stopped.includes(baseKey), `cleanupTick must not claim ${baseKey}: ${JSON.stringify(remoteTick)}`);
+      assert.deepEqual(remoteTick.stopped, [], 'only the contested baseline remained; cleanupTick must report nothing');
+      assert.equal((reg(f).notices || []).filter((n) => n.key === baseKey).length, 0, 'no false auto-stop notice when stopInstance won');
 
       // 3. Cross-process cleanupTick stops a baseline spawned by THIS process whose child exits with code 0:
       //    this process's exit === 0 handler must NOT delete the row before cleanupTick completes, so cleanupTick records 1 notice.

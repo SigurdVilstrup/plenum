@@ -333,6 +333,8 @@ test('heartbeat: a long step keeps the claim; a live holder that stopped beating
   process.env.PLENUM_RECONCILE_STALE_MS = '500';
   process.env.PLENUM_RECONCILE_HEARTBEAT_MS = '100';
   let sleeper;
+  let other;
+  let done = false;
   try {
     await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
     fs.writeFileSync(path.join(f.lanes.a, 'delay-API'), '2000'); // one step far longer than the stale time
@@ -340,16 +342,16 @@ test('heartbeat: a long step keeps the claim; a live holder that stopped beating
     const mine = supervisor.reconcile(f.root, { reason: 'long' });
     await until(() => supervisor.getReconcileState(f.root)?.steps.some((s) => s.state === 'running'));
     const script = `import(${JSON.stringify(SUPERVISOR_URL)}).then((s) => s.reconcile(${JSON.stringify(f.root)}, { reason: 'other' })).then((r) => { console.log(JSON.stringify(r.steps)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });`;
-    const other = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'], env: process.env });
+    other = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'], env: process.env });
     let out = '';
     other.stdout.on('data', (d) => { out += d; });
     const holders = [];
-    let done = false;
     const watch = (async () => { while (!done) { const st = reg(f).reconcile; if (st && holders.at(-1) !== st.lockedBy) holders.push(st.lockedBy); await sleep(30); } })();
     const res = await mine;
     done = true;
     await watch;
     assert.equal(await new Promise((r) => other.on('exit', r)), 0);
+    other = null;
     assert.deepEqual(res.steps.map((s) => s.state), ['done', 'done']);
     assert.deepEqual(JSON.parse(out), [], 'the other process waited and found nothing to do');
     // The other process may claim only after this one let go (then it plans nothing).
@@ -368,7 +370,9 @@ test('heartbeat: a long step keeps the claim; a live holder that stopped beating
     assert.notEqual(back, 'blocked');
     assert.deepEqual(back.steps.map((s) => [s.op, s.state]), [['restart', 'done'], ['stop', 'done']]);
   } finally {
+    done = true;
     sleeper?.kill('SIGKILL');
+    other?.kill('SIGKILL');
     for (const [k, v] of [['PLENUM_RECONCILE_STALE_MS', env.stale], ['PLENUM_RECONCILE_HEARTBEAT_MS', env.beat]]) {
       if (v == null) delete process.env[k]; else process.env[k] = v;
     }
