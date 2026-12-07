@@ -817,3 +817,39 @@ test('a lane stopped mid-rebase keeps its branch instead of reading as detached'
   assert.equal(l.operation, 'rebase');
   assert.equal(board.branches.find((b) => b.name === 'feat/x').operation, 'rebase');
 });
+
+test('loadCommitChanges: merge commit diffs only against first parent', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-merge-diff-'));
+  try {
+    const g = (a) => git(a, root);
+    g(['init', '-b', 'main']);
+    g(['config', 'user.email', 't@example.com']);
+    g(['config', 'user.name', 'Tester']);
+    g(['config', 'commit.gpgsign', 'false']);
+    fs.writeFileSync(path.join(root, 'shared.txt'), 'base\n');
+    g(['add', 'shared.txt']);
+    g(['commit', '-m', 'base']);
+
+    // Feature branch diverges and makes a small change.
+    g(['checkout', '-b', 'feat/small']);
+    fs.writeFileSync(path.join(root, 'feat.txt'), 'one\ntwo\n');
+    g(['add', 'feat.txt']);
+    g(['commit', '-m', 'add feat']);
+
+    // Meanwhile main moves ahead with a large unrelated file.
+    g(['checkout', 'main']);
+    fs.writeFileSync(path.join(root, 'big.txt'), 'line\n'.repeat(200));
+    g(['add', 'big.txt']);
+    g(['commit', '-m', 'big main change']);
+
+    g(['merge', '--no-ff', 'feat/small', '-m', 'Merge feat/small']);
+    const mergeSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+
+    const changes = await loadCommitChanges(root, mergeSha);
+    assert.deepEqual(changes.files, [
+      { path: 'feat.txt', code: 'A', added: 2, deleted: 0 },
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -480,9 +480,11 @@ export async function loadCommitChanges(repoPath, sha) {
   if (!full) throw new Error('Invalid commit.');
   const authoredAt = parseInt(ct, 10) || 0;
   // name-status + numstat in parallel (git show drops numstat when both flags are set).
+  // `git show --first-parent -m` scopes merge commits to parent 1 (unlike `diff-tree -m`, which
+  // ignores `--first-parent` and emits diffs against every parent, inflating totals with upstream work).
   const [nsText, numText] = await Promise.all([
-    git(['diff-tree', '--no-commit-id', '--name-status', '-r', '-m', '--root', full], cwd).catch(() => ''),
-    git(['diff-tree', '--no-commit-id', '--numstat', '-r', '-m', '--root', full], cwd).catch(() => ''),
+    git(['show', '--first-parent', '-m', '--format=', '--name-status', full], cwd).catch(() => ''),
+    git(['show', '--first-parent', '-m', '--format=', '--numstat', full], cwd).catch(() => ''),
   ]);
   const statusMap = new Map();
   for (const line of String(nsText || '').split(/\n/).filter(Boolean)) {

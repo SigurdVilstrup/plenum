@@ -210,3 +210,36 @@ test('loadWorkingShow: reads working tree text', async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('loadFileDiff: merge commit shows diff against first parent', async () => {
+  const root = tempRepo();
+  try {
+    fs.writeFileSync(path.join(root, 'base.txt'), 'base\n');
+    git(['add', 'base.txt'], root);
+    git(['commit', '-m', 'base'], root);
+
+    git(['checkout', '-b', 'feat/one'], root);
+    fs.writeFileSync(path.join(root, 'feat.txt'), 'hello\nworld\n');
+    git(['add', 'feat.txt'], root);
+    git(['commit', '-m', 'feat'], root);
+
+    git(['checkout', 'main'], root);
+    fs.writeFileSync(path.join(root, 'other.txt'), 'main\n');
+    git(['add', 'other.txt'], root);
+    git(['commit', '-m', 'other'], root);
+
+    git(['merge', '--no-ff', 'feat/one', '-m', 'Merge feat/one'], root);
+    const mergeSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+
+    const diff = await loadFileDiff(root, mergeSha, 'feat.txt');
+    assert.equal(diff.sha, mergeSha);
+    assert.ok(diff.hunks.length >= 1);
+    const lines = diff.hunks.flatMap((h) => h.lines);
+    assert.ok(lines.some((l) => l.type === 'add' && l.text === 'world'));
+
+    const untouchedOnMerge = await loadFileDiff(root, mergeSha, 'other.txt');
+    assert.equal(untouchedOnMerge.hunks.length, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

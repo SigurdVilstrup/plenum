@@ -51,8 +51,9 @@ export async function loadFileDiff(repoPath, sha, filePath) {
   const id = String(sha || '').trim();
   if (!/^[0-9a-f]{7,40}$/i.test(id)) throw new Error('Invalid commit.');
   const safe = assertSafeRepoPath(filePath);
-  // One process: resolve sha + patch. --format= drops the commit message.
-  const raw = await git(['show', '--format=%H', '--unified=3', id, '--', safe], cwd);
+  // One process: resolve sha + patch. -m --first-parent diffs merge commits against parent 1
+  // instead of git show's default --cc (which omits clean merge changes).
+  const raw = await git(['show', '-m', '--first-parent', '--format=%H', '--unified=3', id, '--', safe], cwd);
   const nl = raw.indexOf('\n');
   const full = (nl === -1 ? raw : raw.slice(0, nl)).trim();
   const patch = nl === -1 ? '' : raw.slice(nl + 1);
