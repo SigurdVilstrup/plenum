@@ -116,7 +116,8 @@
   .hero { flex: 1; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; text-align: left; gap: 0; min-height: 0; padding-top: 4vh; }
   .copy { width: 100%; max-width: 540px; }
 
-  h1 { margin: 0; font-weight: 500; font-size: clamp(32px, 5.5vw, 52px); line-height: 1.08; letter-spacing: -0.035em; }
+  h1 { margin: 0; width: 100%; max-width: 100%; font-weight: 500; font-size: clamp(32px, 5.5vw, 52px); line-height: 1.08; letter-spacing: -0.035em; }
+  .js h1 { white-space: nowrap; padding-right: .6em; }
   .prompt { color: var(--ink-tertiary); font-family: 'SF Mono', ui-monospace, Menlo, Monaco, Consolas, monospace; font-weight: 600; font-size: .88em; margin-right: .32em; }
   .name { font-weight: 800; }
   .acc { color: var(--primary-hover); }
@@ -311,8 +312,8 @@
 <main>
   <div class="hero">
     <div class="write">
+      <h1 aria-label="Work in plenum.sh"><span class="prompt" aria-hidden="true">$</span><span id="tx" aria-hidden="true">Work in <span class="name"><span class="acc">plenum</span>.sh</span><span class="who" id="who"></span></span><span class="cur" id="cur" aria-hidden="true"></span></h1>
       <div class="copy">
-        <h1 aria-label="Work in plenum.sh"><span class="prompt" aria-hidden="true">$</span><span id="tx" aria-hidden="true">Work in <span class="name"><span class="acc">plenum</span>.sh</span><span class="who" id="who"></span></span><span class="cur" id="cur" aria-hidden="true"></span></h1>
         <p class="gloss rev"><b>in plenum</b>, <i>adv.</i> with everyone present. Parallel checkouts you start, stop, and test.</p>
         <div class="actions rev" id="download">
           <button class="btn send" id="send" type="button">Send download link</button>
@@ -551,11 +552,30 @@
   })();
 
   // ?from=Anna: the headline becomes "Work in plenum.sh with Anna". Plain text only, trimmed, capped.
+  var h1 = document.querySelector('h1');
   var from = (new URLSearchParams(location.search).get('from') || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 40);
   if (from) {
     $('who').textContent = ' with ' + from;
-    document.querySelector('h1').setAttribute('aria-label', 'Work in plenum.sh with ' + from);
+    h1.setAttribute('aria-label', 'Work in plenum.sh with ' + from);
   }
+  function fitHeadline() {
+    if (!h1) return;
+    h1.style.fontSize = '';
+    var avail = h1.clientWidth;
+    var need = h1.scrollWidth;
+    if (need > avail && avail > 0) {
+      var curSize = parseFloat(getComputedStyle(h1).fontSize) || 32;
+      var next = Math.max(12, Math.floor(curSize * (avail / need) * 10) / 10);
+      h1.style.fontSize = next + 'px';
+      var guard = 0;
+      while (h1.scrollWidth > h1.clientWidth && next > 12 && guard++ < 40) {
+        next = Math.max(12, Math.round((next - 0.5) * 10) / 10);
+        h1.style.fontSize = next + 'px';
+      }
+    }
+  }
+  addEventListener('resize', fitHeadline);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitHeadline);
 
   // Enter downloads on macOS only; never steal Enter from a focused link or button.
   addEventListener('keydown', function (e) {
@@ -607,7 +627,7 @@
   var params = new URLSearchParams(location.search);
   if (params.has('preview')) why.style.transition = 'none';
   if (params.has('why')) setWhy(true);
-  if (reduce || params.has('preview')) { $('tx').classList.add('ready'); return showAll(); }
+  if (reduce || params.has('preview')) { $('tx').classList.add('ready'); fitHeadline(); return showAll(); }
 
   var tx = $('tx'), cur = $('cur');
   (function split(node) {
@@ -624,6 +644,7 @@
   var chars = tx.querySelectorAll('.ch');
   tx.insertBefore(cur, tx.firstChild);
   tx.classList.add('ready');
+  fitHeadline();
   (async function () {
     await sleep(200);
     for (var i = 0; i < chars.length; i++) {
