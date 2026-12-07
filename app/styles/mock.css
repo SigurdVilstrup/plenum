@@ -1855,6 +1855,10 @@ a.iconbtn,
 .update-notes {
   margin: 0 0 16px;
   padding: 10px 12px;
+  max-height: clamp(140px, calc(100vh - 340px), 280px);
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
   border-radius: var(--radius-sm);
   background: var(--surface-2, rgba(127, 127, 127, 0.08));
   font-size: 12px;

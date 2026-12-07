@@ -30,6 +30,7 @@ input, textarea, [contenteditable="true"] {
   border-radius: 0;
   border: 0;
   box-shadow: none;
+  overflow: clip;
 }
 
 /* Titlebar: drag everywhere except controls. Active tab sinks into the page. */
@@ -887,6 +888,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   padding: 72px 24px 24px;
   align-items: flex-start;
   justify-content: center;
+  overflow-y: auto;
 }
 
 .window.app .sheet-layer.open {
