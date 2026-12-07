@@ -19,7 +19,7 @@ Parallel checkouts you start, stop, and test. You, your agents, every lane on on
 <img src="https://img.shields.io/badge/macOS-Apple_Silicon-23252a?style=flat-square&logo=apple&logoColor=white" alt="macOS on Apple Silicon">
 <img src="https://img.shields.io/badge/Electron-23252a?style=flat-square&logo=electron&logoColor=9feaf9" alt="Electron">
 <img src="https://img.shields.io/badge/MCP-built_in-23252a?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="MCP built in">
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3d9a8b?style=flat-square" alt="MIT license"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-Source--Available-3d9a8b?style=flat-square" alt="Source-available license"></a>
 
 <br>
 
@@ -114,7 +114,7 @@ Every repo gets its own tab with its own lanes. **Cleanup…** (⌘K) clears fin
 
 Updates arrive on their own from the public feed at [plenum.sh/updates](https://plenum.sh/updates/). No GitHub token needed.
 
-Public downloads are **macOS only**. On Windows or Linux, build from source below. Older Windows installers on the update feed are frozen and will not receive further updates.
+Public downloads are **macOS only**. On Windows or Linux, you may build from source below for your own individual use (personal or at work, not for redistribution — see [LICENSE](LICENSE)). Older Windows installers on the update feed are frozen and will not receive further updates.
 
 ## Windows from source
 
@@ -354,7 +354,7 @@ Local pack and dist builds are unsigned. GitHub Releases sign and notarize **mac
 
 ## Contributing
 
-Plenum is in early beta and moving fast, which makes it a good time to shape it. Bug reports, ideas, and pull requests are all welcome. [`CONTRIBUTING.md`](CONTRIBUTING.md) covers tests, packing, and a short manual QA walk. The visual rules live in [`docs/design.md`](docs/design.md).
+Plenum is in early beta and moving fast, which makes it a good time to shape it. Bug reports, ideas, and pull requests are all welcome. [`CONTRIBUTING.md`](CONTRIBUTING.md) covers tests, packing, and a short manual QA walk. The visual rules live in [`docs/design.md`](docs/design.md). By submitting a pull request, you agree to the contribution terms in [`LICENSE`](LICENSE).
 
 <br>
 
@@ -362,6 +362,6 @@ Plenum is in early beta and moving fast, which makes it a good time to shape it.
 
 <img src="branding/plenum-mark.svg" width="32" height="32" alt="">
 
-<sub>Free and open source under the <a href="LICENSE">MIT license</a> · <a href="https://plenum.sh">plenum.sh</a></sub>
+<sub>Source-available under the <a href="LICENSE">Plenum Source-Available License</a> · <a href="https://plenum.sh">plenum.sh</a></sub>
 
 </div>
