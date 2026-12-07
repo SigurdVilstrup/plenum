@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plenum — Sharing resources automatically across lanes</title>
+<meta name="description" content="Why four parallel checkouts don't need four API servers running on your laptop, and how Plenum trims memory by 37.5% on its own.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/blog/blog.css">
+<style>a:focus-visible,button:focus-visible,.nav-dl:focus-visible{outline:2px solid var(--blue);outline-offset:3px;border-radius:4px}</style>
+<script>
+(function (c) {
+  c.add('js');
+  var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+  var ua = navigator.userAgent || '';
+  var mobile = /Android|iPhone|iPad|iPod/i.test(ua) || (navigator.maxTouchPoints > 1 && /mac/i.test(p));
+  var mac = /mac/i.test(p) && !/iPhone|iPad|iPod/i.test(ua) && !(navigator.maxTouchPoints > 1);
+  if (mac) c.add('is-mac');
+  else if (!mobile && (/win|linux/i.test(p) || /Windows|Linux/i.test(ua))) c.add('is-other');
+  else c.add('not-desktop');
+})(document.documentElement.classList);
+</script>
+</head>
+<body>
+<header class="site-head">
+  <a class="brand" href="/"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" class="mark" aria-hidden="true">
+  <defs>
+    <linearGradient id="plenum-forge" gradientUnits="userSpaceOnUse" x1="32" y1="6" x2="32" y2="58">
+      <stop offset="0%" stop-color="#8b93e8"/>
+      <stop offset="48%" stop-color="#5e6ad2"/>
+      <stop offset="100%" stop-color="#3f48a8"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#plenum-forge)" d="M12.50,6.00 L11.24,6.29 L9.98,6.97 L8.91,8.13 L8.23,10.27 L8.23,12.01 L8.91,14.05 L9.88,15.22 L11.63,16.09 L12.99,16.28 L30.74,16.19 L32.58,16.57 L33.55,17.16 L53.54,17.16 L51.50,16.38 L41.22,16.38 L38.99,15.60 L37.63,14.44 L36.75,12.99 L36.17,9.78 L35.40,8.13 L34.33,7.07 L32.49,6.19 L31.42,6.00 Z M10.07,15.31 L11.04,15.90 L12.99,16.28 L30.74,16.19 L32.00,16.38 L33.75,17.25 L34.72,18.22 L35.49,19.68 L35.78,21.04 L35.69,22.88 L35.20,24.24 L34.13,25.60 L32.68,26.47 L31.81,26.66 L12.99,26.66 L11.63,26.96 L10.17,27.83 L37.72,27.83 L38.99,26.96 L40.73,26.47 L51.60,26.47 L53.05,26.08 L54.22,25.31 L55.28,23.85 L55.67,22.69 L55.77,20.84 L55.09,18.71 L53.44,17.06 L51.50,16.38 L41.22,16.38 L39.76,15.99 L38.60,15.31 Z M33.55,25.99 L31.81,26.66 L12.99,26.66 L11.92,26.86 L9.98,27.93 L9.01,29.09 L8.23,31.32 L8.43,33.75 L9.01,35.01 L9.88,35.98 L11.14,36.75 L12.79,37.14 L31.22,37.14 L32.39,37.43 L33.65,38.21 L53.63,38.21 L52.57,37.63 L51.40,37.34 L40.73,37.34 L39.47,37.04 L38.31,36.46 L37.14,35.49 L36.27,34.23 L35.78,32.58 L35.88,30.74 L36.56,29.09 L37.63,27.83 L39.47,26.76 L40.73,26.47 L51.60,26.47 L53.15,25.99 Z M10.46,36.37 L11.14,36.75 L12.79,37.14 L31.22,37.14 L32.10,37.34 L33.84,38.31 L35.10,39.86 L35.69,41.41 L35.78,43.54 L35.40,45.00 L34.52,46.36 L33.55,47.13 L32.00,47.72 L12.31,47.81 L11.24,48.10 L10.27,48.69 L38.01,48.69 L39.28,47.91 L40.83,47.52 L51.79,47.52 L53.83,46.75 L54.99,45.49 L55.67,43.84 L55.67,41.31 L54.90,39.47 L53.25,37.92 L51.40,37.34 L40.73,37.34 L39.47,37.04 L38.21,36.37 Z M33.94,46.84 L32.78,47.52 L31.13,47.81 L11.82,47.91 L9.98,48.88 L8.72,50.53 L8.23,52.47 L8.52,54.80 L9.10,55.96 L10.27,57.13 L11.63,57.81 L12.60,58.00 L31.13,58.00 L32.10,57.81 L33.26,57.32 L34.72,56.06 L35.59,54.41 L36.27,50.82 L37.04,49.56 L38.50,48.30 L40.83,47.52 L51.79,47.52 L53.63,46.84 Z"/>
+  </svg>Plenum</a>
+  <div class="nav-end">
+    <a class="docs" href="https://github.com/SigurdVilstrup/plenum#readme" target="_blank" rel="noopener noreferrer">Docs</a>
+    <a class="gh" href="https://github.com/SigurdVilstrup/plenum" target="_blank" rel="noopener noreferrer" aria-label="Plenum on GitHub" title="GitHub">
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg>
+    </a>
+    <a class="nav-dl nav-dl-mac" href="/updates/Plenum.dmg">Download</a>
+    <a class="nav-dl nav-dl-other" href="/#download">Download</a>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="layout">
+    <article class="prose">
+      <header class="title-block">
+        <div class="meta-line">
+          <time datetime="2026-12-07">2026-12-07</time>
+          <span class="meta-rel">v0.5.1</span>
+        </div>
+        <h1>Sharing resources automatically across lanes</h1>
+        <p class="subtitle">Why four parallel checkouts don't need four API servers running on your laptop, and how Plenum trims memory by 37.5% on its own.</p>
+      </header>
+
+      <div class="glyph-hero is-bg" data-glyph-box="lane-resources" data-side="left" style="view-transition-name: glyph-lane-resources" aria-hidden="true">
+        <canvas data-glyph="lane-resources" data-size="hero"></canvas>
+      </div>
+
+      <div class="lead">
+        <p>Imagine you have three branches open for frontend tweaks while Protected sits on <code>main</code>. In a normal setup, starting those checkouts means booting four separate backend servers, four frontends, and all the wrapper scripts around them — even though three of those branches haven't touched a single backend file.</p>
+        <p>By declaring a <code>resources:</code> block in <code>.plenum/lane.yaml</code>, each lane only starts what it actually edits and borrows the rest automatically. Across Protected plus three web-only lanes, memory drops from <strong>1,241 MB to 776 MB</strong> and active OS processes drop from <strong>18 to 7</strong>.</p>
+      </div>
+
+      <section class="sec" id="how-we-tested">
+        <h2>How we tested</h2>
+        <p>We built a real multi-process fixture (<code>stack-demo</code>) with a TCP database, an HTTP backend, and a web frontend, each touching a fixed memory buffer (30, 60, and 50 MB). We started Protected plus three feature lanes (<code>alpha</code>, <code>beta</code>, <code>gamma</code>), waited 1,500 ms to settle, and sampled every PID tree via macOS <code>ps</code>.</p>
+
+        <figure class="fig">
+          <svg style="display:none" aria-hidden="true">
+            <symbol id="i-plugs" viewBox="0 0 256 256"><path fill="currentColor" d="M237.66,18.34a8,8,0,0,0-11.32,0l-52.4,52.41-5.37-5.38a32.05,32.05,0,0,0-45.26,0L100,88.69l-6.34-6.35A8,8,0,0,0,82.34,93.66L88.69,100,65.37,123.31a32,32,0,0,0,0,45.26l5.38,5.37-52.41,52.4a8,8,0,0,0,11.32,11.32l52.4-52.41,5.37,5.38a32,32,0,0,0,45.26,0L156,167.31l6.34,6.35a8,8,0,0,0,11.32-11.32L167.31,156l23.32-23.31a32,32,0,0,0,0-45.26l-5.38-5.37,52.41-52.4A8,8,0,0,0,237.66,18.34Zm-116.29,161a16,16,0,0,1-22.62,0L76.69,157.25a16,16,0,0,1,0-22.62L100,111.31,144.69,156Zm57.94-57.94L156,144.69,111.31,100l23.32-23.31a16,16,0,0,1,22.62,0l22.06,22A16,16,0,0,1,179.31,121.37Z"/></symbol>
+            <symbol id="i-shield" viewBox="0 0 256 256"><path fill="currentColor" d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.26,47,25.53a8,8,0,0,0,4.2,0c1-.27,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0ZM82.34,141.66a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35a8,8,0,0,1,11.32,11.32l-56,56a8,8,0,0,1-11.32,0Z"/></symbol>
+            <symbol id="i-drives" viewBox="0 0 256 256"><path fill="currentColor" d="M208,136H48a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,64H48V152H208v48Zm0-160H48A16,16,0,0,0,32,56v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V56A16,16,0,0,0,208,40Zm0,64H48V56H208v48ZM192,80a12,12,0,1,1-12-12A12,12,0,0,1,192,80Zm0,96a12,12,0,1,1-12-12A12,12,0,0,1,192,176Z"/></symbol>
+            <symbol id="i-stack" viewBox="0 0 256 256"><path fill="currentColor" d="M223.68,66.15,135.68,18a15.88,15.88,0,0,0-15.36,0l-88,48.17a16,16,0,0,0-8.32,14v95.64a16,16,0,0,0,8.32,14l88,48.17a15.88,15.88,0,0,0,15.36,0l88-48.17a16,16,0,0,0,8.32-14V80.18A16,16,0,0,0,223.68,66.15ZM128,32l80.34,44L128,120,47.66,76ZM40,90l80,43.78v85.76L40,175.93Zm96,129.57V133.82L216,90v85.93Z"/></symbol>
+          </svg>
+          <div class="topo">
+            <div class="lane-panel">
+              <div class="topo-head"><span>Legacy</span><span class="num">18 procs, 1,241 MB</span></div>
+              <div class="tree-row">
+                <svg class="row-ico"><use href="#i-plugs"/></svg>
+                <div class="row-main"><div class="row-title">Infrastructure</div><div class="row-sub">shared db + tee</div></div>
+                <span class="row-mb">87 MB</span>
+              </div>
+              <div class="tree-row indent-1">
+                <svg class="row-ico"><use href="#i-shield"/></svg>
+                <div class="row-main"><div class="row-title">main</div><div class="row-sub">Protected, full + wraps</div></div>
+                <span class="row-mb">236 MB</span>
+              </div>
+              <div class="tree-row indent-1">
+                <svg class="row-ico"><use href="#i-stack"/></svg>
+                <div class="row-main"><div class="row-title">feat/alpha</div><div class="row-sub">api + web + wraps</div></div>
+                <span class="row-mb">306 MB</span>
+              </div>
+              <div class="tree-row indent-1">
+                <svg class="row-ico"><use href="#i-stack"/></svg>
+                <div class="row-main"><div class="row-title">feat/beta</div><div class="row-sub">api + web + wraps</div></div>
+                <span class="row-mb">306 MB</span>
+              </div>
+              <div class="tree-row indent-1 last-1">
+                <svg class="row-ico"><use href="#i-stack"/></svg>
+                <div class="row-main"><div class="row-title">feat/gamma</div><div class="row-sub">api + web + wraps</div></div>
+                <span class="row-mb">306 MB</span>
+              </div>
+            </div>
+
+            <div class="lane-panel">
+              <div class="topo-head hi"><span>Plenum</span><span class="num">7 procs, 776 MB</span></div>
+              <div class="tree-row">
+                <svg class="row-ico"><use href="#i-plugs"/></svg>
+                <div class="row-main"><div class="row-title">Infrastructure</div><div class="row-sub">shared db</div></div>
+                <span class="row-mb">43 MB</span>
+              </div>
+              <div class="tree-row indent-1">
+                <svg class="row-ico"><use href="#i-shield"/></svg>
+                <div class="row-main"><div class="row-title">main</div><div class="row-sub">Protected, own stack</div></div>
+                <span class="row-mb">233 MB</span>
+              </div>
+              <div class="tree-row indent-1 last-1 active-row">
+                <svg class="row-ico hi"><use href="#i-drives"/></svg>
+                <div class="row-main"><div class="row-title">backend</div><div class="row-sub hi">shared, started by Plenum</div></div>
+                <span class="row-mb hi">100 MB</span>
+              </div>
+              <div class="tree-row indent-2">
+                <svg class="row-ico"><use href="#i-stack"/></svg>
+                <div class="row-main"><div class="row-title">feat/alpha</div><div class="row-sub">web, shared backend</div></div>
+                <span class="row-mb">133 MB</span>
+              </div>
+              <div class="tree-row indent-2">
+                <svg class="row-ico"><use href="#i-stack"/></svg>
+                <div class="row-main"><div class="row-title">feat/beta</div><div class="row-sub">web, shared backend</div></div>
+                <span class="row-mb">133 MB</span>
+              </div>
+              <div class="tree-row indent-2 last-2">
+                <svg class="row-ico"><use href="#i-stack"/></svg>
+                <div class="row-main"><div class="row-title">feat/gamma</div><div class="row-sub">web, shared backend</div></div>
+                <span class="row-mb">133 MB</span>
+              </div>
+            </div>
+          </div>
+          <figcaption><strong>Figure 1:</strong> Plenum's Lanes tree in action (numbers from scenario S4 via macOS <code>ps</code>). Instead of booting three duplicate backends and log wrappers, <code>alpha</code>, <code>beta</code>, and <code>gamma</code> hang off one shared baseline backend.</figcaption>
+        </figure>
+
+        <pre class="cmd">node scripts/e2e/run.mjs --only S2,S3,S4,S7,S9,S13,S15</pre>
+      </section>
+
+      <section class="sec" id="what-we-found">
+        <h2>What we found</h2>
+        <p>Sharing the database and one baseline backend across three web-only lanes saved <strong>465 MB</strong> of RAM (<strong>37.5%</strong> less than the control; <strong>39.9%</strong> in the full UI suite run) and cut running OS processes from <strong>18 down to 7</strong>. Launching services directly also removed all <strong>176 MB</strong> of shell and log-tee wrapper processes.</p>
+
+        <figure class="fig">
+          <svg viewBox="0 0 488 64" width="100%" height="64" role="img" aria-label="Bar chart showing legacy full stacks at 1241 MB across 18 processes versus Plenum resource graph at 776 MB across 7 processes">
+            <g font-family="var(--font)" font-size="11.5" fill="var(--ink)">
+              <text x="0" y="18">Legacy full stacks</text>
+              <text x="0" y="48">Plenum resource graph</text>
+            </g>
+            <rect x="136" y="7" width="186" height="13" rx="2" fill="none" stroke="var(--ink)" stroke-width="1.2" />
+            <line x1="296" y1="7" x2="296" y2="20" stroke="var(--ink)" stroke-width="1.2" />
+            <rect x="136" y="37" width="116.3" height="13" rx="2" fill="var(--primary)" />
+            <g font-family="var(--mono)" font-size="11" fill="var(--ink)">
+              <text x="330" y="18">1,241 MB, 18 procs</text>
+              <text x="260" y="48">776 MB, 7 procs (-37.5%)</text>
+            </g>
+          </svg>
+          <figcaption><strong>Figure 2:</strong> Measured RSS via macOS <code>ps</code> (scenario S4). Right section of the legacy bar marks 176 MB of wrapper processes.</figcaption>
+        </figure>
+
+        <table class="metrics">
+          <thead>
+            <tr>
+              <th>What we measured</th>
+              <th class="num">Control</th>
+              <th class="num">Plenum</th>
+              <th class="num">Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Total RSS (Protected + 3 web lanes + DB, S4)</td>
+              <td class="num">1,241 MB</td>
+              <td class="num">776 MB</td>
+              <td class="gain">-37.5% RSS</td>
+            </tr>
+            <tr>
+              <td>OS process count across active stack (S4)</td>
+              <td class="num">18 procs</td>
+              <td class="num">7 procs</td>
+              <td class="gain">-61.1% procs</td>
+            </tr>
+            <tr>
+              <td>Shell and log-tee wrapper overhead (S4)</td>
+              <td class="num">176 MB</td>
+              <td class="num">0 MB</td>
+              <td class="gain">-100% wrappers</td>
+            </tr>
+            <tr>
+              <td>Adding a 2nd lane or concurrent start (S3, S13)</td>
+              <td class="num">+1 backend/lane</td>
+              <td class="num">1 shared PID</td>
+              <td class="gain">0 new backends</td>
+            </tr>
+            <tr>
+              <td>Switch <code>protected: shared</code> with 2s delay (S7)</td>
+              <td class="num">2 backends</td>
+              <td class="num">1 backend</td>
+              <td class="gain">0 failed probes</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="sec" id="why-that-matters">
+        <h2>Why that matters</h2>
+        <p>When you open a second or third frontend lane, Plenum does not boot another backend, and concurrent CLI and app starts converge on one shared PID. Toggling Protected sharing starts the replacement backend before moving web servers over, so running lanes never drop requests.</p>
+
+        <figure class="fig">
+          <div class="handoff">
+            <div class="handoff-row">
+              <span class="hstep">Sharing OFF</span>
+              <span class="harr hi">&rarr;</span>
+              <span class="hstep hi">boot baseline (2s)</span>
+              <span class="harr hi">&rarr;</span>
+              <span class="hstep">keep :4601</span>
+              <span class="harr hi">&rarr;</span>
+              <span class="hstep hi">rebind webs (0 err)</span>
+            </div>
+            <div class="handoff-row">
+              <span class="hstep">Stop lanes</span>
+              <span class="harr hi">&rarr;</span>
+              <span class="hstep">grace (10m)</span>
+              <span class="harr hi">&rarr;</span>
+              <span class="hstep hi">stop baseline</span>
+              <span class="harr hi">&rarr;</span>
+              <span class="hstep">Protected stays up</span>
+            </div>
+          </div>
+          <figcaption><strong>Figure 3:</strong> Zero-downtime provider switching (S7) and automatic idle baseline cleanup (S9).</figcaption>
+        </figure>
+
+        <p>Obviously a 50 MB synthetic buffer in Node is not the same as a real production stack: heavier APIs or containers save more absolute RAM, while tiny static sites save less. If two lanes actually need different backend branches, you just check backend on both and run them isolated.</p>
+      </section>
+
+      <section class="sec" id="one-stack-shared-by-default">
+        <h2>One stack, shared by default</h2>
+        <p>You pick which services a lane is changing, and Plenum handles ports, wiring, and cleanup on its own — stopping idle baseline backends after 10 minutes without ever touching Protected.</p>
+      </section>
+    </article>
+
+    <aside class="toc" aria-label="On this page">
+      <span class="toc-title">On this page</span>
+      <a href="#how-we-tested" class="active">How we tested</a>
+      <a href="#what-we-found">What we found</a>
+      <a href="#why-that-matters">Why that matters</a>
+      <a href="#one-stack-shared-by-default">One stack, shared by default</a>
+      <div class="toc-next">
+        All articles
+        <a href="/blog/">Back to Blog</a>
+        Previous note
+        <a href="/blog/fast-git.html">Making git feel instant</a>
+      </div>
+    </aside>
+  </div>
+</main>
+<footer class="site-foot">
+  <div class="foot-inner">
+    <p class="foot-lead">Run parallel lanes on your Mac.</p>
+    <a class="foot-dl foot-dl-mac" href="/updates/Plenum.dmg">Download for macOS</a>
+    <a class="foot-dl foot-dl-other" href="/#download">Get Plenum</a>
+    <p class="foot-note">Free and open source</p>
+  </div>
+</footer>
+<script src="/blog/glyph.js" defer></script>
+<script>
+(function () {
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc a[href^="#"]'));
+  var secs = links.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  if (!secs.length || !('IntersectionObserver' in window)) return;
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      links.forEach(function (a) {
+        a.classList.toggle('active', a.getAttribute('href') === '#' + e.target.id);
+      });
+    });
+  }, { rootMargin: '-15% 0px -70% 0px' });
+  secs.forEach(function (s) { io.observe(s); });
+})();
+</script>
+</body>
+</html>

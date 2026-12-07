@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 const REPO = path.resolve(import.meta.dirname, '../../../..');
 const SHOT = path.resolve(process.env.PLENUM_SHOT_DIR || path.join(REPO, 'tmp/shot'));
 const { createLane } = await import(pathToFileURL(path.join(REPO, 'electron/git/ops.mjs')).href);
+const { setSelection } = await import(pathToFileURL(path.join(REPO, 'electron/lane/supervisor.mjs')).href);
 
 const root = path.join(SHOT, 'harbor');
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
@@ -15,6 +16,8 @@ const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).tri
 for (const [name, branch] of [['harbor-oauth', 'feat/oauth'], ['harbor-webhooks', 'fix/webhooks'], ['harbor-audit', 'feat/audit-log']]) {
   await createLane(root, { name, branch, existing: true, lanesFolder: '..', onProgress: () => {} });
 }
+// oauth is a frontend-only lane: own web, borrow backend (+ shared infra) from Protected.
+await setSelection(root, path.join(SHOT, 'harbor-oauth'), ['web']);
 git(root, 'worktree', 'add', '-q', '../harbor-bump-node', 'chore/bump-node');
 git(root, 'worktree', 'add', '-q', '../harbor-openapi', 'docs/openapi');
 

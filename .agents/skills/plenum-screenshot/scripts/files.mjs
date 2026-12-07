@@ -68,12 +68,11 @@ jobs:
 `,
 '.plenum/lane.yaml': `version: 1
 setup: node scripts/bootstrap.mjs
-shared:
-  run: node infra/dev-infra.mjs
-  ready: [4432, 4379]
+# Fallback when resources are invalid.
 run: node src/server.mjs
 ready: http://localhost:{port.api}/healthz
 test: npm test
+protected: shared
 env:
   set:
     HARBOR_API_PORT: "{port.api}"
@@ -87,6 +86,24 @@ ports:
     api:
       port: 4301
       kind: backend
+resources:
+  infra:
+    run: node infra/dev-infra.mjs
+    ready: [4432, 4379]
+    shared: true
+    icon: database
+  backend:
+    run: node src/server.mjs --api
+    needs: [infra]
+    ready: ["http://localhost:{port.api}/healthz"]
+    expose: [api]
+    icon: hard-drives
+  web:
+    run: node src/server.mjs --web
+    needs: [backend]
+    ready: ["{port.web}"]
+    expose: [web]
+    icon: browser
 `,
 'scripts/bootstrap.mjs': `// Per-worktree setup: nothing to install, just fail early on an old Node.
 const major = Number(process.versions.node.split('.')[0]);
@@ -563,8 +580,14 @@ const web = http.createServer((_req, res) => {
   res.end(dashboard.replace('__API__', \`http://localhost:\${config.apiPort}\`));
 });
 
-api.listen(config.apiPort, () => log('info', 'api listening', { port: config.apiPort, lane: process.env.PLENUM_LANE ?? '-' }));
-web.listen(config.webPort, () => log('info', 'dashboard listening', { port: config.webPort }));
+// --api / --web let a lane run only what it owns; omit both for the combined process.
+const mode = process.argv.includes('--api') ? 'api' : process.argv.includes('--web') ? 'web' : 'all';
+if (mode === 'all' || mode === 'api') {
+  api.listen(config.apiPort, () => log('info', 'api listening', { port: config.apiPort, lane: process.env.PLENUM_LANE ?? '-' }));
+}
+if (mode === 'all' || mode === 'web') {
+  web.listen(config.webPort, () => log('info', 'dashboard listening', { port: config.webPort }));
+}
 
 const TARGETS = [
   'https://hooks.acme.example/in',
@@ -591,7 +614,7 @@ function deliverOne() {
   metrics.observe('deliver', ms);
   log('info', 'delivered', { id, event, target, status: 200, ms });
 }
-setInterval(deliverOne, 1100);
+if (mode === 'all' || mode === 'api') setInterval(deliverOne, 1100);
 //#if shutdown
 
 const shutdown = () => {
@@ -664,8 +687,9 @@ Harbor is one process with three jobs: accept events, deliver them, and report o
 
 ## Infrastructure
 
-Postgres and redis are shared across every lane: Protected starts them once with
-\`shared:\` in \`.plenum/lane.yaml\`, and lanes stop and start without touching them.
+Postgres and redis are one shared \`infra\` resource. Lanes declare \`backend\` and
+\`web\` under \`resources:\` in \`.plenum/lane.yaml\`, run only what they change, and
+borrow the rest from Protected (\`protected: shared\`).
 
 ## Rate limiting
 

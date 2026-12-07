@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plenum — Making git feel instant across parallel worktrees</title>
+<meta name="description" content="How batching git queries, caching immutable ref state, and optimistic staging cut multi-worktree board refreshes from 1.27 s to 72 ms.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/blog/blog.css">
+<style>a:focus-visible,button:focus-visible,.nav-dl:focus-visible{outline:2px solid var(--blue);outline-offset:3px;border-radius:4px}</style>
+<script>
+(function (c) {
+  c.add('js');
+  var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+  var ua = navigator.userAgent || '';
+  var mobile = /Android|iPhone|iPad|iPod/i.test(ua) || (navigator.maxTouchPoints > 1 && /mac/i.test(p));
+  var mac = /mac/i.test(p) && !/iPhone|iPad|iPod/i.test(ua) && !(navigator.maxTouchPoints > 1);
+  if (mac) c.add('is-mac');
+  else if (!mobile && (/win|linux/i.test(p) || /Windows|Linux/i.test(ua))) c.add('is-other');
+  else c.add('not-desktop');
+})(document.documentElement.classList);
+</script>
+</head>
+<body>
+<header class="site-head">
+  <a class="brand" href="/"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" class="mark" aria-hidden="true">
+  <defs>
+    <linearGradient id="plenum-forge" gradientUnits="userSpaceOnUse" x1="32" y1="6" x2="32" y2="58">
+      <stop offset="0%" stop-color="#8b93e8"/>
+      <stop offset="48%" stop-color="#5e6ad2"/>
+      <stop offset="100%" stop-color="#3f48a8"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#plenum-forge)" d="M12.50,6.00 L11.24,6.29 L9.98,6.97 L8.91,8.13 L8.23,10.27 L8.23,12.01 L8.91,14.05 L9.88,15.22 L11.63,16.09 L12.99,16.28 L30.74,16.19 L32.58,16.57 L33.55,17.16 L53.54,17.16 L51.50,16.38 L41.22,16.38 L38.99,15.60 L37.63,14.44 L36.75,12.99 L36.17,9.78 L35.40,8.13 L34.33,7.07 L32.49,6.19 L31.42,6.00 Z M10.07,15.31 L11.04,15.90 L12.99,16.28 L30.74,16.19 L32.00,16.38 L33.75,17.25 L34.72,18.22 L35.49,19.68 L35.78,21.04 L35.69,22.88 L35.20,24.24 L34.13,25.60 L32.68,26.47 L31.81,26.66 L12.99,26.66 L11.63,26.96 L10.17,27.83 L37.72,27.83 L38.99,26.96 L40.73,26.47 L51.60,26.47 L53.05,26.08 L54.22,25.31 L55.28,23.85 L55.67,22.69 L55.77,20.84 L55.09,18.71 L53.44,17.06 L51.50,16.38 L41.22,16.38 L39.76,15.99 L38.60,15.31 Z M33.55,25.99 L31.81,26.66 L12.99,26.66 L11.92,26.86 L9.98,27.93 L9.01,29.09 L8.23,31.32 L8.43,33.75 L9.01,35.01 L9.88,35.98 L11.14,36.75 L12.79,37.14 L31.22,37.14 L32.39,37.43 L33.65,38.21 L53.63,38.21 L52.57,37.63 L51.40,37.34 L40.73,37.34 L39.47,37.04 L38.31,36.46 L37.14,35.49 L36.27,34.23 L35.78,32.58 L35.88,30.74 L36.56,29.09 L37.63,27.83 L39.47,26.76 L40.73,26.47 L51.60,26.47 L53.15,25.99 Z M10.46,36.37 L11.14,36.75 L12.79,37.14 L31.22,37.14 L32.10,37.34 L33.84,38.31 L35.10,39.86 L35.69,41.41 L35.78,43.54 L35.40,45.00 L34.52,46.36 L33.55,47.13 L32.00,47.72 L12.31,47.81 L11.24,48.10 L10.27,48.69 L38.01,48.69 L39.28,47.91 L40.83,47.52 L51.79,47.52 L53.83,46.75 L54.99,45.49 L55.67,43.84 L55.67,41.31 L54.90,39.47 L53.25,37.92 L51.40,37.34 L40.73,37.34 L39.47,37.04 L38.21,36.37 Z M33.94,46.84 L32.78,47.52 L31.13,47.81 L11.82,47.91 L9.98,48.88 L8.72,50.53 L8.23,52.47 L8.52,54.80 L9.10,55.96 L10.27,57.13 L11.63,57.81 L12.60,58.00 L31.13,58.00 L32.10,57.81 L33.26,57.32 L34.72,56.06 L35.59,54.41 L36.27,50.82 L37.04,49.56 L38.50,48.30 L40.83,47.52 L51.79,47.52 L53.63,46.84 Z"/>
+  </svg>Plenum</a>
+  <div class="nav-end">
+    <a class="docs" href="https://github.com/SigurdVilstrup/plenum#readme" target="_blank" rel="noopener noreferrer">Docs</a>
+    <a class="gh" href="https://github.com/SigurdVilstrup/plenum" target="_blank" rel="noopener noreferrer" aria-label="Plenum on GitHub" title="GitHub">
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg>
+    </a>
+    <a class="nav-dl nav-dl-mac" href="/updates/Plenum.dmg">Download</a>
+    <a class="nav-dl nav-dl-other" href="/#download">Download</a>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="layout">
+    <article class="prose">
+      <header class="title-block">
+        <div class="meta-line">
+          <time datetime="2026-12-03">2026-12-03</time>
+          <span class="meta-rel">v0.4.14</span>
+        </div>
+        <h1>Making git feel instant across parallel worktrees</h1>
+        <p class="subtitle">A look at why multi-worktree git UIs stall for seconds on a single click, and what it took to get Plenum down to 72 ms.</p>
+      </header>
+
+      <div class="glyph-hero is-bg" data-glyph-box="fast-git" data-side="right" style="view-transition-name: glyph-fast-git" aria-hidden="true">
+        <canvas data-glyph="fast-git" data-size="hero"></canvas>
+      </div>
+
+      <div class="lead">
+        <p>A normal <code>git add</code> takes around 17 ms. Yet when you have five or six worktrees open in a git client, clicking stage on one file can freeze the UI for over two seconds — because the app reloads the entire board before and after the click, spawning dozens of git checks and hitting the remote.</p>
+        <p>We fixed this by batching git queries, caching branch state that did not move, and letting the UI flip staged files right away while a queue drains in the background. On a 6-worktree repo, a cold board load drops from <strong>1,265.7 ms to 143.9 ms</strong>, and a warm refresh takes <strong>72.6 ms</strong> (51.5 ms on Plenum's own repo).</p>
+      </div>
+
+      <section class="sec" id="how-we-tested">
+        <h2>How we tested</h2>
+        <p>We generated a throwaway repo with <strong>6 worktrees, 12 branches, and 150 commits</strong> hooked up to a bare local <code>origin</code> remote, and ran read-only checks on Plenum's own repository. Wall-clock timings (5 to 10 runs, median reported) ran directly against the system <code>git</code> binary; subprocess counts ran in a separate pass with a tiny <code>PATH</code> shim. Historical staging/commit baselines come from commit <code>d40e5a3</code>.</p>
+
+        <figure class="fig">
+          <div class="pipe">
+            <div class="pipe-row">
+              <div class="pipe-label">Before (unbatched): every click triggers two full board reloads</div>
+              <div class="pipe-steps">
+                <span class="node">Click +</span>
+                <span class="arr">&rarr;</span>
+                <span class="node">full board (66)</span>
+                <span class="arr">&rarr;</span>
+                <span class="node">git add</span>
+                <span class="arr">&rarr;</span>
+                <span class="node">full + ls-remote + watch</span>
+              </div>
+            </div>
+            <div class="pipe-row">
+              <div class="pipe-label now">Plenum now: UI updates immediately, queue drains against cached state</div>
+              <div class="pipe-steps">
+                <span class="node hi">UI flips (0.56 ms)</span>
+                <span class="arr hi">&rarr;</span>
+                <span class="node">laneCtx + queue</span>
+                <span class="arr hi">&rarr;</span>
+                <span class="node">git add</span>
+                <span class="arr hi">&rarr;</span>
+                <span class="node hi">light cache (10)</span>
+              </div>
+            </div>
+          </div>
+          <figcaption><strong>Figure 1:</strong> Staging one file before and after. Plenum skips the pre-flight board load, suppresses self-triggered file watchers, and skips network probes on local work.</figcaption>
+        </figure>
+
+        <pre class="cmd">node --test electron/git/board*.test.mjs electron/git/watch.test.mjs app/lib/wip-queue.test.mjs</pre>
+      </section>
+
+      <section class="sec" id="what-we-found">
+        <h2>What we found</h2>
+        <p>Batching the git calls cut a cold board load from <strong>1,265.7 ms</strong> (66 spawns) to <strong>143.9 ms</strong> (21 spawns). When no branches have moved, the ref cache brings refreshes down to <strong>72.6 ms</strong> (10 spawns) on the test repo and <strong>51.5 ms</strong> (6 spawns) on Plenum itself.</p>
+
+        <figure class="fig">
+          <svg viewBox="0 0 488 122" width="100%" height="122" role="img" aria-label="Bar chart showing naive unbatched load at 1265.7 ms versus Plenum commitLane at 282.1 ms, stageLaneFiles at 181.2 ms, local cold at 143.9 ms, and local warm cache at 72.6 ms">
+            <g font-family="var(--font)" font-size="11.5" fill="var(--ink)">
+              <text x="0" y="16">Naive unbatched load</text>
+              <text x="0" y="40">commitLane</text>
+              <text x="0" y="64">stageLaneFiles</text>
+              <text x="0" y="88">local (cold)</text>
+              <text x="0" y="112">local (warm cache)</text>
+            </g>
+            <rect x="138" y="6" width="185" height="12" rx="2" fill="none" stroke="var(--ink)" stroke-width="1.2" />
+            <rect x="138" y="30" width="41.2" height="12" rx="2" fill="var(--primary)" />
+            <rect x="138" y="54" width="26.5" height="12" rx="2" fill="var(--primary)" />
+            <rect x="138" y="78" width="21.0" height="12" rx="2" fill="var(--primary)" />
+            <rect x="138" y="102" width="10.6" height="12" rx="2" fill="var(--primary)" />
+            <g font-family="var(--mono)" font-size="11" fill="var(--ink)">
+              <text x="331" y="16">1,265.7 ms (66 spawns)</text>
+              <text x="187" y="40">282.1 ms (30 spawns)</text>
+              <text x="172" y="64">181.2 ms (18 spawns)</text>
+              <text x="167" y="88">143.9 ms (21 spawns)</text>
+              <text x="156" y="112">72.6 ms (10 spawns)</text>
+            </g>
+          </svg>
+          <figcaption><strong>Figure 2:</strong> Median latency on the 6-worktree, 12-branch benchmark repo (lower is faster).</figcaption>
+        </figure>
+
+        <table class="metrics">
+          <thead>
+            <tr>
+              <th>What we measured</th>
+              <th class="num">Before</th>
+              <th class="num">Plenum</th>
+              <th class="num">Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Cold board load (6 worktrees, 12 branches)</td>
+              <td class="num">1,265.7 ms</td>
+              <td class="num">143.9 ms</td>
+              <td class="gain">8.8x faster</td>
+            </tr>
+            <tr>
+              <td>Warm ref-cache refresh (Plenum repo)</td>
+              <td class="num">180.1 ms (12)</td>
+              <td class="num">51.5 ms (6)</td>
+              <td class="gain">3.5x faster</td>
+            </tr>
+            <tr>
+              <td>Stage 1 file end-to-end (vs <code>d40e5a3</code>)</td>
+              <td class="num">2,310-2,643 ms</td>
+              <td class="num">181.2 ms</td>
+              <td class="gain">~12.7x faster</td>
+            </tr>
+            <tr>
+              <td>Commit end-to-end, excl. hooks (vs <code>d40e5a3</code>)</td>
+              <td class="num">2,283-2,663 ms</td>
+              <td class="num">282.1 ms</td>
+              <td class="gain">~8.1x faster</td>
+            </tr>
+            <tr>
+              <td>10 rapid stage clicks (<code>wip-queue.js</code>)</td>
+              <td class="num">dropped at 30 ms</td>
+              <td class="num">0.562 ms, 0 dropped</td>
+              <td class="gain">10/10 queued</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="sec" id="why-that-matters">
+        <h2>Why that matters</h2>
+        <p>Git itself was rarely the thing slowing down your machine. The real cost was spawning separate subprocesses for every worktree and branch, checking <code>git submodule status</code> without a <code>.gitmodules</code> file, and hitting <code>ls-remote</code> on local clicks.</p>
+
+        <figure class="fig">
+          <div class="arch-grid">
+            <div class="arch-box">
+              <div class="arch-title">Single-flight &amp; watcher gate</div>
+              <div class="arch-row"><span>10 parallel loads</span><span class="val">1 run (105 ms)</span></div>
+              <div class="arch-row hi"><span>Self-write watch</span><span class="val">muted (350 ms)</span></div>
+            </div>
+            <div class="arch-box">
+              <div class="arch-title">Ref-signature cache (Plenum repo)</div>
+              <div class="arch-row"><span>Refs moved</span><span class="val">12 spawns, 180 ms</span></div>
+              <div class="arch-row hi"><span>Refs unchanged</span><span class="val">6 spawns, 51.5 ms</span></div>
+            </div>
+          </div>
+          <figcaption><strong>Figure 3:</strong> How <code>board-coord.mjs</code>, <code>watch.mjs</code>, and <code>refBoardCache</code> stop overlapping refreshes when files change rapidly.</figcaption>
+        </figure>
+
+        <p>Note that push and pull still wait on the network, and slow pre-commit hooks still run at their own pace. On a real GitHub repo, skipping <code>ls-remote</code> on local actions saves another ~400 ms on top of these numbers.</p>
+      </section>
+
+      <section class="sec" id="the-short-version">
+        <h2>The short version</h2>
+        <p>Opening more worktrees shouldn't punish every click you make in git. By caching unchanged refs, coalescing parallel refreshes, and decoupling UI clicks from index locks, Plenum keeps staging and committing snappy even when several lanes are active at once.</p>
+      </section>
+    </article>
+
+    <aside class="toc" aria-label="On this page">
+      <span class="toc-title">On this page</span>
+      <a href="#how-we-tested" class="active">How we tested</a>
+      <a href="#what-we-found">What we found</a>
+      <a href="#why-that-matters">Why that matters</a>
+      <a href="#the-short-version">The short version</a>
+      <div class="toc-next">
+        All articles
+        <a href="/blog/">Back to Blog</a>
+        Next note
+        <a href="/blog/lane-resources.html">Sharing lane resources</a>
+      </div>
+    </aside>
+  </div>
+</main>
+<footer class="site-foot">
+  <div class="foot-inner">
+    <p class="foot-lead">Run parallel lanes on your Mac.</p>
+    <a class="foot-dl foot-dl-mac" href="/updates/Plenum.dmg">Download for macOS</a>
+    <a class="foot-dl foot-dl-other" href="/#download">Get Plenum</a>
+    <p class="foot-note">Free and open source</p>
+  </div>
+</footer>
+<script src="/blog/glyph.js" defer></script>
+<script>
+(function () {
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc a[href^="#"]'));
+  var secs = links.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  if (!secs.length || !('IntersectionObserver' in window)) return;
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      links.forEach(function (a) {
+        a.classList.toggle('active', a.getAttribute('href') === '#' + e.target.id);
+      });
+    });
+  }, { rootMargin: '-15% 0px -70% 0px' });
+  secs.forEach(function (s) { io.observe(s); });
+})();
+</script>
+</body>
+</html>
