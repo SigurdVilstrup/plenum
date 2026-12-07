@@ -50,6 +50,8 @@ export function defaultPrefs() {
     graphColumns: defaultGraphColumns(),
     graphRefPriority: defaultGraphRefPriority(),
     forcePushMode: 'lease',
+    resourcesBudgetBytes: null,
+    showLaneResources: false,
   };
 }
 
@@ -91,7 +93,7 @@ const ENUMS = {
   cloneProtocol: ['https', 'ssh'],
 };
 const ABS_PATHS = ['editorPath', 'terminalPath', 'shellPath', 'cloneDefaultPath', 'lastCloneDir', 'diffToolPath', 'mergeToolPath'];
-const BOOLS = ['reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts'];
+const BOOLS = ['reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts', 'showLaneResources'];
 
 export function getPrefs(userDataDir) {
   const raw = read(userDataDir);
@@ -153,6 +155,9 @@ function sanitize(partial) {
       if (Array.isArray(v)) out[k] = normalizeGraphRefPriority(v);
     } else if (k === 'statsFameCategories') {
       if (Array.isArray(v)) out[k] = normalizeFameCategories(v);
+    } else if (k === 'resourcesBudgetBytes') {
+      if (v === null) out[k] = null;
+      else if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = Math.round(v);
     } else if (k === 'warmTabTtlMs' || k === 'zoom') out[k] = v;
   }
   return out;

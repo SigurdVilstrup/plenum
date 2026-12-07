@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { git, gitOk } from './run.mjs';
-import { loadManifest } from '../lane/manifest.mjs';
+import { loadManifest, resourceSummary } from '../lane/manifest.mjs';
 import { laneStatus } from '../lane/status.mjs';
-import { getProc, getLastTest, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
+import { baselineOwner, canonicalPath, getInstances, getProc, getLastTest, getResourceHints, getResourceNotices, getSelection, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
+import { buildResourceTree } from './resource-tree.mjs';
 import { assignColumns } from './graph-columns.mjs';
 import { BASELINE_KEY, LEGACY_TEAM_BRANCH_KEY, TEAM_BRANCH_KEY, manifestPath } from '../paths.mjs';
 import { probeOrigin, originSummaryFromUrl } from './remote-health.mjs';
@@ -1175,6 +1176,8 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       authorName: tip?.name ?? '',
       head: tree.head,
       prepared,
+      // Saved resource selection (null = owns everything), so a stopped lane's strip can show it.
+      ...(manifest?.resources ? { selection: getSelection(top, tree.path) } : {}),
       ...laneStatus(manifest, index, getProc(top, tree.path), getLastTest(top, tree.path), {
         prepared,
         portSlot: (() => {
@@ -1293,6 +1296,16 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     }))
     : [];
 
+  const summary = manifest ? resourceSummary(manifest) : null;
+  const resourceTree = buildResourceTree({
+    resources: manifest?.resources,
+    valid: Boolean(summary?.resourcesValid),
+    protectedMode: summary?.protected,
+    baselineOwner: canonicalPath(baselineOwner(top)),
+    lanes,
+    instances: manifest?.resources ? getInstances(top) : {},
+  });
+
   return {
     repoName: path.basename(trees[0].path),
     root: trees[0].path,
@@ -1308,8 +1321,14 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
         test: manifest.test || '',
         offset: manifest.ports?.offset ?? 0,
         services,
+        ...summary,
       }
       : null,
+    resourceTree,
+    ...(summary?.resourcesValid ? {
+      resourceHints: getResourceHints(top),
+      resourceNotices: getResourceNotices(top),
+    } : {}),
     readAt: Date.now(),
     tier: tierName,
     stashCount,

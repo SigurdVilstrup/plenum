@@ -83,3 +83,15 @@ test('unprepared non-primary worktree sets runnable: false while keeping hasPort
   assert.equal(s.portSlot, null);
   assert.deepEqual(s.ports, {});
 });
+
+test('forwards proc.warnings only when non-empty', () => {
+  const clean = laneStatus(base, 1, { running: true, state: 'ready' });
+  assert.equal('warnings' in clean, false);
+
+  const empty = laneStatus(base, 1, { running: true, state: 'ready', warnings: [] });
+  assert.equal('warnings' in empty, false);
+
+  const warnings = [{ code: 'switch-failed', message: "Couldn't switch to its own backend." }];
+  const warned = laneStatus(base, 1, { running: true, state: 'ready', warnings });
+  assert.deepEqual(warned.warnings, warnings);
+});

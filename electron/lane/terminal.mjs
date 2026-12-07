@@ -11,8 +11,11 @@ import {
   collectProcessTree,
   prepareUp,
   register,
+  laneNotices,
   resetLog,
   resolveTargetSync,
+  startsWithResources,
+  up,
   waitUntilLaneReady,
 } from './supervisor.mjs';
 import { findGitBash, missingGitBashError } from './shell.mjs';
@@ -190,6 +193,8 @@ class Session {
  * @returns {Promise<object>} supervisor snapshot
  */
 export async function start(root, laneOrPath, opts = {}) {
+  // Resource lanes run detached instances (one log per instance), never a PTY.
+  if (await startsWithResources(root)) return up(root, laneOrPath, opts);
   const pty = loadPty();
   if (!pty) throw Object.assign(new Error(`Terminal unavailable: ${ptyError?.message || 'node-pty failed to load'}`), { code: 'NO_PTY' });
 
@@ -206,6 +211,8 @@ export async function start(root, laneOrPath, opts = {}) {
 
 async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
   const prep = await prepareUp(canonRoot, laneOrPath, opts);
+  // The recipe gained valid resources since `start` checked: finish through the instance path.
+  if (prep.resourcePath) return up(canonRoot, laneOrPath, opts);
   if (prep.existing) {
     if (opts.wait && !prep.existing.ready) {
       return waitUntilLaneReady(canonRoot, lanePath, { timeoutMs: opts.timeoutMs });
@@ -248,6 +255,7 @@ async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
     readyEntries,
     readyEnv: env,
     hup: true,
+    notices: laneNotices(prep.warnings),
   });
 
   let typed = false;
@@ -300,6 +308,14 @@ async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
       ...session.exit,
     });
   });
+
+  // Listeners are attached first so no output or exit is missed while the registry write waits.
+  try {
+    await reg.written;
+  } catch (err) {
+    try { p.kill('SIGHUP'); } catch { /* gone */ }
+    throw err;
+  }
 
   if (opts.wait) {
     const snap = await waitUntilLaneReady(top, cwd, { timeoutMs: opts.timeoutMs });

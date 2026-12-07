@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { manifestPath } from '../paths.mjs';
 
 /** Tiny YAML subset: maps, string/scalar lists, inline arrays, `#` comments. Enough for lane.yaml. */
@@ -172,6 +173,167 @@ export function normalizeSharedField(raw) {
   };
 }
 
+function normalizeNameList(raw) {
+  const arr = Array.isArray(raw) ? raw : typeof raw === 'string' ? splitTopLevelCommas(raw) : [];
+  const out = [];
+  for (const item of arr) {
+    const s = item == null || typeof item === 'object' ? '' : String(item).trim();
+    if (s && !out.includes(s)) out.push(s);
+  }
+  return out.length ? out : undefined;
+}
+
+/**
+ * Normalize `resources`: `{ name: { run, ready?, stop?, needs?, expose?, shared?, icon? } }`.
+ * Field order is fixed so two normalizations compare equal via JSON.stringify.
+ * Keeps invalid-but-safe names; `validateResources` reports them.
+ */
+export function normalizeResources(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const name = String(k || '').trim();
+    if (!name || name === '__proto__') continue;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const ready = normalizeReadyList(v.ready);
+    const stop = typeof v.stop === 'string' ? v.stop.trim() : '';
+    const needs = normalizeNameList(v.needs);
+    const expose = normalizeNameList(v.expose);
+    const icon = typeof v.icon === 'string' ? v.icon.trim() : '';
+    out[name] = {
+      run: typeof v.run === 'string' ? v.run.trim() : '',
+      ...(ready ? { ready } : {}),
+      ...(stop ? { stop } : {}),
+      ...(needs ? { needs } : {}),
+      ...(expose ? { expose } : {}),
+      ...(v.shared === true || v.shared === 'true' ? { shared: true } : {}),
+      ...(/^[a-z0-9-]{1,40}$/.test(icon) ? { icon } : {}),
+    };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** `protected` is isolated by default and stored only as `shared`. */
+export function normalizeProtectedMode(raw) {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'shared' ? 'shared' : undefined;
+}
+
+const RESOURCE_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]*$/;
+
+/**
+ * Doctor warnings, not validation problems: a non-shared resource whose `ready` check points at a
+ * port it doesn't expose, or at a fixed port. If that already answers (another lane's copy), Start
+ * adopts it instead of starting this lane's own. The recipe stays valid either way.
+ * @returns {string[]}
+ */
+export function readyProbeWarnings(manifest) {
+  const res = manifest?.resources;
+  if (!res || typeof res !== 'object') return [];
+  const out = [];
+  for (const [n, r] of Object.entries(res)) {
+    if (!r || r.shared) continue;
+    const own = new Set(r.expose || []);
+    for (const entry of r.ready || []) {
+      const s = String(entry);
+      const refs = [...s.matchAll(/\{port\.([A-Za-z0-9_-]+)\}/g)].map((m) => m[1]);
+      const foreign = refs.find((x) => !own.has(x));
+      if (foreign) {
+        out.push(`resource "${n}": ready checks {port.${foreign}}, which is not one of its own expose ports. If something already answers there, Plenum uses it instead of starting ${n}. Point ready at ${n}'s own ports.`);
+        continue;
+      }
+      if (refs.length) continue;
+      const fixed = typeof entry === 'number' ? String(entry) : (/^\d{2,5}$/.exec(s)?.[0] ?? /:(\d{2,5})\b/.exec(s)?.[1]);
+      if (fixed) out.push(`resource "${n}": ready checks the fixed port ${fixed}. If something already answers there (another lane's ${n}), Plenum uses it instead of starting this one. Use {port.<name>} with one of ${n}'s expose ports.`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Problems in the `resources` graph, as messages: per resource (in file order) then graph-wide.
+ * Never throws and is never called by `loadManifest`; callers decide what a problem means.
+ * @param {{ resources?: object, ports?: { expose?: object } }} manifest
+ * @returns {string[]}
+ */
+export function validateResources(manifest) {
+  const res = manifest?.resources;
+  if (!res || typeof res !== 'object') return [];
+  const names = Object.keys(res);
+  const exposed = manifest.ports?.expose && typeof manifest.ports.expose === 'object' ? manifest.ports.expose : {};
+  const known = (n) => Object.hasOwn(res, n);
+  const out = [];
+  const exposedBy = new Map();
+  for (const n of names) {
+    const r = res[n];
+    const needs = r.needs || [];
+    if (!RESOURCE_NAME_RE.test(n)) out.push(`resource "${n}": invalid name (letters, digits, - and _; must start with a letter)`);
+    if (!String(r.run || '').trim()) out.push(`resource "${n}": needs a run command`);
+    for (const x of needs) if (x === n) out.push(`resource "${n}": cannot need itself`);
+    for (const x of needs) if (x !== n && !known(x)) out.push(`resource "${n}": needs unknown resource "${x}"`);
+    if (r.shared) {
+      for (const x of needs) if (x !== n && known(x) && !res[x].shared) out.push(`resource "${n}": shared resource cannot need non-shared resource "${x}"`);
+    }
+    for (const x of r.expose || []) if (!Object.hasOwn(exposed, x)) out.push(`resource "${n}": expose "${x}" is not in ports.expose`);
+    for (const x of r.expose || []) {
+      if (exposedBy.has(x)) out.push(`resource "${n}": expose "${x}" is already exposed by resource "${exposedBy.get(x)}"`);
+      else exposedBy.set(x, n);
+    }
+  }
+
+  // Iterative DFS; a back edge to a node on the current path closes one cycle.
+  const state = new Map();
+  const seen = new Set();
+  for (const start of names) {
+    if (state.has(start)) continue;
+    const path = [start];
+    const next = [0];
+    state.set(start, 'visiting');
+    while (path.length) {
+      const n = path[path.length - 1];
+      const edges = (res[n].needs || []).filter((x) => x !== n && known(x));
+      const i = next[next.length - 1]++;
+      if (i >= edges.length) {
+        state.set(n, 'done');
+        path.pop();
+        next.pop();
+        continue;
+      }
+      const x = edges[i];
+      if (state.get(x) === 'visiting') {
+        const cycle = path.slice(path.indexOf(x));
+        const lo = cycle.reduce((m, c, j) => (c < cycle[m] ? j : m), 0);
+        const key = [...cycle.slice(lo), ...cycle.slice(0, lo)].join('\0');
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(`resources: dependency cycle ${[...cycle, x].join(' \u2192 ')}`);
+        }
+      } else if (!state.has(x)) {
+        state.set(x, 'visiting');
+        path.push(x);
+        next.push(0);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Board-facing view: resource names in file order and whether Protected shares them; with resources
+ * declared, also each one's icon and whether the block is valid (invalid = Start falls back to `run`).
+ */
+export function resourceSummary(manifest) {
+  const res = manifest?.resources || {};
+  const names = Object.keys(res);
+  return {
+    resources: names,
+    protected: manifest?.protected === 'shared' ? 'shared' : 'isolated',
+    ...(names.length ? {
+      resourceIcons: Object.fromEntries(names.map((n) => [n, res[n]?.icon || ''])),
+      resourcesValid: !validateResources(manifest).length,
+    } : {}),
+  };
+}
+
 /** Canonical runtime view of `manifest.shared`, or null when unconfigured. */
 export function sharedConfig(manifest) {
   const s = manifest?.shared;
@@ -260,6 +422,8 @@ export function buildManifestFromRaw(raw) {
   const hostRaw = cleanExposeHost(raw.ports?.host ?? raw.urls?.host);
   const defaultHost = hostRaw || DEFAULT_EXPOSE_HOST;
   const slots = cleanSlotsCount(raw.ports?.slots);
+  const resourcesIn = normalizeResources(raw.resources);
+  const protectedIn = normalizeProtectedMode(raw.protected);
   const ports = {
     offset: Number(raw.ports?.offset ?? 0),
     ...(hostRaw && hostRaw !== DEFAULT_EXPOSE_HOST ? { host: hostRaw } : {}),
@@ -275,9 +439,12 @@ export function buildManifestFromRaw(raw) {
     run: raw.run ?? undefined,
     ready: normalizeReadyList(raw.ready),
     test: raw.test ?? undefined,
+    ...(resourcesIn ? { resources: resourcesIn } : {}),
+    ...(protectedIn ? { protected: protectedIn } : {}),
     env: {
       copy: Array.isArray(raw.env?.copy) ? raw.env.copy : [],
-      set: raw.env?.set && typeof raw.env.set === 'object' && !Array.isArray(raw.env.set) ? raw.env.set : {},
+      // Env values are strings: `PORT: 4600` and a form's "4600" must load the same (Save compares them).
+      set: normalizeEnvMap(raw.env?.set),
     },
     ports,
     services: normalizeServices(raw.services),
@@ -410,8 +577,10 @@ export function isLaneEnvKey(key) {
 export function buildLaneEnv(manifest, portSlot, baseEnv = process.env) {
   const safeManifest = manifest ?? { ports: { offset: 0, expose: {} } };
   const slot = Number(portSlot) || 0;
-  const ports = resolvePorts(safeManifest, slot);
-  const urls = resolveAllUrls(safeManifest, slot);
+  return laneEnv(safeManifest, slot, resolvePorts(safeManifest, slot), resolveAllUrls(safeManifest, slot), baseEnv);
+}
+
+function laneEnv(safeManifest, slot, ports, urls, baseEnv, resource) {
   const offset = (safeManifest.ports?.offset ?? 0) * slot;
   const ctx = {
     offset,
@@ -422,6 +591,7 @@ export function buildLaneEnv(manifest, portSlot, baseEnv = process.env) {
     url: urls,
     urls,
     manifest: safeManifest,
+    ...(resource ? { resource } : {}),
   };
   const env = { ...baseEnv };
   for (const k of Object.keys(env)) {
@@ -445,8 +615,62 @@ export function buildLaneEnv(manifest, portSlot, baseEnv = process.env) {
 }
 
 /**
+ * Stable hash of the sorted `(resource, key, slot)` binding entries, hashed exactly as given
+ * (falsy entries skipped). Covers bindings only, not the owner slot or the manifest.
+ */
+export function envSignature(bindings) {
+  const entries = Object.keys(bindings ?? {}).filter((r) => bindings[r]).sort()
+    .map((r) => [r, bindings[r].key ?? null, bindings[r].slot ?? null]);
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 16);
+}
+
+/**
+ * `buildLaneEnv` for one resource instance. `bindings` maps resource → `{ slot }` of the instance
+ * serving it; unbound `shared: true` resources are served at slot 0. A `ports.expose` name exposed
+ * by exactly one resource takes that resource's slot; other names keep `ownerSlot`.
+ * `ctx.resource.<name>` = `{ port, url, ports, urls }` of the instance serving that resource.
+ * A binding without a numeric `slot` counts as unbound. `envSig` = `envSignature(bindings)`:
+ * it covers bindings only, not `ownerSlot` or the manifest.
+ */
+export function buildInstanceEnv(manifest, { ownerSlot, bindings } = {}, baseEnv = process.env) {
+  const envSig = envSignature(bindings);
+  const resources = manifest?.resources;
+  if (!resources) return { ...buildLaneEnv(manifest, ownerSlot, baseEnv), envSig };
+  const owner = Number(ownerSlot) || 0;
+  const slotOf = (r) => {
+    const s = bindings?.[r]?.slot;
+    return Number.isFinite(s) ? s : (resources[r].shared ? 0 : owner);
+  };
+  const ports = resolvePorts(manifest, owner);
+  const urls = resolveAllUrls(manifest, owner);
+  const exposers = {};
+  const resource = {};
+  for (const [r, def] of Object.entries(resources)) {
+    const slotPorts = resolvePorts(manifest, slotOf(r));
+    const slotUrls = resolveAllUrls(manifest, slotOf(r));
+    const entry = { ports: {}, urls: {} };
+    for (const name of def.expose ?? []) {
+      if (!(name in slotPorts)) continue;
+      (exposers[name] ??= []).push(r);
+      entry.ports[name] = slotPorts[name];
+      if (slotUrls[name]) entry.urls[name] = slotUrls[name];
+    }
+    entry.port = Object.values(entry.ports)[0];
+    entry.url = Object.values(entry.urls)[0];
+    resource[r] = entry;
+  }
+  for (const [name, rs] of Object.entries(exposers)) {
+    if (rs.length !== 1) continue; // invalid per validateResources; keep the owner slot defensively
+    ports[name] = resource[rs[0]].ports[name];
+    if (resource[rs[0]].urls[name]) urls[name] = resource[rs[0]].urls[name];
+  }
+  return { ...laneEnv(manifest, owner, ports, urls, baseEnv, resource), envSig };
+}
+
+/**
  * Replace `{offset}`, `{lane}`, `{slot}`, `{port.<name>}`, `{ports.<name>}`,
- * `{url.<name>}`, `{urls.<name>}`, `{ports.<name>.all}`, and `{urls.<name>.all}`.
+ * `{url.<name>}`, `{urls.<name>}`, `{ports.<name>.all}`, `{urls.<name>.all}`, and
+ * `{resource.<name>.port|url}` (from `ctx.resource`; unknown resources render empty).
  */
 export function renderTemplate(str, ctx = {}) {
   if (typeof str !== 'string') return str;
@@ -476,6 +700,7 @@ export function renderTemplate(str, ctx = {}) {
     return vals.join(',');
   };
   return str
+    .replace(/\{resource\.([^.}]+)\.(port|url)\}/g, (_, name, key) => String(Object.hasOwn(ctx.resource ?? {}, name) ? (ctx.resource[name][key] ?? '') : ''))
     .replaceAll('{offset}', String(ctx.offset ?? ''))
     .replaceAll('{lane}', String(ctx.lane ?? ''))
     .replaceAll('{slot}', String(ctx.slot ?? ctx.lane ?? ''))
@@ -526,6 +751,20 @@ export function dumpManifest(m, { indent = 2, eol = '\n' } = {}) {
     lines.push(`ready: ${dumpInlineArray(m.ready)}`);
   }
   if (m.test) lines.push(`test: ${yamlScalar(m.test)}`);
+  if (m.resources && typeof m.resources === 'object' && Object.keys(m.resources).length) {
+    lines.push('resources:');
+    for (const [name, r] of Object.entries(m.resources)) {
+      lines.push(`${pad(1)}${name}:`);
+      lines.push(`${pad(2)}run: ${yamlScalar(r.run ?? '')}`);
+      if (Array.isArray(r.ready) && r.ready.length) lines.push(`${pad(2)}ready: ${dumpInlineArray(r.ready)}`);
+      if (r.stop) lines.push(`${pad(2)}stop: ${yamlScalar(r.stop)}`);
+      if (Array.isArray(r.needs) && r.needs.length) lines.push(`${pad(2)}needs: ${dumpInlineArray(r.needs)}`);
+      if (Array.isArray(r.expose) && r.expose.length) lines.push(`${pad(2)}expose: ${dumpInlineArray(r.expose)}`);
+      if (r.shared) lines.push(`${pad(2)}shared: true`);
+      if (r.icon) lines.push(`${pad(2)}icon: ${yamlScalar(r.icon)}`);
+    }
+  }
+  if (m.protected === 'shared') lines.push('protected: shared');
   const copy = m.env?.copy || [];
   const set = m.env?.set && typeof m.env.set === 'object' && !Array.isArray(m.env.set) ? m.env.set : {};
   if (copy.length || Object.keys(set).length) lines.push('env:');
@@ -608,13 +847,13 @@ export async function getManifest(repoPath) {
     text = await fs.readFile(file, 'utf8');
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return { hasManifest: false, path: file, text: null, manifest: null, error: null };
+      return { hasManifest: false, path: file, text: null, manifest: null, error: null, problems: [] };
     }
     throw err;
   }
   try {
     const manifest = await loadManifest(file);
-    return { hasManifest: true, path: file, text, manifest, error: null };
+    return { hasManifest: true, path: file, text, manifest, error: null, problems: validateResources(manifest) };
   } catch (err) {
     return {
       hasManifest: true,
@@ -622,6 +861,7 @@ export async function getManifest(repoPath) {
       text,
       manifest: null,
       error: String(err?.message || err),
+      problems: [],
     };
   }
 }
@@ -639,6 +879,8 @@ export function normalizeManifestInput(obj) {
   const hostRaw = cleanExposeHost(portsIn.host ?? raw.urls?.host);
   const defaultHost = hostRaw || DEFAULT_EXPOSE_HOST;
   const slots = cleanSlotsCount(portsIn.slots);
+  const resourcesIn = normalizeResources(raw.resources);
+  const protectedIn = normalizeProtectedMode(raw.protected);
   return {
     version: 1,
     ...(raw.prereq ? { prereq: String(raw.prereq).trim() } : {}),
@@ -647,11 +889,11 @@ export function normalizeManifestInput(obj) {
     run: raw.run || undefined,
     ready: normalizeReadyList(raw.ready),
     test: raw.test || undefined,
+    ...(resourcesIn ? { resources: resourcesIn } : {}),
+    ...(protectedIn ? { protected: protectedIn } : {}),
     env: {
       copy: Array.isArray(envIn.copy) ? envIn.copy.map(String).filter(Boolean) : [],
-      set: envIn.set && typeof envIn.set === 'object' && !Array.isArray(envIn.set)
-        ? Object.fromEntries(Object.entries(envIn.set).filter(([k]) => k))
-        : {},
+      set: normalizeEnvMap(envIn.set),
     },
     ports: {
       offset: Number(portsIn.offset ?? 100),
@@ -686,6 +928,8 @@ export function manifestReference() {
       run: 'Required lane start command. Supports templates like {port.web}.',
       ready: 'Optional readiness checks before marking lane ready: port numbers, http(s) URLs, or shell commands.',
       test: 'Optional one-shot test command run by Test / lane.test.',
+      resources: 'Optional resource graph: { <name>: { run, ready?, stop?, needs?, expose?, shared?, icon? } }. When valid, Start runs these instead of `run`; `needs` lists resources started first, `ready` is its readiness probe (rendered at the instance’s own slot, so point it at the resource’s own exposed ports, e.g. {port.api} on the resource that exposes api), `stop` its stop command, `expose` lists ports.expose names the resource serves (each name can be exposed by only one resource), `shared: true` runs one instance per repo from the primary checkout (how infra is expressed), `icon` picks its board icon. A lane runs only the resources it owns and borrows the rest from a running instance; pick the owned ones with `plenum up <lane> --with web,backend` or MCP `lane.up { resources: [...] }` (unknown names are rejected with the valid ones, and the choice is remembered for the lane). Invalid resources fall back to `run`.',
+      protected: "Optional. `shared` lets lanes borrow the resources Protected is running; omitted means isolated (the default, nothing borrowed from Protected).",
       'env.copy': 'Optional list of repo-relative files copied from Protected to new lanes (e.g. .env).',
       'env.set': 'Optional map of extra/renamed env vars with template substitution.',
       'ports.offset': 'Port increment per slot (lane port = base + offset * slot; Protected is slot 0).',
@@ -705,6 +949,6 @@ export function manifestReference() {
       'PLENUM_PORT_<NAME>': 'Resolved port for every entry in ports.expose (non-alphanumerics in <NAME> become _, uppercased).',
       'PLENUM_URL_<NAME>': 'Resolved <scheme>://<host>:<port> for every non-none scheme entry in ports.expose.',
     },
-    templates: ['{lane}', '{slot}', '{offset}', '{port.<name>}', '{ports.<name>}', '{url.<name>}', '{urls.<name>}', '{ports.<name>.all}', '{urls.<name>.all}'],
+    templates: ['{lane}', '{slot}', '{offset}', '{port.<name>}', '{ports.<name>}', '{url.<name>}', '{urls.<name>}', '{ports.<name>.all}', '{urls.<name>.all}', '{resource.<name>.port}', '{resource.<name>.url}'],
   };
 }

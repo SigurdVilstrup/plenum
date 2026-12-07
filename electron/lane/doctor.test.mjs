@@ -178,6 +178,7 @@ test('doctor explains aspire apphost without inventing a run command', async () 
     assert.equal(proposed.run, undefined);
     assert.equal(canAccept, false);
     assert.ok(findings.some((f) => /apphost\.mts/i.test(f) && /add a run:/i.test(f)));
+    assert.ok(findings.some((f) => /resources:/.test(f) && /multi-app/i.test(f)));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -430,6 +431,7 @@ test('doctor detects Nx start target, static frontends, origins, and diff agains
     const res = await doctor(root);
     assert.equal(res.proposed.run, 'npx nx run api:start');
     assert.ok(res.frontends.includes('angular'));
+    assert.ok(res.findings.some((f) => /resources:/.test(f) && /multi-app/i.test(f)));
     assert.ok(res.origins.some((o) => o.path === 'cors.ts'));
     assert.ok(res.diff && res.diff.summary.length > 0);
     assert.match(res.agentPrompt, /Static bundle frontends/);
@@ -492,5 +494,34 @@ test('acceptManifest refuses a symlinked .gitignore', async () => {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('doctor warns (without making the recipe invalid) when a resource ready check points outside its own ports', async () => {
+  const root = fixtureRepo({ compose: false, makefile: false, apphost: false });
+  try {
+    fs.mkdirSync(path.join(root, '.plenum'));
+    fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), [
+      'version: 1', 'run: npm run dev', 'ports:', '  offset: 10', '  expose:', '    db: 4600', '    api: 4601', '    web: 4602',
+      'resources:',
+      '  infra:', '    run: node db.js', '    shared: true', '    ready: ["http://127.0.0.1:{port.db}/"]', '    expose: [db]',
+      '  backend:', '    run: node api.js', '    needs: [infra]', '    ready: ["http://127.0.0.1:{port.web}/health"]', '    expose: [api]',
+      '  web:', '    run: node web.js', '    needs: [backend]', '    ready: [3000]', '    expose: [web]',
+      '  worker:', '    run: node w.js', '    ready: ["curl -sf http://localhost:8080/ok"]', '    expose: []',
+      '',
+    ].join('\n'));
+    const { findings } = await doctor(root);
+    const warn = findings.filter((f) => f.startsWith('warning: resource'));
+    assert.deepEqual(warn, [
+      'warning: resource "backend": ready checks {port.web}, which is not one of its own expose ports. If something already answers there, Plenum uses it instead of starting backend. Point ready at backend\'s own ports.',
+      'warning: resource "web": ready checks the fixed port 3000. If something already answers there (another lane\'s web), Plenum uses it instead of starting this one. Use {port.<name>} with one of web\'s expose ports.',
+      'warning: resource "worker": ready checks the fixed port 8080. If something already answers there (another lane\'s worker), Plenum uses it instead of starting this one. Use {port.<name>} with one of worker\'s expose ports.',
+    ]);
+    // Shared resources are never checked, and the recipe stays valid.
+    assert.equal(findings.some((f) => /resource "infra"/.test(f)), false);
+    const { validateResources } = await import('./manifest.mjs');
+    assert.deepEqual(validateResources(await loadManifest(path.join(root, '.plenum', 'lane.yaml'))), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -1,0 +1,25 @@
+version: 1
+run: npm start
+ports:
+  offset: 100
+  expose:
+    api: 5055
+    web: 5001
+protected: shared
+resources:
+  infra:
+    run: docker compose up db
+    ready: [5432]
+    shared: true
+    icon: plugs-connected
+  backend:
+    run: npm run api
+    needs: [infra]
+    expose: [api]
+    icon: hard-drives
+  web:
+    run: "orch --profile=web --label \"a:b\" # x"
+    needs: [backend]
+    ready: [5001]
+    expose: [web]
+    icon: browser

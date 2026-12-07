@@ -28,6 +28,7 @@ import {
   measureOpenBodyBudget,
   openSectionKeys,
   readSectionHeights,
+  sectionHeightDefaults,
   resizeSectionHeights,
   writeSectionHeights,
 } from './lib/section-heights.js';
@@ -65,12 +66,31 @@ import {
 } from './lib/cleanup.js';
 import { protectedRowSubtitle, laneRunState, infraRunState } from './lib/protected-row.js';
 import {
+  RESOURCE_ICONS, resourceIcon, resourcesToDraft, draftToResources, draftResourceProblems, resourceGraphSvg, renameResource,
+} from './lib/lane-resources.js';
+import {
+  defaultSelection, selectionProblem, guideRows, planPreview, planNote, resourceSetParts, resourceSetLabel,
+} from './lib/start-guide.js';
+import {
+  firstLine,
+  reconcileProgressModel,
+  reconcileSettledNotice,
+  laneNotices,
+  createRefreshCoalescer,
+} from './lib/reconcile-ui.js';
+import {
   createBoardSeqGuard,
   createWipQueueManager,
   mergeTieredBoard,
   dirtyIsStaged,
   dirtyIsUnstaged,
 } from './lib/wip-queue.js';
+import {
+  buildUsageViewModel,
+  formatBytes,
+  laneUsageFor,
+  usageTotalSummary,
+} from './lib/resource-usage.js';
 
 const api = window.plenum;
 const isMac = api?.isMac ?? (api?.platform === 'darwin');
@@ -200,6 +220,10 @@ const state = {
   /** Tab ids with a quiet board/branch refresh in flight (#47). */
   refreshingByTab: new Set(),
   loudRefreshByTab: new Set(), // #116 only an asked-for refresh shows spinners / blocks rows
+  /** Active reconcile state keyed by repo root (steps + status). */
+  reconcileByRoot: new Map(),
+  /** Latest measured resource usage keyed by repo root when showLaneResources is enabled. */
+  laneUsageByRoot: new Map(),
   /** Bumped on every tab switch so superseded select/load work stops painting. */
   switchSeq: 0,
   pendingGraphScroll: null,
@@ -209,6 +233,85 @@ const state = {
 
 const boardSeq = createBoardSeqGuard();
 const wipQueue = createWipQueueManager();
+const reconcileSeqByRoot = new Map();
+const reconcileLastByRoot = new Map();
+const reconcileSettledSeqByRoot = new Map();
+const seenResourceNoticesByRoot = new Map();
+/** root → the latest auto-stop notice that arrived while the app was open; it stays in the hints until dismissed. */
+const lastResourceNoticeByRoot = new Map();
+const refreshCoalescer = createRefreshCoalescer();
+
+function syncResourceNotices(board) {
+  const root = board?.root;
+  if (!root || !Array.isArray(board.resourceNotices)) return;
+  const notices = board.resourceNotices.filter((n) => n?.id && n?.message);
+  if (!seenResourceNoticesByRoot.has(root)) {
+    seenResourceNoticesByRoot.set(root, new Set(notices.map((n) => n.id)));
+    return;
+  }
+  const seen = seenResourceNoticesByRoot.get(root);
+  const fresh = [];
+  for (const n of notices) {
+    if (seen.has(n.id)) continue;
+    seen.add(n.id);
+    fresh.push(n);
+  }
+  if (fresh.length) {
+    toast(fresh.map((n) => n.message).join(' · '));
+    lastResourceNoticeByRoot.set(root, fresh.at(-1));
+  }
+}
+
+async function syncReconcileState(root) {
+  if (!root || !api) return;
+  const seq = (reconcileSeqByRoot.get(root) || 0) + 1;
+  reconcileSeqByRoot.set(root, seq);
+  const rec = await api.invoke('reconcile.state', { __root: root }).catch(() => null);
+  if (reconcileSeqByRoot.get(root) !== seq) return;
+  if (rec?.steps?.length) {
+    state.reconcileByRoot.set(root, rec);
+    reconcileLastByRoot.set(root, rec);
+  } else {
+    state.reconcileByRoot.delete(root);
+  }
+  if (state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
+    paintPanel();
+  }
+}
+
+async function handleReconcileChanged(root) {
+  if (!root || !api) return;
+  const seq = (reconcileSeqByRoot.get(root) || 0) + 1;
+  reconcileSeqByRoot.set(root, seq);
+  const prev = state.reconcileByRoot.get(root) || null;
+  const rec = await api.invoke('reconcile.state', { __root: root }).catch(() => null);
+  if (reconcileSeqByRoot.get(root) !== seq) return;
+  if (rec?.steps?.length) {
+    state.reconcileByRoot.set(root, rec);
+    reconcileLastByRoot.set(root, rec);
+    if (state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
+      paintPanel();
+    }
+    return;
+  }
+  const finished = prev || reconcileLastByRoot.get(root) || null;
+  state.reconcileByRoot.delete(root);
+  reconcileLastByRoot.delete(root);
+  if (finished) {
+    reconcileSettledSeqByRoot.set(root, (reconcileSettledSeqByRoot.get(root) || 0) + 1);
+    revealSelectedLane = true;
+  }
+  if (state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
+    paintPanel();
+  }
+  if (state.board?.root === root) {
+    await refresh().catch(() => {});
+    if (finished && state.board?.root === root) {
+      const notice = reconcileSettledNotice(finished, state.board);
+      if (notice) toast(notice.text, notice.kind);
+    }
+  }
+}
 
 async function drainWipBeforeOp(tabId, laneIndex = null) {
   if (!tabId) return;
@@ -415,6 +518,21 @@ async function setPref(partial, render = true) {
   if ('tabFavicons' in partial) {
     applyStore(await invoke('tabs.list'));
     paintTabs();
+  }
+  if ('showLaneResources' in partial) {
+    if (partial.showLaneResources && state.board?.root) {
+      if (resourcesView.data && resourcesView.root === state.board.root) {
+        state.laneUsageByRoot.set(state.board.root, resourcesView.data);
+      }
+      loadBoardUsage(state.board.root);
+    } else if (!partial.showLaneResources) {
+      state.laneUsageByRoot.clear();
+    }
+    if (!state.settings.open && state.board) paintPanel();
+  }
+  if ('resourcesBudgetBytes' in partial) {
+    if (state.prefs.showLaneResources && state.board?.root) loadBoardUsage(state.board.root);
+    if (isResourcesPageVisible()) loadResourcesUsage();
   }
   if (!render) return;
   const top = el.settingsBody.scrollTop;
@@ -879,6 +997,9 @@ function settleBoard(tabId, root, board, opts) {
         if (projected.readAt) state.board.readAt = projected.readAt;
         if (projected.tier === 'full') state.board.tier = 'full';
       }
+      if (state.prefs.showLaneResources && state.board?.root && !state.settings.open) {
+        loadBoardUsage(state.board.root);
+      }
       return true;
     }
     applyBoard(board, opts);
@@ -1160,6 +1281,7 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
     }
   }
   if (tabSwitch) el.body.classList.add('is-tab-switching');
+  syncResourceNotices(board);
   paint({ skipGraph, skipFilePane });
   if (state.pendingGraphScroll != null) {
     const rows = el.graph?.querySelector('.rows');
@@ -1184,6 +1306,12 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
     }
   });
   if (board?.root) {
+    if (prev?.root !== board.root || tabSwitch) {
+      syncReconcileState(board.root);
+    }
+    if (state.prefs.showLaneResources && !state.settings.open) {
+      loadBoardUsage(board.root);
+    }
     const tabId = state.store.activeId;
     const root = board.root;
     if (!board.displayRoot) {
@@ -1241,6 +1369,7 @@ function followSelectedLane() {
 }
 
 function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
+  syncResourcesPolling();
   paintTabs();
   const overviewOpen = state.branchOverview.open;
   const cleanupOpen = state.cleanup.open;
@@ -1780,6 +1909,7 @@ async function closeTab(tab) {
   state.opsByTab.delete(tab.id);
   state.refreshingByTab.delete(tab.id);
   state.loudRefreshByTab.delete(tab.id);
+  refreshCoalescer.clear(tab.id);
   const before = { ...tab };
   pushTabRestoreUndo(before, `close ${tab.title}`);
   let res;
@@ -2095,7 +2225,35 @@ const PAUSED_OP_LABEL = { rebase: 'rebasing', merge: 'merging', 'cherry-pick': '
 // Spinner in front of the label while a rebase is on the lane, running or stopped.
 const opLabelHTML = (op) => `${op === 'rebase' ? '<i class="spinner btn-spin op-spin" aria-hidden="true"></i>' : ''}${esc(PAUSED_OP_LABEL[op] || 'paused')}`;
 
-function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '' } = {}) {
+function laneMemBadgeHTML(lu) {
+  if (!lu) return '';
+  const tip = lu.heavy ? `${lu.formatted} · Heavy (> 25% of memory budget)` : `${lu.formatted} memory in use`;
+  return `<span class="lane-mem mono${lu.heavy ? ' heavy' : ''}" data-lane-mem title="${esc(tip)}">${esc(lu.formatted)}</span>`;
+}
+
+function baselineMemHTML(usage) {
+  if (!usage || usage.unsupported) return '';
+  const insts = (usage.instances || []).filter((i) => !i.shared && !i.lane);
+  if (!insts.length) return '';
+  const rssBytes = insts.reduce((n, i) => n + (Number(i.rssBytes) || 0), 0);
+  return laneMemBadgeHTML({
+    rssBytes,
+    formatted: formatBytes(rssBytes),
+    heavy: Number(usage.budgetBytes) > 0 && rssBytes > Number(usage.budgetBytes) * 0.25,
+  });
+}
+
+function panelUsageFootHTML(b) {
+  if (!state.prefs.showLaneResources || !b?.root) return '';
+  const sum = usageTotalSummary(state.laneUsageByRoot.get(b.root));
+  if (!sum) return '';
+  return `<div class="panel-usage-foot${sum.overBudget ? ' over' : ''}" data-panel-usage-total title="Total memory across running services (${esc(sum.totalFormatted)} of ${esc(sum.budgetFormatted)} budget)">
+    <span class="panel-usage-label">${iconHTML('gauge', 'sm')}<span>Memory</span></span>
+    <span class="mono">${esc(sum.totalFormatted)} / ${esc(sum.budgetFormatted)}</span>
+  </div>`;
+}
+
+function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '', sub = '' } = {}) {
   const enter = state.enteringLanes.has(l.index) ? ' enter' : '';
   const flash = state.flashMarks.has(l.index) ? ' flash' : '';
   const rs = laneRunState(l);
@@ -2107,15 +2265,24 @@ function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '' } = {}) {
     ? `<span class="meta bad" title="${esc(l.operation)} is stopped half-way · select the lane and use Resolve">${opLabelHTML(l.operation)}</span>`
     : rs === 'failed'
     ? `<span class="meta bad" title="Last run failed · open the terminal for output">failed</span>`
-    : (l.readiness === 'safe' ? `<span class="meta ok">merged</span>` : `<span class="meta"></span>`);
+    : (l.warnings?.length
+      ? `<span class="meta warn" title="${esc(firstLine(l.warnings[0].message))}">notice</span>`
+      : (l.readiness === 'safe' ? `<span class="meta ok">merged</span>` : `<span class="meta"></span>`));
+  const mem = state.prefs.showLaneResources && b?.root
+    ? laneMemBadgeHTML(laneUsageFor(state.laneUsageByRoot.get(b.root), l))
+    : '';
   const isSelected = l.index === selected;
   const hasStrip = isSelected && !infraOn;
   const rowCls = hasStrip ? ' selected' : (isSelected ? ' current' : '');
   // #185: one strip under the selected lane inside Lanes — section height stays put when switching.
   return `<div class="lane-block${hasStrip ? ' selected' : ''}${treeCls}">
-    <button class="lane-row${enter}${rowCls}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)}">
-      ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneWipHTML(l)}</span>
-    </button>
+    ${sub
+    ? `<button class="lane-row lane-row-two-line${enter}${rowCls}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)}">
+      ${mark}<span class="lane-stack"><span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneWipHTML(l)}${mem}</span><span class="protected-sub" title="${esc(sub)}">${esc(sub)}</span></span>
+    </button>`
+    : `<button class="lane-row${enter}${rowCls}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)}">
+      ${mark}<span class="lane-main"><span class="name">${esc(l.name)}</span>${meta}${laneWipHTML(l)}${mem}</span>
+    </button>`}
     ${hasStrip ? laneRunHTML(l) : ''}
   </div>`;
 }
@@ -2139,8 +2306,296 @@ function infraTargeted(b = state.board) {
 
 function targetInfra() {
   state.branchFilter = '';
+  state.baselineFor = null;
   state.infraFor = `${state.board?.root}#${state.selectedLane}`;
   paint();
+}
+
+/** The Plenum-started baseline row holds the strip like Infra does (resource recipes only). */
+function baselineTargeted(b = state.board) {
+  return Boolean(b?.resourceTree?.baseline) && state.baselineFor === `${b.root}#${state.selectedLane}`;
+}
+
+function targetBaseline() {
+  state.infraFor = null;
+  state.baselineFor = `${state.board?.root}#${state.selectedLane}`;
+  paint();
+}
+
+const TREE_STATE_LABEL = { running: 'Running', starting: 'Starting…', failed: 'Failed', stopped: 'Stopped' };
+const TREE_META_CLS = { running: 'ok', starting: 'warn', failed: 'bad' };
+
+/** Infrastructure root for a recipe whose infra is `shared: true` resources (no top-level `shared:`). */
+function resInfraRowHTML(infra, hasKids) {
+  const rs = infra.state;
+  const names = infra.resources.join(' · ');
+  return `<div class="lane-block infra-root${hasKids ? ' has-kids' : ''}" data-res-infra>
+    <div class="lane-row infra-row" title="${esc(`Infrastructure · ${TREE_STATE_LABEL[rs]}\nShared by every lane: ${names}`)}">
+      <span class="mark infra ${rs}">${iconHTML('plugs-connected')}${runBadgeHTML(rs)}</span>
+      <span class="lane-main"><span class="name">Infrastructure</span><span class="meta ${TREE_META_CLS[rs] || ''}">${esc(names)}</span></span>
+    </div>
+  </div>`;
+}
+
+/** The Plenum-started baseline (e.g. `backend`): lanes that borrow it nest under this row. */
+function baselineRowHTML(base, on, cls) {
+  const rs = base.state;
+  const name = base.resources.join(' · ') || 'baseline';
+  const icons = state.board?.manifestSummary?.resourceIcons || {};
+  // plenum = Plenum started it for lanes; user = you started it (app, CLI or MCP); external = it was already running.
+  const by = { plenum: 'started by Plenum', user: 'started by you' }[base.startedBy] || 'already running outside Plenum';
+  const canStop = base.startedBy === 'plenum' && rs !== 'stopped';
+  const stopTip = base.startedBy !== 'plenum' ? 'Plenum stops only what it started' : 'Already stopped';
+  const sub = rs === 'running' ? `shared · ${by}` : `${TREE_STATE_LABEL[rs]} · ${by}`;
+  const title = `Shared ${name} · ${TREE_STATE_LABEL[rs]}\nOne copy Plenum starts from the main checkout for every lane that doesn’t change it.`;
+  return `<div class="lane-block tree-parent${cls}${on ? ' selected' : ''}" data-baseline-row>
+    <button class="lane-row lane-row-two-line${on ? ' selected' : ''}" type="button" data-baseline aria-pressed="${on}" title="${esc(title)}">
+      <span class="mark infra ${rs}">${iconHTML(resourceIcon(icons[base.resources[0]]))}${runBadgeHTML(rs)}</span>
+      <span class="lane-stack">
+        <span class="lane-main"><span class="name">${esc(name)}</span>${state.prefs.showLaneResources && state.board?.root ? baselineMemHTML(state.laneUsageByRoot.get(state.board.root)) : ''}</span>
+        <span class="protected-sub">${esc(sub)}</span>
+      </span>
+    </button>
+    ${on ? `<div class="lane-run">${canStop
+    ? `<button class="iconbtn danger" type="button" data-baseline-act="down" title="Stop the shared ${esc(name)}" aria-label="Stop the shared ${esc(name)}">${iconHTML('stop')}</button>`
+    : `<span class="lane-run-tip" title="${esc(stopTip)}"><button class="iconbtn" type="button" disabled aria-label="Stop ${esc(name)} (${esc(stopTip)})">${iconHTML('stop')}</button></span>`}</div>` : ''}
+  </div>`;
+}
+
+/** Scroll the selected lane into view on the next panel paint (after a selection or a settled change). */
+let revealSelectedLane = false;
+/** Whether the last panel paint showed the load state ("Applying changes"). */
+let panelShowedReconcile = false;
+
+/** `${root}#${lanePath}` → the lane's resource line when no change was being applied. */
+const settledResLabels = new Map();
+
+/**
+ * Lanes body for a recipe with resources (`board.resourceTree`): Infrastructure root → Protected
+ * (with its borrowers when it shares) → the Plenum-started baseline with its borrowers → other lanes.
+ * Rows stay plain: name plus one line of what the lane runs and borrows.
+ */
+function resourceTreeHTML({ b, tree, selected, q, primaryBlockFor, visibleLanes, legacyRootFor, infraOn, baselineOn }) {
+  const taken = infraOn || baselineOn;
+  const visible = new Set(visibleLanes.map((l) => l.index));
+  const pick = (idxs) => idxs.filter((i) => visible.has(i)).map((i) => laneByIndex(i)).filter(Boolean);
+  // While Plenum applies a change the planner already shows the new bindings: keep the last settled line.
+  const applying = Boolean(reconcileProgressModel(state.reconcileByRoot.get(b.root)));
+  const subOf = (l) => {
+    const label = l.resources?.length ? resourceSetLabel(l.resources) : '';
+    const k = `${b.root}#${l.path}`;
+    if (!applying) settledResLabels.set(k, label);
+    return applying && settledResLabels.has(k) ? settledResLabels.get(k) : label;
+  };
+  const kidsHTML = (lanes) => lanes.map((l, i) => laneRowHTML(l, b, selected, {
+    infraOn: taken, treeCls: ` tree-kid2${i === lanes.length - 1 ? ' last' : ''}`, sub: subOf(l),
+  })).join('');
+  const items = []; // d1 entries, each a function of its tree classes
+  const protKids = pick(tree.protected.lanes);
+  if (primaryBlockFor('') && protKids.length) {
+    items.push((cls) => `<div class="lane-block tree-group${cls}">${primaryBlockFor(' tree-parent has-kids')}${kidsHTML(protKids)}</div>`);
+  } else if (primaryBlockFor('')) {
+    items.push((cls) => primaryBlockFor(cls));
+  }
+  const base = tree.baseline;
+  const baseKids = base ? pick(base.lanes) : [];
+  if (base && (!q || baseKids.length || base.resources.some((n) => n.toLowerCase().includes(q)))) {
+    items.push((cls) => `<div class="lane-block tree-group${cls}">${baselineRowHTML(base, baselineOn, baseKids.length ? ' has-kids' : '')}${kidsHTML(baseKids)}</div>`);
+  }
+  for (const l of pick(tree.lanes)) {
+    items.push((cls) => laneRowHTML(l, b, selected, { infraOn: taken, treeCls: cls, sub: subOf(l) }));
+  }
+  const showInfra = tree.infra && (!q || 'infrastructure'.includes(q) || tree.infra.resources.some((n) => n.toLowerCase().includes(q)));
+  const rootHTML = legacyRootFor(items.length > 0) || (showInfra ? resInfraRowHTML(tree.infra, items.length > 0) : '');
+  return rootHTML + items.map((fn, i) => fn(rootHTML ? ` infra-kid${i === items.length - 1 ? ' last' : ''}` : ' rootless')).join('');
+}
+
+/** Stop the baseline: when lanes use it, a confirm names them (they stop first). */
+async function stopBaselineFlow() {
+  const base = state.board?.resourceTree?.baseline;
+  if (!base || base.startedBy !== 'plenum') return;
+  const name = base.resources.join(' · ') || 'baseline';
+  const tabId = state.store.activeId;
+  const root = state.board?.root;
+  const go = async (lanes) => {
+    let res;
+    try {
+      res = await invoke('baseline.stop', ...pin({ lanes: lanes.map((l) => l.path) }));
+    } catch {
+      refresh().catch(() => {}); // invoke already toasted the error
+      return;
+    }
+    if (res?.refused) {
+      toast(`The shared ${name} was not started by Plenum, so Plenum won’t stop it.`, 'warn');
+      refresh().catch(() => {});
+      return;
+    }
+    if (res?.confirm) {
+      // A lane started using it since the sheet opened: ask again with the current list.
+      await refresh().catch(() => {});
+      askBaselineStop(name, res.confirm, go);
+      return;
+    }
+    if (settleBoard(tabId, root, res)) {
+      state.baselineFor = null;
+      paint();
+      toast(res.stoppedLanes?.length ? `Stopped the shared ${name} and ${res.stoppedLanes.length} lane${res.stoppedLanes.length === 1 ? '' : 's'}` : `Stopped the shared ${name}`, 'ok');
+    }
+  };
+  const lanes = base.lanes.map((i) => laneByIndex(i)).filter(Boolean).map((l) => ({ path: l.path, name: l.name }));
+  if (!lanes.length) { await go([]); return; }
+  askBaselineStop(name, lanes, go);
+}
+
+/** "a", "a and b", "a, b, and c" */
+function andList(xs) {
+  return xs.length < 3 ? xs.join(' and ') : `${xs.slice(0, -1).join(', ')}, and ${xs.at(-1)}`;
+}
+
+/** `lanes`: `{ path, name }` of every lane that uses the baseline (they stop first). */
+function askBaselineStop(name, lanes, go) {
+  const list = lanes.map((l) => `<div class="list-row compact"><div class="name">${esc(l.name)}</div></div>`).join('');
+  const n = lanes.length;
+  const ownNames = andList([...new Set(lanes.flatMap((x) => ((state.board?.lanes || []).find((l) => l.path === x.path)?.resources || [])
+    .filter((r) => r.source === 'own').map((r) => r.name)))]) || 'web';
+  openSheet(`
+    <form class="modal baseline-stop" role="dialog" aria-labelledby="bl-stop-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Started by Plenum for your lanes</div>
+      <h1 id="bl-stop-title">Stop the shared ${esc(name)}?</h1>
+      <p>${n === 1 ? 'This lane uses' : `These ${n} lanes use`} it. They stop first, so none keeps running without its ${esc(name)}. ${n === 1 ? 'Its' : 'Their'} ${esc(ownNames)} ${/ and /.test(ownNames) ? 'stop' : 'stops'}; ${n === 1 ? 'its' : 'their'} code and logs stay. Protected and Infrastructure keep running.</p>
+      <div class="list" data-bl-lanes>${list}</div>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn danger" type="submit">Stop the shared ${esc(name)} and ${n === 1 ? 'the lane' : `${n} lanes`}</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form.baseline-stop');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    closeSheet();
+    await go(lanes);
+  });
+}
+
+/** `dependents`: `{ path, name }` of active lanes borrowing from Protected. */
+function askProtectedStop(lane, dependents) {
+  const list = dependents.map((d) => `<div class="list-row compact"><div class="name">${esc(d.name)}</div></div>`).join('');
+  const n = dependents.length;
+  const lanes = dependents.map((d) => (state.board?.lanes || []).find((l) => l.path === d.path)).filter(Boolean);
+  const names = (source, from) => [...new Set(from.flatMap((l) => (l.resources || []).filter((r) => r.source === source).map((r) => r.name)))];
+  const lent = andList(names('protected', lanes)) || 'backend';
+  const theirs = andList(names('own', lanes)) || 'web';
+  const protOwn = andList(names('own', [lane])) || lent;
+  const who = andList(dependents.map((d) => d.name));
+  openSheet(`
+    <form class="modal protected-stop" role="dialog" aria-labelledby="prot-stop-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Lanes use ${esc(lane.name)}’s ${esc(lent)}</div>
+      <h1 id="prot-stop-title">Stop ${esc(lane.name)}?</h1>
+      <p>${esc(who)} ${n === 1 ? 'uses' : 'use'} ${esc(lane.name)}’s ${esc(lent)}. Plenum starts a shared ${esc(lent)}, restarts ${n === 1 ? 'its' : 'their'} ${esc(theirs)}, then stops ${esc(lane.name)}’s ${esc(protOwn)}.</p>
+      <div class="list" data-prot-lanes>${list}</div>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn danger" type="submit">Move ${n} ${n === 1 ? 'lane' : 'lanes'} and stop ${esc(lane.name)}</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form.protected-stop');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    closeSheet();
+    await stopLaneFlow(lane, { confirm: true }).catch(() => {});
+  });
+}
+
+function resourceHintsList(b) {
+  const hints = [];
+  const notice = lastResourceNoticeByRoot.get(b?.root);
+  if (notice) hints.push({ key: `notice:${notice.id}`, kind: 'notice', message: notice.message, dismiss: true });
+  const base = b?.resourceTree?.baseline;
+  // Mid-change the tree already shows the new bindings while lanes still use the baseline: no idle hint then.
+  const applying = Boolean(reconcileProgressModel(state.reconcileByRoot.get(b?.root)));
+  if (!applying && base && base.startedBy === 'plenum' && base.state === 'running' && !base.lanes?.length) {
+    const name = base.resources.join(' · ') || 'baseline';
+    hints.push({
+      key: `baseline:${name}`,
+      kind: 'idle',
+      startedBy: 'plenum',
+      external: false,
+      stopKind: 'baseline',
+      stopLabel: name,
+      message: `The shared ${name} is idle: no lane uses it`,
+    });
+  }
+  for (const h of b?.resourceHints || []) {
+    let stopKind = null;
+    let stopLaneIndex = null;
+    if (!h.external && h.startedBy === 'plenum') {
+      const ownerLane = (b.lanes || []).find((l) => l.path === h.owner);
+      if (ownerLane) {
+        stopKind = 'lane';
+        stopLaneIndex = ownerLane.index;
+      } else {
+        stopKind = 'baseline';
+      }
+    }
+    hints.push({ ...h, stopKind, stopLaneIndex });
+  }
+  return mergeOwnerHints(hints, b?.root);
+}
+
+/**
+ * One hint per owner and kind for what Plenum won't stop (Protected's backend and web), e.g.
+ * "Protected's backend and web have been running for 8h with no other lanes using it".
+ */
+function mergeOwnerHints(hints, root) {
+  const out = [];
+  const groups = new Map();
+  for (const h of hints) {
+    if (h.stopKind || !h.owner || !h.resource) { out.push(h); continue; }
+    const k = `${h.owner}|${h.kind}`;
+    if (!groups.has(k)) { groups.set(k, []); out.push(k); }
+    groups.get(k).push(h);
+  }
+  return out.map((x) => {
+    if (typeof x !== 'string') return x;
+    const g = groups.get(x);
+    if (g.length === 1) return g[0];
+    const first = g[0];
+    const where = first.owner === root ? 'Protected' : (state.board?.lanes || []).find((l) => l.path === first.owner)?.name || 'This lane';
+    const dur = formatSince(Math.min(...g.map((h) => h.since || Date.now())));
+    const what = `${where}’s ${andList(g.map((h) => h.resource))}`;
+    const message = first.kind === 'idle'
+      ? `${what} have been idle for ${dur} (no active lanes use them)`
+      : `${what} have been running for ${dur}${first.owner === root ? ' with no other lanes using them' : ''}`;
+    return { ...first, key: g.map((h) => h.key).join('+'), message };
+  });
+}
+
+/** "45s", "12m", "8h" since `at`. */
+function formatSince(at) {
+  const sec = Math.max(1, Math.round((Date.now() - at) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.round(sec / 60);
+  return min < 60 ? `${min}m` : `${Math.round(min / 60)}h`;
+}
+
+function resourceHintsHTML(b, q = '') {
+  const all = resourceHintsList(b);
+  const items = q ? all.filter((h) => String(h.message || '').toLowerCase().includes(q)) : all;
+  if (!items.length) return '';
+  return `<div class="resource-hints" data-resource-hints>${items.map((h) => {
+    const stopBtn = h.stopKind === 'baseline'
+      ? `<button class="lane-notice-btn resource-hint-stop" type="button" data-hint-stop-baseline title="Stop the idle shared ${esc(h.stopLabel || h.resource || 'backend')}">Stop</button>`
+      : h.stopKind === 'lane'
+        ? `<button class="lane-notice-btn resource-hint-stop" type="button" data-hint-stop-lane="${h.stopLaneIndex}" title="Stop idle ${esc(h.resource || 'lane')}">Stop</button>`
+        : h.dismiss
+          ? `<button class="lane-notice-btn resource-hint-stop" type="button" data-hint-dismiss title="Hide this notice">Dismiss</button>`
+          : '';
+    return `<div class="resource-hint" data-hint-key="${esc(h.key)}" data-hint-kind="${esc(h.kind)}">
+      ${iconHTML('broom', 'sm')}
+      <span class="resource-hint-msg">${esc(h.message)}</span>
+      ${stopBtn}
+    </div>`;
+  }).join('')}</div>`;
 }
 
 function sharedStateLabel(sh) {
@@ -2270,32 +2725,48 @@ function paintPanel() {
   const infraOn = infraVisible && infraTargeted(b);
   const kids = [...(primaryVisible ? [0] : []), ...visibleLanes.map((l) => l.index)];
   const treeCls = (idx) => (infraVisible ? ` infra-kid${idx === kids.at(-1) ? ' last' : ''}` : '');
-  const primaryStrip = primarySelected && !infraOn;
+  const tree = b.resourceTree;
+  const baselineOn = Boolean(tree) && baselineTargeted(b);
+  const primaryStrip = primarySelected && !infraOn && !baselineOn;
   const primaryRowCls = primaryStrip ? ' selected' : (primarySelected ? ' current' : '');
   const primaryMarkCls = 'mark protected';
-  const primaryBlock = primaryVisible
-    ? `<div class="lane-block${primaryStrip ? ' selected' : ''}${treeCls(0)}">
+  const primaryMem = state.prefs.showLaneResources && b?.root
+    ? laneMemBadgeHTML(laneUsageFor(state.laneUsageByRoot.get(b.root), primary))
+    : '';
+  const primaryBlockFor = (cls) => (primaryVisible
+    ? `<div class="lane-block${primaryStrip ? ' selected' : ''}${cls}">
       <button class="lane-row lane-row-two-line${primaryRowCls}" type="button" data-lane="0" aria-pressed="${primarySelected}" title="Protected · Root workspace. You still commit and push here; Start works when a lane runner is configured.">
         <span class="${primaryMarkCls}">${markPrimary}${runBadgeHTML(primaryRs)}</span>
         <span class="lane-stack">
-          <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span>${laneWipHTML(primary)}</span>
+          <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span>${laneWipHTML(primary)}${primaryMem}</span>
           <span class="protected-sub" title="${esc(primarySub.title)}">${esc(primarySub.text)}</span>
         </span>
       </button>
       ${primaryStrip ? laneRunHTML(primary) : ''}
     </div>`
-    : '';
+    : '');
+  const primaryBlock = primaryBlockFor(treeCls(0));
   const sharedRow = infraVisible ? infraRowHTML(sh, infraOn, kids.length > 0) : '';
-  const stripInLanes = infraOn || (primaryVisible && primarySelected)
+  const stripInLanes = infraOn || baselineOn || (primaryVisible && primarySelected)
     || visibleLanes.some((l) => l.index === selected);
   // Keep a reserved empty strip when selection is under Worktrees so Local/Remote stay put.
   const lanesReserve = (primaryBlock || visibleLanes.length) && !stripInLanes
     ? '<div class="lane-run" aria-hidden="true"></div>'
     : '';
-  const lanesBody = (primaryBlock || sharedRow || visibleLanes.length)
-    ? `${sharedRow}${primaryBlock}${visibleLanes.map((l) => laneRowHTML(l, b, selected, { infraOn, treeCls: treeCls(l.index) })).join('')}${lanesReserve}`
-    : emptyNote(lanesEmpty);
+  const treeBody = tree
+    ? resourceTreeHTML({
+      b, tree, selected, q, primaryBlockFor, visibleLanes, infraOn, baselineOn,
+      legacyRootFor: (hasKids) => (infraVisible ? infraRowHTML(sh, infraOn, hasKids) : ''),
+    })
+    : '';
+  const hintsHTML = tree ? resourceHintsHTML(b, q) : '';
+  const lanesBody = tree
+    ? (treeBody ? `${treeBody}${lanesReserve}` : emptyNote(lanesEmpty))
+    : (primaryBlock || sharedRow || visibleLanes.length)
+      ? `${sharedRow}${primaryBlock}${visibleLanes.map((l) => laneRowHTML(l, b, selected, { infraOn, treeCls: treeCls(l.index) })).join('')}${lanesReserve}`
+      : emptyNote(lanesEmpty);
   const laneCount = (primaryVisible ? 1 : 0) + visibleLanes.length;
+  const reconcileHTML = reconcileProgressHTML(state.reconcileByRoot.get(b.root));
   const sectionResize = (key) =>
     `<i class="section-resize" data-section-resize="${key}" title="Drag to resize · double-click to reset" aria-hidden="true"></i>`;
   html += `<div class="section section-accordion">
@@ -2308,7 +2779,9 @@ function paintPanel() {
       </button>
       <button class="iconbtn add" type="button" data-new-lane aria-label="New lane from main">${iconHTML('plus', 'sm')}</button>
     </div>
+    ${reconcileHTML}
     <div class="section-body" data-section="lanes"${lanesOpen ? '' : ' hidden'}>${lanesBody}</div>
+    ${lanesOpen ? hintsHTML : ''}
     ${lanesOpen ? sectionResize('lanes') : ''}
   </div>`;
 
@@ -2389,8 +2862,18 @@ function paintPanel() {
     ${remoteOpen ? sectionResize('remote') : ''}
   </div>`;
 
+  const activeFilter = document.activeElement?.matches?.('[data-branch-filter]')
+    ? { start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
+    : null;
   closeSelectMenus();
-  el.panel.innerHTML = `<div class="panel-scroll">${html}</div>${panelFootHTML()}`;
+  el.panel.innerHTML = `<div class="panel-scroll">${html}</div>${panelUsageFootHTML(b)}${panelFootHTML()}`;
+  if (activeFilter) {
+    const inp = el.panel.querySelector('[data-branch-filter]');
+    if (inp) {
+      inp.focus();
+      try { inp.setSelectionRange(activeFilter.start, activeFilter.end); } catch { /* ignore */ }
+    }
+  }
   el.panel.classList.toggle('is-refreshing', refreshing);
   enhanceSelects(el.panel);
   el.panel.querySelector('[data-settings]')?.addEventListener('click', () => openSettings());
@@ -2400,6 +2883,8 @@ function paintPanel() {
     btn.addEventListener('click', () => {
       state.selectedLane = Number(btn.dataset.lane);
       state.infraFor = null;
+      state.baselineFor = null;
+      revealSelectedLane = true;
       paint();
     });
     btn.addEventListener('contextmenu', (e) => {
@@ -2411,6 +2896,33 @@ function paintPanel() {
     });
   });
   el.panel.querySelector('[data-infra]')?.addEventListener('click', () => targetInfra());
+  el.panel.querySelector('[data-baseline]')?.addEventListener('click', () => targetBaseline());
+  el.panel.querySelector('[data-baseline-act="down"]')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    stopBaselineFlow();
+  });
+  el.panel.querySelectorAll('[data-hint-stop-baseline]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      stopBaselineFlow();
+    });
+  });
+  el.panel.querySelectorAll('[data-hint-stop-lane]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const lane = laneByIndex(Number(btn.dataset.hintStopLane));
+      if (lane) stopLaneFlow(lane).catch(() => {}); // invoke already toasted
+    });
+  });
+  el.panel.querySelector('[data-hint-dismiss]')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    lastResourceNoticeByRoot.delete(state.board?.root);
+    paint();
+  });
   el.panel.querySelectorAll('[data-shared-act]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -2437,6 +2949,23 @@ function paintPanel() {
       if (!lane) return;
       if (btn.dataset.act === 'servicesMenu') {
         openServicesMenu(btn, lane);
+        return;
+      }
+      if (btn.dataset.act === 'noticeFix') {
+        openSettings('lane');
+        return;
+      }
+      if (btn.dataset.act === 'noticeDetails') {
+        const items = laneNotices(lane);
+        const item = items[Number(btn.dataset.noticeIdx)] || items[0];
+        if (item) {
+          openTextErrorSheet(
+            item.kind === 'bad' ? `${lane.name} failed` : item.headline,
+            item.full,
+            item.kind === 'bad' ? 'Lane' : 'Lane notice',
+            { actionLabel: 'Open terminal', onAction: () => { openRunLog(lane.index); paint(); } },
+          );
+        }
         return;
       }
       handleAction(btn.dataset.act, lane, btn.dataset.url);
@@ -2511,7 +3040,17 @@ function paintPanel() {
     bindBranchRebaseDrag(btn);
   });
   layout.remountRails();
-  layoutPanelSections(el.panel, readSectionHeights());
+  layoutPanelSections(el.panel, panelSectionHeights());
+  // The Lanes section has a fixed height: keep the selected lane's strip in view after a selection,
+  // a settled change, or while a notice / the load state shows. When the load state first appears,
+  // start from the top so the Infrastructure root isn't clipped.
+  const lanesEl = el.panel.querySelector('[data-section="lanes"]');
+  if (lanesEl && reconcileHTML && !panelShowedReconcile) lanesEl.scrollTop = 0;
+  panelShowedReconcile = Boolean(reconcileHTML);
+  if (revealSelectedLane || reconcileHTML || lanesEl?.querySelector('.lane-notice')) {
+    lanesEl?.querySelector('.lane-block.selected')?.scrollIntoView({ block: 'nearest' });
+  }
+  revealSelectedLane = false;
   el.panel.querySelectorAll('[data-section-resize]').forEach(bindSectionResize);
   ensureSectionLayoutObserver();
   bindPanelScrollReveal(el.panel.querySelector('.panel-scroll'));
@@ -2589,11 +3128,16 @@ function ensureSectionLayoutObserver() {
   if (!sectionLayoutRo) {
     sectionLayoutRo = new ResizeObserver(() => {
       if (!el.panel || el.panel.hidden) return;
-      layoutPanelSections(el.panel, readSectionHeights());
+      layoutPanelSections(el.panel, panelSectionHeights());
     });
   }
   sectionLayoutRo.disconnect();
   sectionLayoutRo.observe(scroll);
+}
+
+/** Saved section heights; Lanes starts taller when it holds the resource tree (a saved height wins). */
+function panelSectionHeights() {
+  return readSectionHeights(globalThis.localStorage, sectionHeightDefaults({ tree: Boolean(state.board?.resourceTree) }));
 }
 
 function bindSectionResize(handle) {
@@ -2604,7 +3148,7 @@ function bindSectionResize(handle) {
 
   const persist = (px) => {
     const scroll = el.panel?.querySelector('.panel-scroll');
-    const preferred = readSectionHeights();
+    const preferred = panelSectionHeights();
     const keys = openSectionKeys(el.panel);
     const budget = measureOpenBodyBudget(scroll);
     const heights = writeSectionHeights(
@@ -2619,7 +3163,7 @@ function bindSectionResize(handle) {
     e.stopPropagation();
     const startY = e.clientY;
     const body = el.panel?.querySelector(`[data-section="${key}"]`);
-    const startH = body?.offsetHeight || readSectionHeights()[key];
+    const startH = body?.offsetHeight || panelSectionHeights()[key];
     handle.classList.add('is-active');
     document.body.classList.add('is-row-resizing');
     const onMove = (ev) => {
@@ -2639,7 +3183,7 @@ function bindSectionResize(handle) {
   handle.addEventListener('dblclick', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    persist(SECTION_HEIGHT_DEFAULTS[key]);
+    persist(sectionHeightDefaults({ tree: Boolean(state.board?.resourceTree) })[key]);
   });
 }
 
@@ -2955,6 +3499,51 @@ function editorBtnHTML() {
   return `<button class="iconbtn framed primary" type="button" data-act="editor" title="${esc(tip)}" aria-label="${esc(tip)}">${iconHTML(editorIcon())}</button>`;
 }
 
+/** Inline reconcile progress shown at the top of the Lanes section while shared/lane services rewire. */
+function reconcileProgressHTML(rec) {
+  const model = reconcileProgressModel(rec);
+  if (!model) return '';
+  const stepIcon = (s) => {
+    if (s === 'running') return '<i class="spinner btn-spin reconcile-spin" aria-hidden="true"></i>';
+    if (s === 'done') return iconHTML('check-circle', 'sm');
+    if (s === 'failed') return iconHTML('warning-circle', 'sm');
+    if (s === 'skipped') return iconHTML('minus', 'sm');
+    return iconHTML('circle-dashed', 'sm');
+  };
+  const rows = model.steps.map((s) => `
+    <li class="reconcile-step is-${esc(s.state)}" data-reconcile-step="${esc(s.key)}" data-step-state="${esc(s.state)}" title="${esc(s.title)}">
+      <span class="reconcile-mark" aria-hidden="true">${stepIcon(s.state)}</span>
+      <span class="reconcile-msg">${esc(s.headline)}</span>
+    </li>`).join('');
+  return `<div class="reconcile-progress" data-reconcile-progress role="status" aria-live="polite">
+    <div class="reconcile-head">
+      <span class="reconcile-title">${esc(model.title)}</span>
+      <span class="reconcile-count mono">${model.doneCount}/${model.totalCount}</span>
+    </div>
+    <ul class="reconcile-steps">${rows}</ul>
+  </div>`;
+}
+
+/** Inline lane error (with log tail) and warning notices inside the selected lane's run strip. */
+function laneNoticeHTML(l) {
+  const items = laneNotices(l);
+  if (!items.length) return '';
+  return items.map((n, idx) => `
+    <div class="lane-notice ${n.kind}" data-lane-notice="${esc(n.code)}">
+      <div class="lane-notice-head">
+        ${iconHTML('warning-circle', 'sm')}
+        <span class="lane-notice-title" title="${esc(n.full)}">${esc(n.headline)}</span>
+        ${n.code === 'resources-invalid'
+          ? `<button class="lane-notice-btn" type="button" data-act="noticeFix" title="Open Settings → Lane to fix the resources">Fix</button>`
+          : ''}
+        ${n.tail || n.kind === 'bad'
+          ? `<button class="lane-notice-btn" type="button" data-act="noticeDetails" data-notice-idx="${idx}" title="Show full details and log tail">Details</button>`
+          : ''}
+      </div>
+      ${n.tail ? `<pre class="lane-notice-tail mono" data-lane-notice-tail>${esc(n.tail)}</pre>` : ''}
+    </div>`).join('');
+}
+
 /** Run controls on the selected lane in the panel: play/stop · Test · services · logs (and data icon on worktree lanes). */
 function laneRunHTML(l) {
   if (l.prepared === false && !l.isPrimary) {
@@ -2990,13 +3579,19 @@ function laneRunHTML(l) {
   const finish = !l.isPrimary && l.ahead && !l.dirty
     ? `<button class="btn" type="button" data-act="finish" title="Finish: merge, stop, remove">${iconHTML('git-merge', 'sm')}Finish</button>`
     : '';
+  const resBtn = laneHasResources(l)
+    ? `<button class="iconbtn" type="button" data-act="resources" title="Resources…" aria-label="Resources…">${iconHTML('sliders-horizontal')}</button>`
+    : '';
   return `<div class="lane-run">
     ${runToggle}
     <button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>
     ${services}
     ${logs}
+    ${resBtn}
     ${dataIcon}
     ${finish}
+    ${laneResourceSetHTML(l)}
+    ${laneNoticeHTML(l)}
   </div>`;
 }
 
@@ -3214,6 +3809,7 @@ async function handleAction(act, lane, url) {
       return openRemoveSheet(lane).catch(() => {});
     }
     if (act === 'doctor') return openLaneSetup();
+    if (act === 'resources') return openStartGuide(lane);
     if (act === 'editLane') return openSettings('lane');
     if (act === 'repair') return repairSelectedLane(lane);
     if (act === 'openAsLane') return openAsLaneSheet(lane);
@@ -3248,14 +3844,7 @@ async function handleAction(act, lane, url) {
       return runUp(lane);
     }
     if (act === 'down') {
-      const ok = await runGit('lane.down', lane.index, `Stopped ${lane.name}`, 'down');
-      if (state.runLog?.laneIndex === lane.index) {
-        laneTerm?.reset({ input: false });
-        termView = null;
-        closeRunLog();
-        paint();
-      }
-      return ok;
+      return stopLaneFlow(lane).catch(() => false); // invoke already toasted the error
     }
     if (act === 'logs') {
       // Select first so paint() retarget does not snap back to the prior lane.
@@ -3323,6 +3912,37 @@ function setOpProgress(act, phase) {
     if (btn.dataset.idleTitle == null) btn.dataset.idleTitle = btn.title || '';
     btn.title = label;
   });
+}
+
+async function stopLaneFlow(lane, { confirm = false } = {}) {
+  const tabId = beginOp('down');
+  if (!tabId) return false;
+  const root = state.board?.root;
+  let res;
+  try {
+    await drainWipBeforeOp(tabId, lane.index);
+    res = await invoke('lane.down', ...pin(lane.index, ...(confirm ? [{ confirm: true }] : [])));
+  } catch (err) {
+    refresh().catch(() => {});
+    throw err;
+  } finally {
+    endOp(tabId, 'down');
+  }
+  if (res?.needsConfirm) {
+    if (state.store.activeId === tabId) askProtectedStop(lane, res.dependents || []);
+    return false;
+  }
+  if (settleBoard(tabId, root, res)) {
+    state.flashMarks.add(lane.index);
+    toast(`Stopped ${lane.name}`, 'ok');
+  }
+  if (state.runLog?.laneIndex === lane.index) {
+    laneTerm?.reset({ input: false });
+    termView = null;
+    closeRunLog();
+    paint();
+  }
+  return true;
 }
 
 async function runGit(channel, laneIndex, okMsg, act, undo, extra) {
@@ -3635,7 +4255,18 @@ function openPortInUseSheet(lane, info) {
   });
 }
 
+/** A lane (not Protected) whose recipe declares valid resources: Start goes through the Start guide. */
+const laneHasResources = (lane) => !lane?.isPrimary && Boolean(state.board?.manifestSummary?.resourcesValid);
+
 async function runUp(lane, { force = false } = {}) {
+  // First Start with no saved selection asks which resources the lane changes; later Starts reuse it.
+  if (laneHasResources(lane)) {
+    const plan = await api.invoke('lane.plan', ...pin(lane.index)).catch(() => null);
+    if (plan && !plan.problems?.length && plan.owned == null) {
+      openStartGuide(lane, { force, plan });
+      return;
+    }
+  }
   if (!force) {
     try {
       const rows = await invoke('submodule.status', ...pin(lane.index));
@@ -3654,6 +4285,7 @@ async function runUp(lane, { force = false } = {}) {
   const tabId = beginOp('up');
   if (!tabId) return;
   const root = state.board?.root;
+  const hadBaseline = Boolean(state.board?.resourceTree?.baseline);
   try {
     const res = await invoke('lane.up', ...pin(lane.index, force ? { force: true } : undefined));
     if (res?.unprepared) {
@@ -3694,8 +4326,14 @@ async function runUp(lane, { force = false } = {}) {
     if (settleBoard(tabId, root, res)) {
       state.flashMarks.add(lane.index);
       const fresh = res?.lanes?.find((x) => x.index === lane.index);
-      const baseMsg = fresh?.state === 'starting' ? `Starting ${lane.name}…` : `Started ${lane.name}`;
-      if (res?.warnings?.length) toast(`${baseMsg} · recipe differs from Protected`, 'warn');
+      // This Start also started the shared backend (the baseline) the lane uses: say so once.
+      const base = res?.resourceTree?.baseline;
+      const newBase = !hadBaseline && base?.lanes?.includes(lane.index) ? ` and a shared ${base.resources.join(' and ') || 'backend'} for it` : '';
+      const baseMsg = fresh?.state === 'starting' ? `Starting ${lane.name}…` : `Started ${lane.name}${newBase}`;
+      const codes = new Set((res?.warnings || []).map((w) => w.code));
+      if (codes.has('resources-invalid')) {
+        toast(`${baseMsg} with run: the resources in lane.yaml are invalid`, 'warn', { action: { label: 'Fix', run: () => openSettings('lane') } });
+      } else if (codes.has('recipe-mismatch')) toast(`${baseMsg} · recipe differs from Protected`, 'warn');
       else toast(baseMsg, 'ok');
       // Show its terminal, but leave focus on the board so the next keys don't land in the shell.
       if (state.store.activeId === tabId) { openRunLog(lane.index); paint(); }
@@ -3703,6 +4341,156 @@ async function runUp(lane, { force = false } = {}) {
   } finally {
     endOp(tabId, 'up');
   }
+}
+
+/**
+ * Start guide: one checkbox per resource (checked = this lane runs its own instance), the plan's
+ * port and source per row, the dependency graph beside it. Start saves the selection, then starts.
+ */
+async function openStartGuide(lane, { force = false, plan = null } = {}) {
+  const root = state.board?.root;
+  const [res, saved] = await Promise.all([
+    invoke('repo.getManifest', root).catch(() => null),
+    plan ? Promise.resolve(plan) : api.invoke('lane.plan', ...pin(lane.index)).catch(() => null),
+  ]);
+  const resources = res?.manifest?.resources;
+  if (!resources) {
+    // invoke already toasted a thrown read; a read that came back without resources is said here.
+    if (res) toast(res.error ? `Could not read .plenum/lane.yaml: ${res.error}` : 'Could not read the resources in .plenum/lane.yaml', 'bad');
+    return;
+  }
+  const live = Boolean(laneByIndex(lane.index)?.running);
+  let selected = saved?.owned ?? defaultSelection(resources);
+  let current = null;
+  let pending = true;
+  let seq = 0;
+  let timer = null;
+  // Rows are built once and updated in place, so the focused checkbox survives every toggle and plan answer.
+  const rowsHTML = guideRows(resources, selected, null).map((r) => `
+      <label class="list-row compact choice sg-row${r.shared ? ' is-fixed' : ''}" data-sg-row="${esc(r.name)}"${r.shared ? ' title="Shared: one instance for every lane, never run by a single lane"' : ''}>
+        <input type="checkbox" data-sg-res="${esc(r.name)}"${r.checked ? ' checked' : ''}${r.shared ? ' disabled' : ''} />
+        <span class="sg-icon">${iconHTML(r.icon, 'sm')}</span>
+        <div class="name">${esc(r.name)}<small data-sg-line></small></div>
+        <span class="mono sg-port" data-sg-port></span>
+      </label>`).join('');
+  openSheet(`
+    <form class="modal start-guide" role="dialog" aria-labelledby="sg-title">
+      <div class="eyebrow">${iconHTML('sliders-horizontal', 'sm')}Resources · ${esc(lane.name)}</div>
+      <h1 id="sg-title">What will you change in this lane?</h1>
+      <p>Checked resources run here, from this lane’s code. The rest are borrowed from an instance that is already running or that Plenum starts once for every lane.</p>
+      <div class="sg-body">
+        <div class="list sg-list" data-sg-rows>${rowsHTML}</div>
+        <div class="rg-box sg-graph">${resourceGraphSvg(resourcesToDraft(resources))}</div>
+      </div>
+      <div class="sg-foot">
+        <p class="sg-preview" data-sg-preview aria-live="polite"></p>
+        <p class="sg-note" data-sg-note hidden></p>
+        <div class="row-end">
+          <button class="btn" type="button" data-close>Cancel</button>
+          <button class="btn primary" type="submit" data-sg-start>${iconHTML(live ? 'check-circle' : 'play', 'sm')}${live ? 'Apply' : 'Start'}</button>
+        </div>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form.start-guide');
+  const rowsEl = form.querySelector('[data-sg-rows]');
+  const previewEl = form.querySelector('[data-sg-preview]');
+  const noteEl = form.querySelector('[data-sg-note]');
+  const startBtn = form.querySelector('[data-sg-start]');
+  const graphSvg = form.querySelector('.sg-graph svg');
+  if (graphSvg) graphSvg.style.maxWidth = `${graphSvg.getAttribute('width')}px`;
+  const paintGuide = () => {
+    for (const r of guideRows(resources, selected, current)) {
+      const row = rowsEl.querySelector(`[data-sg-row="${CSS.escape(r.name)}"]`);
+      if (!row) continue;
+      row.querySelector('[data-sg-res]').checked = r.checked;
+      row.querySelector('[data-sg-line]').textContent = r.line;
+      row.querySelector('[data-sg-port]').textContent = r.ports.map((p) => `:${p}`).join(' ');
+    }
+    const problem = selectionProblem(selected, resources);
+    // While the plan for the new selection is on its way, the old lines are dimmed, not presented as current.
+    rowsEl.classList.toggle('is-pending', pending && !problem);
+    startBtn.disabled = Boolean(problem) || form.dataset.sending === '1';
+    previewEl.classList.toggle('warn', Boolean(problem));
+    previewEl.classList.toggle('is-pending', pending && !problem);
+    previewEl.textContent = problem || (pending ? (live ? 'Checking what Apply would change…' : 'Checking what Start would run…') : planPreview(current));
+    const note = problem || pending ? '' : planNote(current);
+    noteEl.textContent = note;
+    noteEl.hidden = !note;
+  };
+  const replan = () => {
+    clearTimeout(timer);
+    const mine = ++seq;
+    pending = true;
+    if (selectionProblem(selected, resources)) { current = null; paintGuide(); return; }
+    paintGuide();
+    timer = setTimeout(async () => {
+      const next = await api.invoke('lane.plan', ...pin(lane.index, { resources: selected })).catch(() => null);
+      if (mine !== seq || !form.isConnected) return;
+      current = next;
+      pending = false;
+      paintGuide();
+    }, 120);
+  };
+  rowsEl.addEventListener('change', (e) => {
+    const box = e.target.closest('[data-sg-res]');
+    if (!box) return;
+    const on = new Set(selected);
+    if (box.checked) on.add(box.dataset.sgRes);
+    else on.delete(box.dataset.sgRes);
+    selected = Object.keys(resources).filter((n) => on.has(n));
+    replan();
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (selectionProblem(selected, resources) || form.dataset.sending === '1') return;
+    const runningNow = Boolean(laneByIndex(lane.index)?.running);
+    if (runningNow) {
+      const tabId = state.store.activeId;
+      const targetRoot = state.board?.root;
+      const settledBefore = reconcileSettledSeqByRoot.get(targetRoot) || 0;
+      closeSheet();
+      try {
+        const board = await invoke('lane.setResources', ...pin(lane.index, selected));
+        if (board) settleBoard(tabId, targetRoot, board);
+        if ((reconcileSettledSeqByRoot.get(targetRoot) || 0) === settledBefore
+            && !state.reconcileByRoot.has(targetRoot)
+            && state.store.activeId === tabId) {
+          const fresh = board?.lanes?.find((x) => x.index === lane.index);
+          const warn = fresh?.warnings?.find((w) => w.code === 'switch-failed');
+          if (fresh?.state === 'failed' && fresh?.error) toast(`${lane.name}: ${firstLine(fresh.error)}`, 'bad');
+          else if (warn) toast(firstLine(warn.message), 'warn');
+          else toast(`Updated resources for ${lane.name}`, 'ok');
+        }
+      } catch { /* toasted */ }
+      return;
+    }
+    form.dataset.sending = '1';
+    startBtn.disabled = true;
+    try {
+      await invoke('lane.setResources', ...pin(lane.index, selected));
+    } catch {
+      delete form.dataset.sending;
+      if (form.isConnected) paintGuide();
+      return;
+    }
+    if (!form.isConnected) return;
+    closeSheet();
+    runUp(laneByIndex(lane.index) || lane, { force });
+  });
+  paintGuide();
+  replan();
+}
+
+/** Run strip line for a resource lane: what it runs itself and what it borrows, with the recipe's icons. */
+function laneResourceSetHTML(l) {
+  // The board tree already prints this set on the lane's own row; don't repeat it in the strip.
+  if (state.board?.resourceTree && !l.isPrimary && l.resources?.length) return '';
+  // Stopped: the saved selection (what the lane will run itself) until a Start resolves what it borrows.
+  const parts = resourceSetParts(l.resources || (l.selection || []).map((name) => ({ name, source: 'own' })));
+  if (!parts.length) return '';
+  const icons = state.board?.manifestSummary?.resourceIcons || {};
+  const html = parts.map((p) => `<span class="lane-resset-part${p.source === 'own' ? '' : ' borrowed'}">${iconHTML(resourceIcon(icons[p.name]), 'sm')}${esc(p.text)}</span>`).join('<span class="lane-resset-sep">·</span>');
+  return `<div class="lane-resset" title="${esc(parts.map((p) => p.text).join(' · '))}">${html}</div>`;
 }
 
 function openSubmoduleStartSheet(lane, { kind, rows }) {
@@ -5581,6 +6369,15 @@ async function attachTerm(target) {
     await tailLogIntoTerm(view);
     return;
   }
+  // Resource lanes run detached instances (no PTY): the drawer reads one instance log at a time.
+  if (resourceLogLane(laneByIndex(idx))) {
+    view.pending = null;
+    view.resLane = true;
+    view.instanceKey = state.runLog?.instance;
+    if (view.instanceKey) await tailLogIntoTerm(view);
+    else if (view.instanceKey === null) setTermEmpty(RES_LOG_EMPTY);
+    return;
+  }
   let att;
   try {
     att = await invoke('term.attach', view.laneIndex, { __root: root });
@@ -5613,13 +6410,26 @@ async function attachTerm(target) {
   await tailLogIntoTerm(view);
 }
 
+const RES_LOG_EMPTY = 'No output yet.\nStart the lane to see each resource’s log.';
+
+/** A lane whose recipe has valid resources: it has no lane-level run log, only instance logs. */
+function resourceLogLane(l) {
+  return Boolean(l?.runnable && state.board?.manifestSummary?.resourcesValid);
+}
+
 /** Output-only view: append new log-file lines (`shared`, CLI/MCP-started lanes, or no PTY). */
 async function tailLogIntoTerm(view) {
+  if (view.resLane && !view.instanceKey) {
+    if (termView === view) setTermEmpty(RES_LOG_EMPTY);
+    return;
+  }
   let data;
   try {
     data = view.laneIndex === 'shared'
       ? await invoke('shared.logs', { __root: view.root })
-      : await invoke('lane.logs', view.laneIndex, { __root: view.root });
+      : view.resLane
+        ? await invoke('lane.instanceLogs', view.laneIndex, view.instanceKey, { __root: view.root })
+        : await invoke('lane.logs', view.laneIndex, { __root: view.root });
   } catch {
     if (termView === view) setTermEmpty('Couldn’t read the run log.');
     return;
@@ -5633,7 +6443,7 @@ async function tailLogIntoTerm(view) {
   };
   const emptyText = view.laneIndex === 'shared'
     ? emptyShared()
-    : 'No output yet.\nStart the lane to open its terminal.';
+    : view.resLane ? RES_LOG_EMPTY : 'No output yet.\nStart the lane to open its terminal.';
   // Drop log-tee's HH:MM:SS prefix: the terminal shows output as the program printed it.
   const text = (data?.lines || []).map((l) => String(l).replace(/^\d{2}:\d{2}:\d{2} /, '')).join('\r\n');
   if (text === view.logText) {
@@ -5765,6 +6575,17 @@ function runLogLaneOptions(cur) {
     opts.unshift(`<option value="${cur}" selected>${esc(state.runLog.setupLabel)}</option>`);
   }
   return opts.join('');
+}
+
+/** One tab per instance log: the lane's own resources, then borrowed ones (labelled with their source). */
+function runLogSourcesHTML(sources, cur) {
+  if (!sources?.length) return '';
+  const icons = state.board?.manifestSummary?.resourceIcons || {};
+  const from = { baseline: 'the shared one', protected: 'Protected’s', shared: 'shared by every lane' };
+  return `<div class="file-pane-modes run-log-res" role="group" aria-label="Resource logs">${sources.map((x) => {
+    const note = x.own ? 'runs in this lane' : `${from[x.source] || x.source}, read only`;
+    return `<button type="button" class="file-mode-btn${x.own ? '' : ' borrowed'}${x.key === cur ? ' on' : ''}" data-log-inst="${esc(x.key)}" aria-pressed="${x.key === cur}" title="${esc(`${x.resource} · ${note}`)}">${iconHTML(resourceIcon(icons[x.resource]), 'sm')}${esc(x.resource)}</button>`;
+  }).join('')}</div>`;
 }
 
 function runLogSharedActsHTML(sh) {
@@ -5936,11 +6757,23 @@ async function paintRunLog() {
     return;
   }
 
+  // Resource lane: one tab per instance it uses (own first). Sources come from the registry, so a
+  // stopped lane shows none and never an older run's log.
+  const resLane = resourceLogLane(laneByIndex(laneIndex));
+  let sources = null;
+  if (resLane) {
+    sources = await invoke('lane.logSources', ...pin(laneIndex)).catch(() => null);
+    if (gen !== runLogPaintGen || !state.runLog || state.runLog.laneIndex !== laneIndex) return;
+    const keys = (sources || []).map((x) => x.key);
+    state.runLog.instance = keys.includes(state.runLog.instance) ? state.runLog.instance : (keys[0] ?? null);
+  }
   // The pid registry, not the board: `plenum up` from a shell doesn't trigger a board refresh.
   const running = !!proc?.running;
   const elsewhere = running && !tstat?.live;
   // Switched to another repo tab with the drawer open: the view still points at the old repo.
-  if (view && !view.pending && (otherRepo || view.laneIndex !== laneIndex
+  if (view && !view.pending && resLane && (otherRepo || view.laneIndex !== laneIndex || view.instanceKey !== state.runLog.instance)) {
+    await attachTerm(laneIndex);
+  } else if (view && !view.pending && (otherRepo || view.laneIndex !== laneIndex
     || (!!tstat?.live !== (view.owned && view.live) || (elsewhere && view.owned)))) {
     if (otherRepo || view.laneIndex !== laneIndex || tstat?.live || view.owned) await attachTerm(laneIndex);
   } else if (view && !view.pending && !view.owned && view.laneIndex === laneIndex) {
@@ -5955,7 +6788,9 @@ async function paintRunLog() {
   const setupMissingLane = !boardLane && (state.runLog?.setupActive || state.runLog?.setupFailed);
   const cmd = (owned ? tstat?.command : termView?.command) || '';
   const isStarting = running && proc?.state === 'starting';
-  const status = setupLive
+  const status = resLane
+    ? ({ ready: 'running', starting: 'starting…', failed: 'failed' }[proc?.state] || (running ? 'running' : 'stopped'))
+    : setupLive
     ? 'running setup'
     : state.runLog?.setupFailed
       ? 'setup failed'
@@ -5974,12 +6809,14 @@ async function paintRunLog() {
   const metaHtml = metaBits.length
     ? `<span class="run-log-meta" title="${esc(metaBits.join(' · '))}"><span class="dot${dotCls}" aria-hidden="true"></span>${metaBits.map(esc).join(' · ')}</span>`
     : '';
-  const clearBtn = setupMissingLane ? '' : '<button class="btn" type="button" data-clear-run-log title="Clear the terminal and the run log">Clear</button>';
+  // ponytail: instance logs have no Clear; each one is reset when its instance starts.
+  const clearBtn = setupMissingLane || resLane ? '' : '<button class="btn" type="button" data-clear-run-log title="Clear the terminal and the run log">Clear</button>';
   const head = `
       <div class="title">Terminal</div>
       <label class="run-log-lane">
         <select class="select mono" data-run-log-lane aria-label="Lane">${runLogLaneOptions(laneIndex)}</select>
       </label>
+      ${resLane ? runLogSourcesHTML(sources, state.runLog.instance) : ''}
       ${metaHtml}
       <span class="spacer"></span>
       ${runLogActsHTML(boardLane)}
@@ -5996,6 +6833,11 @@ async function paintRunLog() {
     closeRunLog();
     paint();
   });
+  headNode.querySelectorAll('[data-log-inst]').forEach((btn) => btn.addEventListener('click', () => {
+    if (!state.runLog || btn.dataset.logInst === state.runLog.instance) return;
+    state.runLog.instance = btn.dataset.logInst;
+    paintRunLog().catch(() => {});
+  }));
   headNode.querySelector('[data-clear-run-log]')?.addEventListener('click', async () => {
     try {
       await invoke('lane.clearLogs', ...pin(state.runLog.laneIndex));
@@ -7128,6 +7970,7 @@ const SETTINGS_NAV = [
   ['accounts', 'key', 'Accounts'],
   ['repositories', 'folder-simple', 'Repository'],
   ['lane', 'stack', 'Lane'],
+  ['resources', 'gauge', 'Resources'],
   ['agents', 'robot', 'Agents'],
   ['statistics', 'git-commit', 'Statistics'],
 ];
@@ -7426,6 +8269,7 @@ const SETTINGS_PAGES = {
       </div>`;
   },
   lane: () => lanePageHTML(),
+  resources: () => resourcesPageHTML(),
   setup: () => setupWizardHTML(),
   statistics: () => statsPageHTML(),
   agents: () => {
@@ -7539,6 +8383,8 @@ function manifestToDraft(m) {
     run: m?.run || '',
     readyText,
     test: m?.test || '',
+    resources: resourcesToDraft(m?.resources),
+    protectedMode: m?.protected === 'shared' ? 'shared' : 'isolated',
     env: {
       copy: [...(m?.env?.copy || [])],
       set: { ...(m?.env?.set || {}) },
@@ -7623,6 +8469,8 @@ function draftToWritePayload(d) {
     run: d.run || undefined,
     ready: parseReadyInput(d.readyText),
     test: d.test || undefined,
+    resources: draftToResources(d.resources),
+    protected: d.protectedMode === 'shared' ? 'shared' : undefined,
     env: {
       copy: [...(d.env?.copy || [])].map(String).filter(Boolean),
       set: { ...(d.env?.set || {}) },
@@ -7702,6 +8550,7 @@ async function loadLane({ force = false } = {}) {
         path: res.path,
         text: res.text,
         error: res.error,
+        problems: res.problems || [],
         diskChanged: !!(res.text != null && state.lane.lastLoadedText != null && res.text !== state.lane.lastLoadedText),
       };
     } else {
@@ -7711,6 +8560,7 @@ async function loadLane({ force = false } = {}) {
         path: res.path,
         text: res.text,
         error: res.error,
+        problems: res.problems || [],
         diskChanged: false,
         draft: nextDraft,
         lastLoadedText: res.text,
@@ -7787,6 +8637,30 @@ function lanePageHTML() {
       ${settingsRow('database', 'Snapshot', 'Command before Start', '', `<input class="input mono" data-lane-svc-snap="${i}" value="${esc(svc.snapshot || '')}" placeholder="pg_dump …" aria-label="Snapshot command" />`, 'Required when mode is snapshot (or set data.snapshot below).')}
       ${settingsRow('arrow-counter-clockwise', 'Teardown', 'Optional', '', `<input class="input mono" data-lane-svc-tear="${i}" value="${esc(svc.teardown || '')}" placeholder="dropdb …" aria-label="Teardown command" />`, 'Parsed today; not run automatically yet.')}`;
   }).join('');
+  const resources = d.resources || [];
+  const exposeNames = Object.keys(d.ports.expose || {});
+  const chipField = (kind, i, chosen, label, options) => {
+    const chips = chosen.map((n) => `<span class="chip"><span>${esc(n)}</span><button class="chip-x" type="button" data-chip-remove="${esc(n)}" title="Remove" aria-label="Remove ${esc(n)} from ${label}">${iconHTML('x', 'sm')}</button></span>`).join('');
+    const free = options.filter((n) => !chosen.includes(n));
+    return `<div class="chips" data-lane-res-chips="${kind}" data-lane-res-at="${i}"><span class="chips-label">${label}</span>${chips || '<span class="chips-none">none</span>'}<button class="iconbtn chip-add" type="button" data-chip-add title="Add to ${label}" aria-label="Add to ${label}"${free.length ? '' : ' disabled'}>${iconHTML('plus', 'sm')}</button></div>`;
+  };
+  const resRows = resources.map((r, i) => {
+    const label = esc(r.name.trim() || `resource ${i + 1}`);
+    const names = [...new Set(resources.map((o) => o.name.trim()).filter((n) => n && n !== r.name.trim()))];
+    const iconSel = `<select class="select" data-lane-res-icon="${i}" aria-label="Icon for ${label}"><option value=""${r.icon ? '' : ' selected'}>Default icon</option>${RESOURCE_ICONS.map((id) => `<option value="${id}"${r.icon === id ? ' selected' : ''}>${id}</option>`).join('')}</select>`;
+    return `<div class="list-row res-row">${iconHTML(resourceIcon(r.icon))}
+      <div class="name"><input class="input mono" data-lane-res-name="${i}" value="${esc(r.name)}" placeholder="web" aria-label="Resource name ${i + 1}" />${iconSel}</div>
+      <div class="detail res-fields">
+        <input class="input mono res-run" data-lane-res-run="${i}" value="${esc(r.run)}" placeholder="npm run dev -- --port {port.web}" aria-label="Run command for ${label}" />
+        <input class="input mono" data-lane-res-ready="${i}" value="${esc(r.readyText)}" placeholder="ready (optional)" aria-label="Ready checks for ${label}" />
+        <input class="input mono" data-lane-res-stop="${i}" value="${esc(r.stop)}" placeholder="stop (optional)" aria-label="Stop command for ${label}" />
+        ${chipField('needs', i, r.needs, 'needs', names)}
+        ${chipField('exposes', i, r.exposes, 'exposes', exposeNames)}
+      </div>
+      <span class="row-actions"><label class="res-shared" title="One instance per repo, started from the primary checkout and borrowed by every lane."><button class="switch${r.shared ? ' on' : ''}" type="button" role="switch" aria-checked="${r.shared}" aria-label="${label} is shared" data-lane-res-shared="${i}"></button>Shared</label><button class="iconbtn" type="button" data-lane-res-remove="${i}" title="Remove resource" aria-label="Remove ${label}">${iconHTML('x', 'sm')}</button></span><span></span></div>`;
+  }).join('');
+  const problemRows = (lane.problems || []).map((p) => settingsRow('warning-circle', 'Problem', 'In the file on disk', esc(p), '', 'Start falls back to run until the resources block is fixed.')).join('');
+  const protectedSel = `<select class="select" data-lane-field="protectedMode" aria-label="Protected resources">${[['isolated', 'Isolated'], ['shared', 'Shares']].map(([v, t]) => `<option value="${v}"${d.protectedMode === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
   const foot = `<div class="foot lane-foot"${dirty ? '' : ' hidden'}><div class="row-end"><button class="btn" type="button" data-lane-revert>Revert</button><button class="btn primary" type="button" data-lane-save>${iconHTML('files', 'sm')}Save</button></div></div>`;
   return `${head}
     <div class="list">
@@ -7800,6 +8674,14 @@ function lanePageHTML() {
       ${settingsRow('check-circle', 'test', 'Optional', '', `<input class="input mono" data-lane-field="test" value="${esc(d.test || '')}" placeholder="npm test" aria-label="test" />`, 'Lane Test button / lane.test.')}
       ${settingsRow('gear-six', 'setup', 'On create / Open as lane', '', `<input class="input mono" data-lane-field="setup" value="${esc(d.setup || '')}" placeholder="npm install" aria-label="setup" />`, 'Runs each time a worktree is prepared.')}
       ${settingsRow('gear-six', 'prereq', 'Once per machine (non-interactive)', '', `<input class="input mono" data-lane-field="prereq" value="${esc(d.prereq || '')}" placeholder="pnpm --version" aria-label="prereq" />`, 'Runs once per machine before setup on lane create/repair (non-interactive; avoid login prompts).')}
+    </div>
+    <div class="group-head">Resources<small>When resources are declared, Start runs them instead of <span class="mono">run</span>. Lanes pick which ones they run themselves; the rest are borrowed.</small></div>
+    ${problemRows ? `<div class="list res-problems">${problemRows}</div>` : ''}
+    <div class="rg-box" data-lane-graph>${resourceGraphSvg(resources)}</div>
+    ${resRows ? `<div class="list res-list">${resRows}</div>` : '<div class="lane-empty">None yet — Start runs <span class="mono">run</span>. Add resources to let lanes borrow what they don’t change.</div>'}
+    <button class="btn" type="button" data-lane-add-res>${iconHTML('plus', 'sm')}Add resource</button>
+    <div class="list res-protected">
+      ${settingsRow('shield-check', 'Protected', 'Lends its resources?', '', protectedSel, 'Isolated: Protected runs its own stack and never lends. Shares: its running resources can serve lanes.')}
     </div>
     <div class="group-head">Infrastructure<small><span class="mono">shared:</span> in lane.yaml · supervised once in Protected; survives lane Stop and skips when ready externally.</small></div>
     <div class="list">
@@ -7859,6 +8741,17 @@ function syncLaneDraftFromDom(root) {
   if (field('apply')) d.data.apply = field('apply').value;
   if (field('migrations')) d.data.migrations = field('migrations').value;
   if (field('dataSnapshot')) d.data.snapshot = field('dataSnapshot').value;
+  if (field('protectedMode')) d.protectedMode = field('protectedMode').value === 'shared' ? 'shared' : 'isolated';
+  root.querySelectorAll('[data-lane-res-name]').forEach((n) => {
+    const i = Number(n.dataset.laneResName);
+    const r = d.resources?.[i];
+    if (!r) return;
+    r.name = n.value;
+    r.run = root.querySelector(`[data-lane-res-run="${i}"]`)?.value ?? r.run;
+    r.readyText = root.querySelector(`[data-lane-res-ready="${i}"]`)?.value ?? r.readyText;
+    r.stop = root.querySelector(`[data-lane-res-stop="${i}"]`)?.value ?? r.stop;
+    r.icon = root.querySelector(`[data-lane-res-icon="${i}"]`)?.value ?? r.icon;
+  });
   const shEnv = {};
   root.querySelectorAll('[data-lane-sh-env-key]').forEach((n) => {
     const i = n.dataset.laneShEnvKey;
@@ -7917,7 +8810,41 @@ function bindLane(root) {
     if (foot) foot.hidden = !dirty;
     const label = root.querySelector('[data-lane-state]');
     if (label) label.textContent = dirty ? 'Unsaved changes' : 'Saved';
+    const graph = root.querySelector('[data-lane-graph]');
+    // Mid-rename, draw the links as they will be once the edit is done.
+    const list = state.lane?.draft?.resources;
+    if (graph) graph.innerHTML = resourceGraphSvg(renaming ? renameResource(list, renaming.i, renaming.from) : list);
   };
+  // Name edits relink needs once, when the field is left, from the name it had on focus.
+  let renaming = null;
+  root.querySelectorAll('[data-lane-res-name]').forEach((n) => {
+    n.addEventListener('focus', () => {
+      renaming = { i: Number(n.dataset.laneResName), from: state.lane?.draft?.resources?.[Number(n.dataset.laneResName)]?.name.trim() || '' };
+    });
+    n.addEventListener('change', () => {
+      const cur = renaming;
+      if (!cur || cur.i !== Number(n.dataset.laneResName)) return;
+      syncLaneDraftFromDom(root);
+      const d = state.lane.draft;
+      d.resources = renameResource(d.resources, cur.i, cur.from);
+      const to = d.resources[cur.i].name.trim();
+      renaming = { i: cur.i, from: to };
+      // Relabel chips in place: a remount here would swallow the click that moved focus away.
+      if (cur.from && to && cur.from !== to) {
+        root.querySelectorAll('[data-lane-res-chips="needs"]').forEach((box) => {
+          const r = d.resources[Number(box.dataset.laneResAt)];
+          box.querySelectorAll('[data-chip-remove]').forEach((b) => {
+            if (b.dataset.chipRemove !== cur.from || !r?.needs.includes(to)) return;
+            b.dataset.chipRemove = to;
+            b.setAttribute('aria-label', `Remove ${to} from needs`);
+            b.previousElementSibling.textContent = to;
+          });
+        });
+      }
+      rememberLaneDraft();
+    });
+    n.addEventListener('blur', () => { renaming = null; });
+  });
   root.querySelectorAll('[data-open-lane]').forEach((b) => b.addEventListener('click', () => openSettings('lane')));
   root.querySelectorAll('[data-setup-root]').forEach((b) => b.addEventListener('click', () => openLaneSetup(b.dataset.setupRoot)));
   root.querySelectorAll('[data-edit-manifest]').forEach((b) => b.addEventListener('click', () => {
@@ -7965,6 +8892,11 @@ function bindLane(root) {
       toast(`Port name ${digitName} can't be all digits, it would lose its place in the order`, 'warn');
       return;
     }
+    const resProblems = draftResourceProblems(d.resources);
+    if (resProblems.length) {
+      toast(resProblems[0], 'warn');
+      return;
+    }
     const saveBtn = root.querySelector('[data-lane-save]');
     if (saveBtn?.classList.contains('busy')) return;
     const setSaveBusy = (on) => {
@@ -7997,6 +8929,7 @@ function bindLane(root) {
         state.lane.lastLoadedText = res.text;
         state.lane.text = res.text;
         state.lane.path = res.path;
+        state.lane.problems = res.problems || [];
       } catch { /* keep form */ }
       rememberLaneDraft();
       toast('Saved .plenum/lane.yaml', 'ok');
@@ -8072,6 +9005,66 @@ function bindLane(root) {
   root.querySelectorAll('[data-lane-svc-remove]').forEach((b) => b.addEventListener('click', () => {
     syncLaneDraftFromDom(root);
     state.lane.draft.services.splice(Number(b.dataset.laneSvcRemove), 1);
+    rerender();
+  }));
+  root.querySelector('[data-lane-add-res]')?.addEventListener('click', () => {
+    syncLaneDraftFromDom(root);
+    const list = state.lane.draft.resources;
+    let n = 1;
+    while (list.some((r) => r.name.trim() === `resource${n}`)) n += 1;
+    list.push({ name: `resource${n}`, run: '', stop: '', readyText: '', needs: [], exposes: [], shared: false, icon: '' });
+    rerender();
+    const names = el.settingsBody.querySelectorAll('[data-lane-res-name]');
+    const added = names[names.length - 1];
+    added?.focus();
+    added?.select();
+  });
+  root.querySelectorAll('[data-lane-res-remove]').forEach((b) => b.addEventListener('click', () => {
+    syncLaneDraftFromDom(root);
+    const list = state.lane.draft.resources;
+    const [gone] = list.splice(Number(b.dataset.laneResRemove), 1);
+    const name = gone?.name.trim();
+    if (name && !list.some((r) => r.name.trim() === name)) for (const r of list) r.needs = r.needs.filter((x) => x !== name);
+    rerender();
+  }));
+  root.querySelectorAll('[data-lane-res-shared]').forEach((b) => b.addEventListener('click', () => {
+    syncLaneDraftFromDom(root);
+    const r = state.lane.draft.resources[Number(b.dataset.laneResShared)];
+    if (r) r.shared = !r.shared;
+    rerender();
+  }));
+  root.querySelectorAll('[data-lane-res-chips]').forEach((box) => {
+    const kind = box.dataset.laneResChips === 'needs' ? 'needs' : 'exposes';
+    const at = Number(box.dataset.laneResAt);
+    box.querySelectorAll('[data-chip-remove]').forEach((b) => b.addEventListener('click', () => {
+      syncLaneDraftFromDom(root);
+      const r = state.lane.draft.resources[at];
+      if (r) r[kind] = r[kind].filter((x) => x !== b.dataset.chipRemove);
+      rerender();
+    }));
+    box.querySelector('[data-chip-add]')?.addEventListener('click', (ev) => {
+      syncLaneDraftFromDom(root);
+      const d = state.lane.draft;
+      const r = d.resources[at];
+      if (!r) return;
+      const options = kind === 'needs'
+        ? [...new Set(d.resources.map((o) => o.name.trim()).filter((n) => n && n !== r.name.trim()))]
+        : Object.keys(d.ports.expose || {});
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const { menu, add } = ctxMenuAt(Math.max(8, rect.left), rect.bottom + 4);
+      for (const n of options.filter((x) => !r[kind].includes(x))) {
+        const icon = kind === 'needs' ? resourceIcon(d.resources.find((o) => o.name.trim() === n)?.icon) : 'globe-simple';
+        add(n, () => {
+          r[kind] = [...r[kind], n];
+          rerender();
+        }, { icon });
+      }
+      attachCtxMenu(menu);
+    });
+  });
+  // The leading mark follows the icon pick.
+  root.querySelectorAll('[data-lane-res-icon]').forEach((n) => n.addEventListener('change', () => {
+    syncLaneDraftFromDom(root);
     rerender();
   }));
   root.querySelectorAll('input, select').forEach((n) => {
@@ -8759,6 +9752,254 @@ function statsPageHTML() {
     <div class="group-head">Commits per day<small>Last ${s.series.length} days.</small></div>${daily}
     <div class="group-head">Who writes the most code<small>Lines added, merges left out. Two git identities for one person? Merge them with a <span class="mono">.mailmap</span>.</small></div><div class="list">${people}</div>
     <div class="group-head">When it happens<small>Weekday × hour in your local time — denser cells mean more commits.</small></div>${heat}`;
+}
+
+const RESOURCES_POLL_MS = 5000;
+const GB_BYTES = 1024 ** 3;
+const RESOURCES_BUDGET_PRESETS = [
+  ['auto', 'Auto (70% RAM)'],
+  [4 * GB_BYTES, '4 GB'],
+  [8 * GB_BYTES, '8 GB'],
+  [16 * GB_BYTES, '16 GB'],
+  [24 * GB_BYTES, '24 GB'],
+  [32 * GB_BYTES, '32 GB'],
+];
+const resourcesView = {
+  data: null,
+  root: null,
+  loading: false,
+  error: null,
+  timer: null,
+  seq: 0,
+};
+
+function isResourcesPageVisible() {
+  return Boolean(
+    state.settings.open
+    && state.settings.page === 'resources'
+    && !state.newTabActive
+    && !state.branchOverview.open
+    && !state.cleanup.open
+    && activeTab()?.path
+    && (typeof document === 'undefined' || !document.hidden),
+  );
+}
+
+function stopResourcesPolling() {
+  if (resourcesView.timer != null) {
+    clearInterval(resourcesView.timer);
+    resourcesView.timer = null;
+  }
+}
+
+function syncResourcesPolling({ refresh = false } = {}) {
+  if (!isResourcesPageVisible()) {
+    stopResourcesPolling();
+    return;
+  }
+  if (resourcesView.timer == null) {
+    if (refresh) loadResourcesUsage({ quiet: true });
+    resourcesView.timer = setInterval(() => {
+      if (!isResourcesPageVisible()) {
+        stopResourcesPolling();
+        return;
+      }
+      loadResourcesUsage({ quiet: true });
+    }, RESOURCES_POLL_MS);
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => syncResourcesPolling({ refresh: true }));
+}
+
+async function loadBoardUsage(root) {
+  if (!api || !root || !state.prefs.showLaneResources) return;
+  try {
+    const data = await api.invoke('resources.usage', { __root: root });
+    if (!data) return;
+    state.laneUsageByRoot.set(root, data);
+    if (state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
+      paintPanel();
+    }
+  } catch { /* quiet */ }
+}
+
+async function loadResourcesUsage({ quiet = false } = {}) {
+  const tab = activeTab();
+  const root = tab?.path || state.board?.root;
+  if (!root || !api) {
+    resourcesView.data = null;
+    resourcesView.root = null;
+    resourcesView.loading = false;
+    rerenderResources();
+    return;
+  }
+  const seq = ++resourcesView.seq;
+  const switchingRoot = resourcesView.root !== root;
+  resourcesView.root = root;
+  if (switchingRoot) {
+    resourcesView.data = null;
+    resourcesView.error = null;
+  }
+  if (!quiet || !resourcesView.data) {
+    resourcesView.loading = true;
+    if (switchingRoot) rerenderResources();
+  }
+  try {
+    if (!quiet) {
+      const freshPrefs = await api.invoke('prefs.get').catch(() => null);
+      if (freshPrefs) state.prefs = freshPrefs;
+    }
+    const data = await api.invoke('resources.usage', { __root: root });
+    if (resourcesView.seq !== seq || resourcesView.root !== root) return;
+    resourcesView.data = data || null;
+    resourcesView.error = null;
+    if (data && state.prefs.showLaneResources) {
+      state.laneUsageByRoot.set(root, data);
+    }
+  } catch (e) {
+    if (resourcesView.seq !== seq || resourcesView.root !== root) return;
+    resourcesView.error = cleanIpcError(e, 'Could not measure resource usage.');
+  } finally {
+    if (resourcesView.seq === seq) {
+      resourcesView.loading = false;
+      rerenderResources({ contentOnly: quiet && !switchingRoot });
+    }
+  }
+}
+
+function rerenderResources({ contentOnly = false } = {}) {
+  if (!(state.settings.open && state.settings.page === 'resources')) return;
+  const openSelect = el.settingsBody.querySelector('.pl-select.open');
+  if (contentOnly && !openSelect) {
+    const slot = el.settingsBody.querySelector('[data-resources-content]');
+    if (slot) {
+      slot.innerHTML = resourcesContentHTML();
+      enhanceSelects(slot);
+      bindResourcesContent(slot);
+      return;
+    }
+  }
+  if (openSelect) return;
+  const top = el.settingsBody.scrollTop;
+  renderSettings();
+  el.settingsBody.scrollTop = top;
+}
+
+function resourcesBudgetOptionsHTML() {
+  const cur = state.prefs.resourcesBudgetBytes;
+  const opts = [...RESOURCES_BUDGET_PRESETS];
+  if (Number.isFinite(cur) && cur > 0 && !opts.some(([v]) => v === cur)) {
+    opts.push([cur, formatBytes(cur)]);
+  }
+  const selected = Number.isFinite(cur) && cur > 0 ? String(cur) : 'auto';
+  return opts.map(([v, label]) =>
+    `<option value="${esc(v)}"${String(v) === selected ? ' selected' : ''}>${esc(label)}</option>`).join('');
+}
+
+function resourcesContentHTML() {
+  const tab = activeTab();
+  if (!tab) {
+    return `<div class="list">${settingsRow('folder-simple', 'No repository open', '', 'Open a repository to measure memory, CPU, and uptime across its lanes.', '')}</div>`;
+  }
+  if (resourcesView.error && !resourcesView.data) {
+    return `<div class="list">${settingsRow('warning-circle', 'Could not measure resources', '', esc(resourcesView.error), '')}</div>`;
+  }
+  if (!resourcesView.data) {
+    return '<p class="lede">Measuring process trees…</p>';
+  }
+  const vm = buildUsageViewModel(resourcesView.data);
+  if (vm.unsupported) {
+    return `<div class="list">${settingsRow('warning-circle', 'Resource usage is not available on Windows yet', '', 'macOS and Linux measure process-tree RSS and CPU from ps.', '')}</div>`;
+  }
+  const icons = state.board?.manifestSummary?.resourceIcons || state.repoBoards.get(tab.path)?.manifestSummary?.resourceIcons || {};
+  const budgetBox = `<div class="res-budget-box${vm.overBudget ? ' over' : ''}" data-resources-budget-box>
+    <div class="res-budget-top">
+      <span class="res-budget-total">
+        ${iconHTML('gauge')}
+        <strong class="mono" data-resources-total>${esc(vm.totalFormatted)}</strong>
+        <span>of <span class="mono" data-resources-budget>${esc(vm.budgetFormatted)}</span> memory budget${vm.overBudget ? '<span class="res-over" data-resources-over>Over budget</span>' : ''}</span>
+      </span>
+      <span class="res-budget-right">
+        <span class="res-budget-cpu mono" data-resources-cpu title="Sum of CPU% across measured process trees">${iconHTML('cpu', 'sm')}${esc(vm.totalCpuFormatted)} CPU</span>
+        <select class="select res-budget-select" data-resources-budget-select aria-label="Memory budget">${resourcesBudgetOptionsHTML()}</select>
+      </span>
+    </div>
+    <div class="usage-bar" role="img" aria-label="Memory usage ${esc(vm.totalFormatted)} of ${esc(vm.budgetFormatted)}">
+      ${vm.segments.map((s) => `<i${s.heavy ? ' class="heavy"' : ''} style="width:${s.widthPercent.toFixed(2)}%;background:${s.color}" title="${esc(`${s.resource} (${s.ownerLabel}): ${s.memoryFormatted}${s.heavy ? ' · Heavy' : ''}`)}"></i>`).join('')}
+    </div>
+  </div>`;
+
+  if (vm.empty) {
+    return `${budgetBox}
+      <div class="list usage-empty" data-resources-empty>
+        ${settingsRow('gauge', 'No services running', '', 'No services running. Start a lane to measure memory and CPU.', '')}
+      </div>`;
+  }
+
+  const protName = (state.repoBoards.get(tab.path) || state.board)?.lanes?.find((l) => l.isPrimary)?.name;
+  const rows = vm.instances.map((inst) => {
+    const ic = resourceIcon(icons[inst.resource]);
+    // A heavy lane-owned service gets a next step; Protected's, shared ones and the shared backend only the share.
+    const heavyTip = `Uses ${Math.round(inst.budgetPercent)}% of the budget.${inst.lane && !inst.shared && inst.lane !== protName ? ' Does it need its own backend? Use Resources… on this lane.' : ''}`;
+    const heavyBadge = inst.heavy
+      ? `<span class="usage-heavy-badge" data-heavy-badge title="${esc(heavyTip)}">Heavy</span>`
+      : '';
+    return `<div class="usage-row${inst.heavy ? ' hot' : ''}" data-usage-row data-resource="${esc(inst.resource)}" data-owner-label="${esc(inst.ownerLabel)}">
+      <div class="usage-inst">
+        <span class="usage-inst-icon">${iconHTML(ic)}</span>
+        <div class="usage-inst-text">
+          <span class="usage-res-line"><span class="usage-res-name">${esc(inst.resource)}</span>${heavyBadge}</span>
+          <small title="${esc(inst.subtitle)}">${esc(inst.subtitle)}</small>
+        </div>
+      </div>
+      <div class="usage-row-bar" aria-hidden="true"><div class="usage-bar sm"><i style="width:${inst.barPercent}%;background:${inst.color}"></i></div></div>
+      <span class="mono usage-num" data-usage-mem>${esc(inst.memoryFormatted)}</span>
+      <span class="mono usage-num" data-usage-cpu>${esc(inst.cpuFormatted)}</span>
+      <span class="mono usage-num" data-usage-up>${esc(inst.uptimeFormatted)}</span>
+      <span class="usage-by" data-usage-by>${esc(inst.startedByLabel)}</span>
+    </div>`;
+  }).join('');
+
+  return `${budgetBox}
+    <div class="list usage-table" data-resources-table>
+      <div class="usage-thead">
+        <span>Service</span>
+        <span></span>
+        <span class="usage-th-num">${iconHTML('memory', 'sm')}<span>Memory</span></span>
+        <span class="usage-th-num">${iconHTML('cpu', 'sm')}<span>CPU</span></span>
+        <span class="usage-th-num">${iconHTML('timer', 'sm')}<span>Up</span></span>
+        <span class="usage-th-by">By</span>
+      </div>
+      ${rows}
+    </div>`;
+}
+
+function resourcesPageHTML() {
+  const show = Boolean(state.prefs.showLaneResources);
+  return `<div class="res-head">
+      <div>
+        <h1>Resources</h1>
+        <p class="lede">Measured from each process tree. A shared service counts once.</p>
+      </div>
+      <div class="res-toggle" data-resources-list-toggle-wrap>
+        <button id="res-show-lane-resources" class="switch${show ? ' on' : ''}" type="button" role="switch" aria-checked="${show}" aria-label="Show numbers in the lane list" data-pref="showLaneResources"></button>
+        <label class="res-toggle-label" for="res-show-lane-resources">Show numbers in the lane list</label>
+      </div>
+    </div>
+    <div data-resources-content>${resourcesContentHTML()}</div>`;
+}
+
+function bindResourcesContent(root) {
+  root.querySelector('[data-resources-budget-select]')?.addEventListener('change', (e) => {
+    const v = e.target.value;
+    setPref({ resourcesBudgetBytes: v === 'auto' ? null : Number(v) }).catch(() => {});
+  });
+}
+
+function bindResources(root) {
+  bindResourcesContent(root);
 }
 
 function rerenderAgents() {
@@ -9731,12 +10972,18 @@ function openSettings(page = state.settings.page) {
   if (state.cleanup.open) closeCleanup({ repaint: false });
   state.settings.open = true;
   state.settings.page = page;
-  if (page === 'repositories' || page === 'lane') seedActiveRepoBoard();
+  if (page === 'repositories' || page === 'lane' || page === 'resources') seedActiveRepoBoard();
   paint();
   renderSettings();
   if (page === 'accounts') { loadIdentity(); loadAccounts(); }
   if (page === 'repositories') loadRepos();
   if (page === 'lane') loadLane();
+  if (page === 'resources') {
+    loadResourcesUsage();
+    syncResourcesPolling();
+  } else {
+    stopResourcesPolling();
+  }
   if (page === 'agents') loadAgents();
   if (page === 'statistics') loadStats();
   if (page === 'setup') loadSetup(state.settings.setupRoot || state.board?.root);
@@ -9744,7 +10991,11 @@ function openSettings(page = state.settings.page) {
 
 function closeSettings() {
   state.settings.open = false;
+  stopResourcesPolling();
   paint();
+  if (state.prefs.showLaneResources && state.board?.root) {
+    loadBoardUsage(state.board.root);
+  }
 }
 
 function renderSettings() {
@@ -9755,7 +11006,7 @@ function renderSettings() {
   el.settingsNav.innerHTML = `<div class="settings-nav-list"><button class="navitem back" type="button" data-board>${iconHTML('caret-right')}Board<kbd>esc</kbd></button>
     <div class="heading">Settings</div>${nav}</div>${panelFootHTML(true)}`;
   closeSelectMenus();
-  el.settingsBody.className = `settings-body${page === 'setup' ? ' setup' : page === 'lane' ? ' setup lane' : ''}`;
+  el.settingsBody.className = `settings-body${page === 'setup' ? ' setup' : page === 'lane' ? ' setup lane' : page === 'resources' ? ' resources' : ''}`;
   el.settingsBody.innerHTML = (SETTINGS_PAGES[page] || SETTINGS_PAGES.general)();
   enhanceSelects(el.settingsBody);
   if (page === 'appearance' || page === 'graph') paintSettingsGraphPreview(el.settingsBody);
@@ -9766,6 +11017,7 @@ function renderSettings() {
   if (page === 'accounts') { bindIdentity(el.settingsBody); bindAccounts(el.settingsBody); }
   if (page === 'repositories') bindRepos(el.settingsBody);
   if (page === 'lane') bindLane(el.settingsBody);
+  if (page === 'resources') bindResources(el.settingsBody);
   if (page === 'agents' && state.agents) bindAgents(el.settingsBody);
   if (page === 'statistics') bindStats(el.settingsBody);
   if (page === 'setup') bindSetup(el.settingsBody);
@@ -9845,6 +11097,15 @@ function syncSettingsAfterTabSwitch({ afterSelect = true } = {}) {
     if (afterSelect) loadLane();
     return;
   }
+  if (page === 'resources') {
+    seedActiveRepoBoard();
+    renderSettings();
+    if (afterSelect) {
+      loadResourcesUsage();
+      syncResourcesPolling();
+    }
+    return;
+  }
   if (page === 'statistics') { renderSettings(); if (afterSelect) loadStats(); return; }
   if (page === 'setup') renderSettings();
 }
@@ -9860,6 +11121,7 @@ function paletteCommands() {
     { id: 'feedback', label: 'Feedback…', run: () => { closePalette(); openFeedbackSheet(); }, match: ['tell me', 'report', 'feedback'] },
     { id: 'settings', label: 'Settings…', run: () => openSettings() },
     { id: 'lane-settings', label: 'Lane: edit lane.yaml…', run: () => openSettings('lane'), when: !!state.board, match: ['manifest', 'lane.yaml', 'run command', 'ports'] },
+    { id: 'resources', label: 'Resources: memory, CPU, uptime', run: () => openSettings('resources'), when: !!state.board, match: ['usage', 'memory', 'cpu', 'uptime', 'budget'] },
     { id: 'graph-cols', label: 'Graph columns…', run: () => openSettings('graph'), match: ['columns', 'sha', 'author', 'hide', 'reorder'] },
     { id: 'stats', label: 'Statistics: commits, authors, agents', run: () => openSettings('statistics'), when: !!state.board, match: ['stats', 'insights', 'contributors', 'activity'] },
     {
@@ -10808,36 +12070,43 @@ async function refresh({ loud = false } = {}) {
   const tabId = state.store.activeId;
   const root = state.board?.root;
   if (!root || !tabId) return;
-  if (state.refreshingByTab.has(tabId)) return;
-  // Start / shared ops can wait minutes on readiness and touch no git state: keep live status flowing.
-  const opAct = state.opsByTab.get(tabId)?.act;
-  const opBlocks = opAct && opAct !== 'up' && !opAct.startsWith('shared.');
-  if (!loud && (opBlocks || wipQueue.hasPendingTab(tabId))) return;
-  const limit = state.historyLimit || 120;
-  const expectedSeq = boardSeq.current(tabId);
-  state.refreshingByTab.add(tabId);
-  if (loud) {
-    state.loudRefreshByTab.add(tabId);
-    if (state.store.activeId === tabId) paintPanel();
-  }
-  let board = null;
-  try {
-    // Decouple remote fetch from blocking local status; loud refreshes still fetch synchronously.
-    if (loud) lastFetchAt.set(root, Date.now());
-    const tier = loud ? 'full' : 'local';
-    board = await invoke('board.get', root, { historyLimit: limit, fetch: loud, tier });
-  } catch { /* toasted */ }
-  finally {
-    state.refreshingByTab.delete(tabId);
-    state.loudRefreshByTab.delete(tabId);
-  }
-  const seqOk = boardSeq.accept(tabId, expectedSeq);
-  if (board && seqOk && (!(!loud && (state.opsByTab.has(tabId) || wipQueue.hasPendingTab(tabId))))) {
-    settleBoard(tabId, root, board, { expectedSeq });
-  } else if (loud && state.store.activeId === tabId) paintPanel();
-  if (!loud && seqOk && !state.opsByTab.has(tabId) && !wipQueue.hasPendingTab(tabId)) {
-    triggerBackgroundFetch(tabId, root, nonWipSeqByTab.get(tabId) || 0);
-  }
+  const isBlocked = (passLoud) => {
+    const opAct = state.opsByTab.get(tabId)?.act;
+    const opBlocks = opAct && opAct !== 'up' && !opAct.startsWith('shared.');
+    return !passLoud && (opBlocks || wipQueue.hasPendingTab(tabId));
+  };
+  if (!refreshCoalescer.isInFlight(tabId) && isBlocked(loud)) return;
+  return refreshCoalescer.run(tabId, async ({ loud: passLoud }) => {
+    if (isBlocked(passLoud)) return;
+    const limit = state.historyLimit || 120;
+    const expectedSeq = boardSeq.current(tabId);
+    state.refreshingByTab.add(tabId);
+    if (passLoud) {
+      state.loudRefreshByTab.add(tabId);
+      if (state.store.activeId === tabId) paintPanel();
+    }
+    let board = null;
+    try {
+      // Decouple remote fetch from blocking local status; loud refreshes still fetch synchronously.
+      if (passLoud) lastFetchAt.set(root, Date.now());
+      const tier = passLoud ? 'full' : 'local';
+      board = await invoke('board.get', root, { historyLimit: limit, fetch: passLoud, tier });
+    } catch { /* toasted */ }
+    finally {
+      state.refreshingByTab.delete(tabId);
+      state.loudRefreshByTab.delete(tabId);
+    }
+    const seqOk = boardSeq.accept(tabId, expectedSeq);
+    if (board && seqOk && (!(!passLoud && (state.opsByTab.has(tabId) || wipQueue.hasPendingTab(tabId))))) {
+      settleBoard(tabId, root, board, { expectedSeq });
+    } else if (passLoud && state.store.activeId === tabId) paintPanel();
+    if (!passLoud && seqOk && !state.opsByTab.has(tabId) && !wipQueue.hasPendingTab(tabId)) {
+      triggerBackgroundFetch(tabId, root, nonWipSeqByTab.get(tabId) || 0);
+    }
+  }, {
+    loud,
+    canContinue: () => state.store.activeId === tabId && state.board?.root === root,
+  });
 }
 
 async function loadOlderHistory() {
@@ -11124,6 +12393,10 @@ async function boot() {
   if (typeof api?.onRepoChanged === 'function') {
     api.onRepoChanged((payload) => {
       if (!payload?.root || payload.root !== state.board?.root) return;
+      if (payload.reason === 'reconcile') {
+        handleReconcileChanged(payload.root);
+        return;
+      }
       refresh().catch(() => {});
     });
   }

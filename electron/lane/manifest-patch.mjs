@@ -184,6 +184,20 @@ function buildTargetObject(m) {
   if (m.run) target.run = m.run;
   if (Array.isArray(m.ready) && m.ready.length) target.ready = m.ready;
   if (m.test) target.test = m.test;
+  if (m.resources && typeof m.resources === 'object' && Object.keys(m.resources).length) {
+    target.resources = {};
+    for (const [name, r] of Object.entries(m.resources)) {
+      const e = { run: r.run ?? '' };
+      if (Array.isArray(r.ready) && r.ready.length) e.ready = r.ready;
+      if (r.stop) e.stop = r.stop;
+      if (Array.isArray(r.needs) && r.needs.length) e.needs = r.needs;
+      if (Array.isArray(r.expose) && r.expose.length) e.expose = r.expose;
+      if (r.shared) e.shared = true;
+      if (r.icon) e.icon = r.icon;
+      target.resources[name] = e;
+    }
+  }
+  if (m.protected === 'shared') target.protected = 'shared';
   const copy = m.env?.copy || [];
   const set = m.env?.set && typeof m.env.set === 'object' && !Array.isArray(m.env.set) ? m.env.set : {};
   if (copy.length || Object.keys(set).length) {
@@ -298,6 +312,11 @@ function patchMapBlock(block, targetObj, level, indentSize, { preserveTargetOrde
       continue;
     }
 
+    // An unchanged scalar keeps its original spelling (quotes, etc.).
+    if (prev.kind === 'scalar' && parseYaml(`k: ${prev.scalarText}`).k === val) {
+      out.push(formatScalarLine(padStr, key, prev.scalarText, prev.inlineComment));
+      continue;
+    }
     const formatted = typeof val === 'number' || typeof val === 'boolean' ? String(val) : yamlScalar(val);
     out.push(formatScalarLine(padStr, key, formatted, prev.inlineComment));
   }

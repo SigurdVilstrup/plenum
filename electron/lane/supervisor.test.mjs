@@ -4,8 +4,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  alive as resAlive,
+  cleanup as resCleanup,
+  fixture as resFixture,
+  get as resGet,
+  recipe as resRecipe,
+  supervisor,
+} from './resources-fixture.mjs';
 import { loadBoard } from '../git/board.mjs';
-import * as supervisor from './supervisor.mjs';
 
 function sh(args, cwd) {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
@@ -899,5 +906,92 @@ test('up rejects unprepared worktree, warns on recipe mismatch, and keeps fast-f
     await supervisor.down(root, 1).catch(() => {});
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('down on Protected while lanes borrow its backend asks for confirmation without stopping anything; confirm: true moves borrowers to baseline first', async () => {
+  const f = await resFixture();
+  try {
+    fs.writeFileSync(path.join(f.root, '.plenum', 'lane.yaml'), `${resRecipe(f.base)}protected: shared\n`);
+    const prot = await supervisor.up(f.root, f.root, { wait: true });
+    assert.equal(prot.state, 'ready', prot.error);
+    const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
+    const b = await supervisor.up(f.root, f.lanes.b, { resources: ['web'], wait: true });
+    assert.equal(a.state, 'ready', a.error);
+    assert.equal(b.state, 'ready', b.error);
+
+    const protBackendKey = supervisor.instanceKey(f.root, 'backend');
+    const protWebKey = supervisor.instanceKey(f.root, 'web');
+    const aWebKey = supervisor.instanceKey(f.lanes.a, 'web');
+    const bWebKey = supervisor.instanceKey(f.lanes.b, 'web');
+    const before = supervisor.getInstances(f.root);
+    const protBackendPid = before[protBackendKey].pid;
+    const protWebPid = before[protWebKey].pid;
+    const aWebPid = before[aWebKey].pid;
+    const bWebPid = before[bWebKey].pid;
+
+    assert.equal((await resGet(f.port('web', a.portSlot))).env.API, String(f.port('api', 0)));
+    assert.equal((await resGet(f.port('web', b.portSlot))).env.API, String(f.port('api', 0)));
+
+    // Without confirm: returns { needsConfirm: true, dependents } and stops NOTHING.
+    const refused = await supervisor.down(f.root, 0);
+    assert.equal(refused?.needsConfirm, true);
+    assert.deepEqual(refused?.dependents, [f.lanes.a, f.lanes.b].sort());
+    const afterRefusal = supervisor.getInstances(f.root);
+    assert.equal(afterRefusal[protBackendKey]?.pid, protBackendPid);
+    assert.equal(afterRefusal[protWebKey]?.pid, protWebPid);
+    assert.equal(afterRefusal[aWebKey]?.pid, aWebPid);
+    assert.equal(afterRefusal[bWebKey]?.pid, bWebPid);
+    assert.equal(resAlive(protBackendPid), true);
+    assert.equal(resAlive(aWebPid), true);
+    assert.equal(resAlive(bWebPid), true);
+
+    // With confirm: true: starts baseline, repoints borrowers, then stops Protected.
+    const stopped = await supervisor.down(f.root, 0, { confirm: true });
+    assert.equal(stopped?.state, 'stopped');
+    assert.equal(resAlive(protBackendPid), false);
+    assert.equal(resAlive(protWebPid), false);
+    const afterConfirm = supervisor.getInstances(f.root);
+    assert.equal(afterConfirm[protBackendKey], undefined);
+    assert.equal(afterConfirm[protWebKey], undefined);
+    const baseKey = supervisor.instanceKey(supervisor.baselineOwner(f.root), 'backend');
+    assert.ok(afterConfirm[baseKey]?.running, 'baseline backend started');
+    const bslot = afterConfirm[baseKey].slot;
+    assert.equal((await resGet(f.port('web', a.portSlot))).env.API, String(f.port('api', bslot)));
+    assert.equal((await resGet(f.port('web', b.portSlot))).env.API, String(f.port('api', bslot)));
+    assert.equal(supervisor.getProc(f.root, f.lanes.a)?.state, 'ready');
+    assert.equal(supervisor.getProc(f.root, f.lanes.b)?.state, 'ready');
+  } finally {
+    await resCleanup(f);
+  }
+});
+
+test('down on Protected with confirm: true refuses to stop Protected if baseline fails to start', async () => {
+  const f = await resFixture();
+  try {
+    fs.writeFileSync(path.join(f.root, '.plenum', 'lane.yaml'), `${resRecipe(f.base)}protected: shared\n`);
+    const prot = await supervisor.up(f.root, f.root, { wait: true });
+    assert.equal(prot.state, 'ready', prot.error);
+    const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
+    assert.equal(a.state, 'ready', a.error);
+
+    const protBackendKey = supervisor.instanceKey(f.root, 'backend');
+    const aWebKey = supervisor.instanceKey(f.lanes.a, 'web');
+    const protBackendPid = supervisor.getInstances(f.root)[protBackendKey].pid;
+    const aWebPid = supervisor.getInstances(f.root)[aWebKey].pid;
+
+    fs.writeFileSync(path.join(f.root, 'fail-API'), '1\n');
+    await assert.rejects(() => supervisor.down(f.root, 0, { confirm: true }), /Protected was left running|baseline/i);
+
+    const after = supervisor.getInstances(f.root);
+    assert.equal(after[protBackendKey]?.pid, protBackendPid);
+    assert.equal(resAlive(protBackendPid), true);
+    assert.equal(after[aWebKey]?.pid, aWebPid);
+    assert.equal(resAlive(aWebPid), true);
+    assert.equal((await resGet(f.port('web', a.portSlot))).env.API, String(f.port('api', 0)));
+    assert.equal(supervisor.getProc(f.root, f.root)?.state, 'ready');
+    assert.equal(supervisor.getProc(f.root, f.lanes.a)?.state, 'ready');
+  } finally {
+    await resCleanup(f);
   }
 });

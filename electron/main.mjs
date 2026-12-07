@@ -7,7 +7,7 @@ import { loadRepoEnv } from './load-env.mjs';
 import { applyShellPath } from './shell-path.mjs';
 import { isPathUnderRepos } from './repo-favicon.mjs';
 import { loadStats } from './git/stats.mjs';
-import { loadBoard, postRemoteBoard, loadCommitChanges, displayPath, setTeamBranch, setBaselines, assertOpenWorktree, resolveLaneContext, clearBoardRefCache } from './git/board.mjs';
+import { listWorktrees, loadBoard, postRemoteBoard, loadCommitChanges, displayPath, setTeamBranch, setBaselines, assertOpenWorktree, resolveLaneContext, clearBoardRefCache } from './git/board.mjs';
 import { probeOrigin, originSummaryFromUrl } from './git/remote-health.mjs';
 import { createBoardCoordinator } from './git/board-coord.mjs';
 import { loadBranchOverview } from './git/branch-overview.mjs';
@@ -27,6 +27,7 @@ import * as submodules from './git/submodules.mjs';
 import * as tabs from './tabs.mjs';
 import { listGhRepos } from './git/gh-repos.mjs';
 import * as supervisor from './lane/supervisor.mjs';
+import { sampleUsage } from './lane/usage.mjs';
 import * as terminal from './lane/terminal.mjs';
 import { doctor, acceptManifest, writeManifest } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
@@ -120,6 +121,7 @@ function appIcon() {
 
 let win;
 let updates;
+let cleanupTimer;
 
 function createWindow() {
   const icon = appIcon();
@@ -231,6 +233,10 @@ app.whenReady().then(async () => {
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
   createWindow();
+  // Adopt what already runs (CLI, a previous session) and bring it in line with the recipe.
+  for (const t of tabs.listTabs().tabs) {
+    supervisor.reconcile(t.path, { reason: 'app-start' }).catch(() => { /* not a repo any more */ });
+  }
   updates = createUpdater({
     getVersion: () => app.getVersion(),
     isPackaged: app.isPackaged,
@@ -243,6 +249,34 @@ app.whenReady().then(async () => {
   });
   updates.configure();
   updates.startBackground();
+  let cleanupRunning = false;
+  const lastHintsByRoot = new Map();
+  const runCleanup = async () => {
+    if (cleanupRunning) return;
+    cleanupRunning = true;
+    try {
+      for (const t of tabs.listTabs().tabs) {
+        const res = await supervisor.cleanupTick(t.path).catch(() => null);
+        const hints = supervisor.getResourceHints(t.path);
+        const sig = hints.map((h) => `${h.key}:${h.kind}`).join('|');
+        const prevSig = lastHintsByRoot.get(t.path) ?? '';
+        if (sig !== prevSig) {
+          lastHintsByRoot.set(t.path, sig);
+          if (!res?.stopped?.length) {
+            try { win?.webContents.send('repo.changed', { root: t.path, reason: 'hints' }); } catch { /* window gone */ }
+          }
+        }
+      }
+    } finally {
+      cleanupRunning = false;
+    }
+  };
+  const cleanupIntervalMs = Math.min(
+    30_000,
+    Math.max(250, Math.floor(Math.min(supervisor.idleGraceMs(), supervisor.longRunningMs()) / 2)),
+  );
+  cleanupTimer = setInterval(runCleanup, cleanupIntervalMs);
+  cleanupTimer.unref();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -252,11 +286,17 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('will-quit', () => {
+let quitCleanupDone = false;
+app.on('will-quit', (e) => {
+  if (quitCleanupDone) return;
+  quitCleanupDone = true;
   updates?.stop();
+  if (cleanupTimer) { clearInterval(cleanupTimer); cleanupTimer = null; }
   terminal.destroyAll();
-  supervisor.stopAll();
   stopAllWatches();
+  // stopAll signals synchronously, then drops the registry rows under the lock: hold the quit for it.
+  e.preventDefault();
+  Promise.race([supervisor.stopAll(), new Promise((r) => setTimeout(r, 3000))]).finally(() => app.quit());
 });
 
 /** #99 push a cheap refresh hint when .git changes under an open tab. */
@@ -571,11 +611,23 @@ ipcMain.handle('repo.doctor', async (_e, rootArg) => {
     agentPrompt: result.agentPrompt || '',
   };
 });
+/** Run `write`; when it changed the recipe's resources or Protected setting, rewire running lanes (load state via status events). */
+async function writeRecipe(root, write) {
+  const graph = async () => {
+    const m = (await getManifest(root).catch(() => null))?.manifest;
+    return JSON.stringify([m?.protected ?? null, m?.resources ?? null]);
+  };
+  const before = await graph();
+  await write();
+  if (await graph() !== before) {
+    supervisor.reconcile(root, { reason: 'manifest' }).catch((e) => console.error('[plenum] reconcile failed', e.message));
+  }
+}
 ipcMain.handle('repo.acceptManifest', async (_e, yaml, rootArg) => {
   const root = tabRoot(rootArg);
   if (!root) throw new Error('No repository open.');
   return boardCoord.withMutation(root, async () => {
-    await acceptManifest(root, yaml);
+    await writeRecipe(root, () => acceptManifest(root, yaml));
     return boardCoord.load(root);
   });
 });
@@ -588,7 +640,7 @@ ipcMain.handle('repo.writeManifest', async (_e, obj, rootArg) => {
   const root = tabRoot(rootArg);
   if (!root) throw new Error('No repository open.');
   return boardCoord.withMutation(root, async () => {
-    await writeManifest(root, obj || {});
+    await writeRecipe(root, () => writeManifest(root, obj || {}));
     return boardCoord.load(root);
   });
 });
@@ -977,21 +1029,26 @@ terminal.setEmitter((event, payload) => {
   try { win?.webContents.send(event, payload); } catch { /* window gone */ }
 });
 supervisor.setStatusListener((changedRoot, reason) => {
+  if (reason === 'reconcile' && !supervisor.getReconcileState(changedRoot)) {
+    boardCoord.withMutation(changedRoot, () => {}, 0).catch(() => {});
+  }
   try { win?.webContents.send('repo.changed', { root: changedRoot, reason }); } catch { /* window gone */ }
 });
 let ptyFallbackNoted = false;
 ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
+  const resourcesOpt = Array.isArray(opts?.resources) ? { resources: opts.resources.map(String) } : {};
   try {
     let started;
     try {
       // Only `force` crosses IPC; the shell comes from prefs, never from the renderer.
-      started = await terminal.start(root, idx, { force: !!opts?.force, shellPath: getPrefs(prefsDir()).shellPath });
+      // `resources` (owned resource names) is saved as the lane's selection.
+      started = await terminal.start(root, idx, { force: !!opts?.force, ...resourcesOpt, shellPath: getPrefs(prefsDir()).shellPath });
     } catch (e) {
       if (e.code !== 'NO_PTY') throw e;
       // No terminal (native module didn't load): run detached so the lane still starts.
       if (!ptyFallbackNoted) console.error('[plenum] terminal unavailable, using log runner:', e.message);
       ptyFallbackNoted = true;
-      started = await supervisor.up(root, idx, opts);
+      started = await supervisor.up(root, idx, { force: !!opts?.force, ...resourcesOpt });
     }
     const board = await boardCoord.load(root, { tier: 'light' });
     return started?.warnings?.length ? { ...board, warnings: started.warnings } : board;
@@ -1010,8 +1067,42 @@ ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
       };
     }
     if (e.code === 'SHARED_ERROR') return { sharedError: true, message: e.message || String(e) };
+    if (e.code === 'RESOURCES_INVALID') return { resourcesInvalid: true, message: e.message || String(e) };
     throw e;
   }
+}, ...args));
+ipcMain.handle('lane.setResources', (_e, ...args) => withRoot(async (root, idx, names) => {
+  await supervisor.setLaneResources(root, idx, Array.isArray(names) ? names.map(String) : null);
+  return boardCoord.withMutation(root, () => boardCoord.load(root, { tier: 'light' }), 0);
+}, ...args));
+ipcMain.handle('reconcile.state', (_e, ...args) => withRoot((root) => supervisor.getReconcileState(root), ...args));
+ipcMain.handle('resources.usage', (_e, ...args) => withRoot((root) => sampleUsage(root, {
+  budgetBytes: getPrefs(prefsDir()).resourcesBudgetBytes,
+}), ...args));
+ipcMain.handle('lane.plan', (_e, ...args) => withRoot((root, idx, opts) => supervisor.planLane(root, idx, {
+  ...(Array.isArray(opts?.resources) ? { resources: opts.resources.map(String) } : {}),
+}), ...args));
+ipcMain.handle('lane.logSources', (_e, ...args) => withRoot((root, idx) => supervisor.laneLogSources(root, idx), ...args));
+// Only an instance the lane uses right now can be read (the key comes from the renderer).
+ipcMain.handle('lane.instanceLogs', (_e, ...args) => withRoot((root, idx, key) => {
+  const src = supervisor.laneLogSources(root, idx);
+  if (!src?.some((s) => s.key === key)) return null;
+  return supervisor.readLogs(root, key);
+}, ...args));
+ipcMain.handle('baseline.stop', (_e, ...args) => withRoot(async (root, opts) => {
+  const lanes = Array.isArray(opts?.lanes) ? opts.lanes.map(String) : [];
+  const res = await supervisor.stopBaseline(root, { lanes });
+  if (res.refused) return { refused: res.refused };
+  if (res.confirm) {
+    // Names for the sheet, matched on canonical paths (a symlinked /var vs /private/var still finds the branch).
+    const { trees } = await listWorktrees(root);
+    const branchOf = new Map(trees.map((t) => [supervisor.canonicalPath(t.path), t.branch]));
+    return {
+      confirm: res.confirm.map((p) => ({ path: p, name: branchOf.get(p) || path.basename(p) })),
+      stoppedLanes: res.lanes ?? [],
+    };
+  }
+  return { ...(await boardCoord.load(root, { tier: 'light' })), stoppedLanes: res.lanes };
 }, ...args));
 ipcMain.handle('lane.applyMigrations', (_e, ...args) => withRoot(async (root, idx) => {
   await supervisor.applyLaneMigrations(root, idx);
@@ -1046,9 +1137,20 @@ ipcMain.handle('shared.restart', (_e, ...args) => withRoot(async (root) => {
 ipcMain.handle('shared.status', (_e, ...args) => withRoot((root) => supervisor.sharedStatus(root, null, { probeExternal: true }), ...args));
 ipcMain.handle('shared.logs', (_e, ...args) => withRoot((root) => supervisor.readSharedLogs(root), ...args));
 ipcMain.handle('shared.clearLogs', (_e, ...args) => withRoot((root) => supervisor.clearSharedLogs(root), ...args));
-ipcMain.handle('lane.down', (_e, ...args) => withRoot(async (root, idx) => {
+ipcMain.handle('lane.down', (_e, ...args) => withRoot(async (root, idx, opts) => {
+  const confirm = Boolean(opts?.confirm);
+  const resRepo = await supervisor.startsWithResources(root);
+  if (!resRepo) terminal.markStopping(root, idx);
+  const res = await supervisor.down(root, idx, { confirm });
+  if (res?.needsConfirm) {
+    const { trees } = await listWorktrees(root);
+    const branchOf = new Map(trees.map((t) => [supervisor.canonicalPath(t.path), t.branch]));
+    return {
+      needsConfirm: true,
+      dependents: res.dependents.map((p) => ({ path: p, name: branchOf.get(p) || path.basename(p) })),
+    };
+  }
   terminal.markStopping(root, idx);
-  await supervisor.down(root, idx);
   terminal.destroy(root, idx);
   return boardCoord.load(root, { tier: 'light' });
 }, ...args));

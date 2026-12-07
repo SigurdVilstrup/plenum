@@ -18,6 +18,12 @@ import {
   sharedUp,
   sharedDown,
   readSharedLogs,
+  getInstances,
+  canonicalPath,
+  baselineOwner,
+  dependentLaneNames,
+  rowState,
+  resourceOf,
 } from '../lane/supervisor.mjs';
 import { loadBoard } from '../git/board.mjs';
 import { createLane, removeLane } from '../git/ops.mjs';
@@ -55,12 +61,13 @@ const TOOLS = [
   },
   {
     name: 'lane.up',
-    description: 'Start the lane run command under the supervisor.',
+    description: 'Start the lane run command under the supervisor. When lane.yaml declares resources, pass resources to pick the ones this lane runs itself (the rest are borrowed from a running instance); omit it to use the lane\'s saved choice, or all of them the first time. The result can carry warnings ({ code, message }) while the lane still runs: switch-failed (a changed set could not be applied; the lane keeps running as before) and resources-invalid (the resources block is invalid, so the run command started instead). lane.status lists them per lane.',
     inputSchema: {
       type: 'object',
       properties: {
         lane: { type: ['integer', 'string'], description: 'Lane index' },
         path: { type: 'string', description: 'Repo root (default: cwd)' },
+        resources: { type: 'array', items: { type: 'string' }, description: 'Resource names the lane runs itself (at least one that is not shared). Unknown names are rejected with the valid ones. Changing a running lane\'s set is allowed.' },
         force: { type: 'boolean', description: 'Not available to agents: a forced start is always refused. Ask the user to start the lane from the Plenum board.' },
         wait: { type: 'boolean', description: 'Wait for lane readiness checks (if configured) before returning' },
       },
@@ -93,7 +100,7 @@ const TOOLS = [
   },
   {
     name: 'lane.status',
-    description: 'Compact board status by default (lanes, ports, URLs, running/readiness, shared). Pass detail: true for full commits, branches, and dirtyFiles.',
+    description: 'Compact board status by default (lanes, ports, URLs, running/readiness, shared). When lane.yaml declares resources, each running lane lists resources: [{ name, source: own|protected|baseline|shared, state }] and instances lists who runs what. Pass detail: true for full commits, branches, and dirtyFiles.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -188,13 +195,42 @@ function laneIndex(raw) {
   return n;
 }
 
+function resourceNames(raw) {
+  if (!Array.isArray(raw) || raw.some((n) => typeof n !== 'string')) throw new Error('resources must be a list of resource names');
+  return raw;
+}
+
 function clampLogLines(raw) {
   const n = raw == null ? 200 : Number(raw);
   if (!Number.isFinite(n) || n < 1) return 200;
   return Math.min(1000, Math.floor(n));
 }
 
-function compactBoardStatus(board) {
+/**
+ * Running resource instances as `{ resource, owner, startedBy, state }`. `owner` is `protected`, `baseline`
+ * (Plenum's own copy), `shared`, or the lane's name. `rows` is `getInstances(root)`.
+ */
+export function instanceSummary(root, rows, lanes = []) {
+  const top = canonicalPath(root);
+  const names = new Map(lanes.map((l) => [canonicalPath(l.path), l.name]));
+  return Object.entries(rows).map(([key, i]) => {
+    const ownerPath = key.slice(0, key.lastIndexOf('::'));
+    const owner = i.shared ? 'shared'
+      : ownerPath === top ? 'protected'
+        : ownerPath === baselineOwner(top) ? 'baseline'
+          : (names.get(ownerPath) ?? path.relative(top, ownerPath));
+    return {
+      resource: i.resource ?? resourceOf(key),
+      owner,
+      startedBy: i.startedBy ?? 'plenum',
+      state: rowState(i),
+    };
+  });
+}
+
+/** `instances` (from `instanceSummary`) is added only when the repo declares resources; legacy output is unchanged. */
+export function compactBoardStatus(board, instances = null) {
+  const declared = Boolean(board.manifestSummary?.resources?.length);
   return {
     repoName: board.repoName,
     root: board.root,
@@ -222,7 +258,10 @@ function compactBoardStatus(board) {
       state: l.state,
       ...(l.slotOverflow ? { slotOverflow: true } : {}),
       ...(l.error ? { error: l.error } : {}),
+      ...(l.resources?.length ? { resources: l.resources.map(({ name, source, state }) => ({ name, source, state })) } : {}),
+      ...(l.warnings?.length ? { warnings: l.warnings.map(({ code, message }) => ({ code, message })) } : {}),
     })),
+    ...(declared ? { instances: instances ?? [] } : {}),
   };
 }
 
@@ -273,15 +312,25 @@ export async function callTool(name, args = {}) {
         {
           ...(args.force ? { force: true } : {}),
           ...(args.wait ? { wait: true } : {}),
+          ...(args.resources !== undefined ? { resources: resourceNames(args.resources) } : {}),
         },
       ));
-    case 'lane.down':
-      return textResult(await down(repoPath(args.path), laneIndex(args.lane)));
+    case 'lane.down': {
+      const root = repoPath(args.path);
+      const res = await down(root, laneIndex(args.lane));
+      if (res?.needsConfirm) {
+        const names = await dependentLaneNames(root, res.dependents);
+        throw new Error(`Can't stop Protected while ${names.join(', ')} use its backend. Ask the user to stop it from the Plenum board, which moves those lanes to a shared backend first, or stop the lanes with lane.down.`);
+      }
+      return textResult(res);
+    }
     case 'lane.test':
       return textResult(await runTest(repoPath(args.path), laneIndex(args.lane)));
     case 'lane.status': {
       const board = await loadBoard(repoPath(args.path), args.detail ? undefined : { tier: 'local' });
-      return textResult(args.detail ? board : compactBoardStatus(board));
+      if (args.detail) return textResult(board);
+      const rows = board.manifestSummary?.resources?.length ? getInstances(board.root) : {};
+      return textResult(compactBoardStatus(board, instanceSummary(board.root, rows, board.lanes)));
     }
     case 'lane.remove':
       return textResult(await removeLane(

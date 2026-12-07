@@ -160,7 +160,7 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('2. For each hit (or each service that listens/calls a port), teach the code to read `PLENUM_PORT_*` / `PLENUM_URL_*` or matching `env.set` vars with today\'s hard-coded value as default.');
   const apiExample = ctx.isVite ? 'VITE_API_URL' : 'API_URL';
   lines.push(`3. Keep frontends pointing at backends via env (e.g. \`${apiExample}\` → \`http://localhost:{port.api}\`), not fixed localhost ports.`);
-  lines.push('4. Aspire / docker-compose: pin host ports from env; use `shared: { run, ready, stop }` for shared DBs/infra (runs once in Protected with clean env, survives lane `down`) and `data.pending` / `data.apply` when shared schema migrations can drift.');
+  lines.push('4. Aspire / docker-compose: pin host ports from env; use `shared: { run, ready, stop }` for shared DBs/infra (runs once in Protected with clean env, survives lane `down`) and `data.pending` / `data.apply` when shared schema migrations can drift. For a multi-app stack, describe the slices as `resources:` with `needs:` (mark infra `shared: true`; optional `protected: shared` lets lanes borrow from a running Protected instead of a separate baseline; see `manifest.reference`) so a lane runs only the resources it changes and borrows the rest. Start a partial stack with `plenum up <lane> --with web` or MCP `lane.up { resources: ["web"] }`; `lane.status` then shows each resource as own, protected, baseline or shared.');
   lines.push('5. Preserve existing line endings (`CRLF`/`LF`) and run the repo formatter before committing.');
   lines.push('6. Confirm without Plenum: usual start still works. Confirm parallel lanes with `plenum verify --lanes 0,1`.');
   lines.push('');

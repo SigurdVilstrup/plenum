@@ -241,9 +241,43 @@ test('loadBoard: feature lane runnable from .plenum/lane.yaml', async () => {
     assert.deepEqual(lane.urls, { web: 'http://localhost:5101' });
     assert.equal(lane.dataMode, 'shared');
     assert.equal(lane.running, false);
+    // Legacy recipe: no resource tree, no selection field → the panel renders exactly as before.
+    assert.equal(board.resourceTree, null);
+    assert.equal('selection' in lane, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('loadBoard: resources recipe carries the resource tree and a stopped lane\'s saved selection', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-')));
+  const wt = path.join(root, '.worktrees', 'one');
+  const { setSelection } = await import('../lane/supervisor.mjs');
+  try {
+    git(['init', '-b', 'main'], root);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, '.gitignore'), '.worktrees/\n');
+    fs.mkdirSync(path.join(root, '.plenum'));
+    fs.copyFileSync(path.join(process.cwd(), 'fixtures/stack-demo/resources.lane.yaml'), path.join(root, '.plenum/lane.yaml'));
+    git(['add', '.'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['worktree', 'add', '-b', 'feat/one', wt], root);
+    await setSelection(root, wt, ['web']);
+
+    const board = await loadBoard(root, { tier: 'light' });
+    assert.deepEqual(board.resourceTree, {
+      infra: { resources: ['infra'], state: 'stopped' },
+      protected: { index: 0, sharing: false, lanes: [] },
+      baseline: null,
+      lanes: [1],
+    });
+    assert.deepEqual(board.lanes[1].selection, ['web']);
+    assert.equal(board.lanes[0].selection, null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

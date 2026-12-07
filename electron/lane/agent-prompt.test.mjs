@@ -35,6 +35,12 @@ test('buildAgentPrompt notes aspire/compose from findings', () => {
   assert.match(text, /Aspire and\/or compose/);
   assert.match(text, /No acceptable `run` yet/);
   assert.match(text, /multi-frontend|shared DBs/);
+  assert.match(text, /resources:/);
+  assert.match(text, /needs:/);
+  assert.match(text, /shared: true/);
+  assert.match(text, /protected: shared/);
+  assert.match(text, /plenum up <lane> --with/);
+  assert.match(text, /lane\.up/);
 });
 
 test('buildAgentPrompt suggests expose from hits when recipe expose empty', () => {

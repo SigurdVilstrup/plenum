@@ -18,6 +18,7 @@ export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { 
       state: proc?.running ? 'ready' : (proc?.state === 'failed' ? 'failed' : 'stopped'),
       ready: Boolean(proc?.running),
       ...(proc?.error ? { error: proc.error } : {}),
+      ...(proc?.warnings?.length ? { warnings: proc.warnings } : {}),
       ...(lastTest ? { lastTest } : {}),
     };
   }
@@ -72,6 +73,8 @@ export function laneStatus(manifest, laneIndex, proc = null, lastTest = null, { 
     state,
     ...(slotOverflow ? { slotOverflow: true } : {}),
     ...(proc?.error ? { error: proc.error } : {}),
+    ...(proc?.resources ? { resources: proc.resources } : {}),
+    ...(proc?.warnings?.length ? { warnings: proc.warnings } : {}),
     ...(lastTest ? { lastTest } : {}),
   };
 }

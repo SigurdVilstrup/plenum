@@ -4,8 +4,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { toolNames, handleMessage, callTool } from './server.mjs';
+import { toolNames, handleMessage, callTool, compactBoardStatus, instanceSummary } from './server.mjs';
 import { setAgentSettings, defaultAgentSettings } from '../agents/settings.mjs';
+import * as supervisor from '../lane/supervisor.mjs';
 
 // Never read the real ~/.plenum/agents.json: whole file runs against a temp home.
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-home-'));
@@ -231,4 +232,219 @@ test('manifest.reference returns schema and env vars; lane.status is compact by 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+const RES_MANIFEST = [
+  'version: 1', 'run: node -e "1"', 'ports:', '  offset: 10', '  expose:', '    api: 4801', '    web: 4802',
+  'resources:', '  backend:', '    run: node -e "setInterval(()=>{},1000)"', '    expose: [api]',
+  '  web:', '    run: node -e "setInterval(()=>{},1000)"', '    needs: [backend]', '    expose: [web]', '',
+].join('\n');
+
+function resourceRepo(manifest = RES_MANIFEST) {
+  const root = doctorFixture();
+  const wt = `${root}-wt`;
+  execFileSync('git', ['worktree', 'add', '-b', 'feat/one', wt], { cwd: root, stdio: 'pipe' });
+  fs.mkdirSync(path.join(root, '.plenum'));
+  fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), manifest);
+  return {
+    root,
+    wt,
+    async rm() {
+      await supervisor.down(root, 1).catch(() => {});
+      await supervisor.down(root, 0).catch(() => {});
+      for (const k of Object.keys(supervisor.getInstances(root))) await supervisor.stopInstance(root, k).catch(() => {});
+      fs.rmSync(supervisor.registryPathFor(root), { force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(wt, { recursive: true, force: true });
+    },
+  };
+}
+
+test('lane.up takes resources: a list of names', async () => {
+  const res = await handleMessage({ jsonrpc: '2.0', id: 11, method: 'tools/list' });
+  const up = res.result.tools.find((t) => t.name === 'lane.up');
+  assert.deepEqual(up.inputSchema.properties.resources.type, 'array');
+  assert.deepEqual(up.inputSchema.properties.resources.items, { type: 'string' });
+  assert.ok(up.inputSchema.properties.force, 'force stays in the schema (always refused)');
+  assert.match(up.description, /resources/);
+});
+
+test('lane.up rejects resources that are not a list, unknown names (with the valid ones), and empty lists', async () => {
+  const r = resourceRepo();
+  try {
+    const text = async (resources) => {
+      const out = await callMsg('lane.up', { path: r.root, lane: 1, resources });
+      assert.equal(out.result.isError, true);
+      return out.result.content[0].text;
+    };
+    assert.match(await text('web'), /resources must be a list of resource names/);
+    assert.match(await text(null), /resources must be a list of resource names/);
+    assert.match(await text([3]), /resources must be a list of resource names/);
+    assert.match(await text(['web', 'nope']), /unknown resource "nope" \(known: backend, web\)/);
+    assert.match(await text([]), /at least one resource/);
+  } finally {
+    await r.rm();
+  }
+});
+
+test('lane.up resources on a recipe without resources is an error, not ignored', async () => {
+  const r = resourceRepo('version: 1\nrun: node -e "1"\nports:\n  offset: 10\n  expose:\n    web: 4802\n');
+  try {
+    const out = await callMsg('lane.up', { path: r.root, lane: 1, resources: ['web'] });
+    assert.equal(out.result.isError, true);
+    assert.match(out.result.content[0].text, /declares no resources/);
+  } finally {
+    await r.rm();
+  }
+});
+
+test('lane.up resources stays under the run permission and force is still refused', async () => {
+  const r = resourceRepo();
+  try {
+    const forced = await callMsg('lane.up', { path: r.root, lane: 1, resources: ['web'], force: true });
+    assert.equal(forced.result.isError, true);
+    assert.match(forced.result.content[0].text, /^Refused: agents can't start a lane with force/);
+    setAgentSettings({ run: false }, HOME);
+    const off = await callMsg('lane.up', { path: r.root, lane: 1, resources: ['web'] });
+    assert.match(off.result.content[0].text, /^Refused: starting, stopping and testing lanes is turned off/);
+    // run on: the call gets past the permission gate (and fails on the unknown name instead).
+    setAgentSettings({ run: true }, HOME);
+    const on = await callMsg('lane.up', { path: r.root, lane: 1, resources: ['nope'] });
+    assert.doesNotMatch(on.result.content[0].text, /^Refused/);
+  } finally {
+    resetSettings();
+    await r.rm();
+  }
+});
+
+test('lane.up can change a running lane resource set under run permission without force', async () => {
+  const base = 24000 + Math.floor(Math.random() * 12000);
+  const r = resourceRepo([
+    'version: 1', 'run: node -e "1"', 'ports:', '  offset: 10', '  expose:', `    api: ${base}`, `    web: ${base + 1}`,
+    'resources:',
+    '  backend:', '    run: node -e "setInterval(()=>{},1000)"', '    expose: [api]',
+    '  web:', '    run: node -e "setInterval(()=>{},1000)"', '    needs: [backend]', '    expose: [web]', '',
+  ].join('\n'));
+  try {
+    const first = await callMsg('lane.up', { path: r.root, lane: 1, resources: ['backend', 'web'], wait: true });
+    assert.equal(first.result.isError, undefined, first.result.content[0].text);
+    // Narrowing a running lane to ['web'] without wait or force still starts the missing baseline backend.
+    const narrowed = await callMsg('lane.up', { path: r.root, lane: 1, resources: ['web'] });
+    assert.equal(narrowed.result.isError, undefined, narrowed.result.content[0].text);
+    const st = JSON.parse((await callMsg('lane.status', { path: r.root })).result.content[0].text);
+    assert.deepEqual(st.lanes[1].resources, [
+      { name: 'backend', source: 'baseline', state: 'ready' },
+      { name: 'web', source: 'own', state: 'ready' },
+    ]);
+    assert.ok(st.instances.some((i) => i.resource === 'backend' && i.owner === 'baseline' && i.startedBy === 'plenum'));
+  } finally {
+    await r.rm();
+  }
+});
+
+test('compactBoardStatus adds per-lane resources and top-level instances only when the repo declares resources', () => {
+  const lane = { index: 1, name: 'feat/one', path: '/r/.worktrees/one', running: true, state: 'ready' };
+  const withRes = {
+    ...lane,
+    resources: [
+      { name: 'backend', source: 'baseline', instance: '/r/.plenum/baseline::backend', state: 'ready', url: 'http://localhost:4811' },
+      { name: 'web', source: 'own', instance: '/r/.worktrees/one::web', state: 'starting' },
+    ],
+  };
+  const instances = [{ resource: 'web', owner: 'feat/one', startedBy: 'user', state: 'starting' }];
+  const on = compactBoardStatus({ manifestSummary: { resources: ['backend', 'web'] }, lanes: [withRes] }, instances);
+  assert.deepEqual(on.lanes[0].resources, [
+    { name: 'backend', source: 'baseline', state: 'ready' },
+    { name: 'web', source: 'own', state: 'starting' },
+  ]);
+  assert.deepEqual(on.instances, instances);
+
+  // Declared but nothing running: an empty list, so an agent can tell "no instances" from "no resources".
+  assert.deepEqual(compactBoardStatus({ manifestSummary: { resources: ['web'] }, lanes: [lane] }, []).instances, []);
+  assert.equal('resources' in compactBoardStatus({ manifestSummary: { resources: ['web'] }, lanes: [lane] }, []).lanes[0], false);
+
+  // No resources declared: the legacy shape, key for key.
+  const legacy = compactBoardStatus({ manifestSummary: { resources: [] }, lanes: [lane] }, []);
+  assert.equal('instances' in legacy, false);
+  assert.equal('resources' in legacy.lanes[0], false);
+  assert.equal('instances' in compactBoardStatus({ manifestSummary: null, lanes: [lane] }), false);
+});
+
+test('instanceSummary names the owner (protected, baseline, shared or the lane) and the state', () => {
+  const root = fs.realpathSync(os.tmpdir());
+  const lanePath = path.join(root, 'wt-one');
+  const rows = {
+    [`${root}::backend`]: { resource: 'backend', startedBy: 'user', running: true, state: 'ready' },
+    [`${root}::infra`]: { resource: 'infra', startedBy: 'plenum', shared: true, running: true, state: 'ready' },
+    [`${path.join(root, '.plenum', 'baseline')}::backend`]: { resource: 'backend', startedBy: 'plenum', running: true, ready: true },
+    [`${lanePath}::web`]: { resource: 'web', startedBy: 'user', running: true, state: 'starting' },
+    [`${lanePath}::cache`]: { resource: 'cache', startedBy: 'plenum', running: false, state: 'failed' },
+  };
+  const out = instanceSummary(root, rows, [{ path: lanePath, name: 'feat/one' }]);
+  assert.deepEqual(out.map((i) => [i.resource, i.owner, i.startedBy, i.state]).sort(), [
+    ['backend', 'baseline', 'plenum', 'ready'],
+    ['backend', 'protected', 'user', 'ready'],
+    ['cache', 'feat/one', 'plenum', 'failed'],
+    ['infra', 'shared', 'plenum', 'ready'],
+    ['web', 'feat/one', 'user', 'starting'],
+  ]);
+});
+
+test('lane.status on a repo with resources lists instances: [] when nothing runs; legacy repos have none', async () => {
+  const r = resourceRepo();
+  try {
+    const status = JSON.parse((await callMsg('lane.status', { path: r.root })).result.content[0].text);
+    assert.deepEqual(status.instances, []);
+    assert.equal('resources' in status.lanes[1], false);
+  } finally {
+    await r.rm();
+  }
+  const legacy = resourceRepo('version: 1\nrun: node -e "1"\nports:\n  offset: 10\n  expose:\n    web: 4802\n');
+  try {
+    const status = JSON.parse((await callMsg('lane.status', { path: legacy.root })).result.content[0].text);
+    assert.equal('instances' in status, false);
+  } finally {
+    await legacy.rm();
+  }
+});
+
+test('lane.down on Protected while a lane borrows its backend returns an error naming the lane and never bypasses confirmation', async () => {
+  const base = 24000 + Math.floor(Math.random() * 12000);
+  const r = resourceRepo([
+    'version: 1', 'run: node -e "1"', 'protected: shared', 'ports:', '  offset: 10', '  expose:', `    api: ${base}`, `    web: ${base + 1}`,
+    'resources:',
+    '  backend:', '    run: node -e "setInterval(()=>{},1000)"', '    expose: [api]',
+    '  web:', '    run: node -e "setInterval(()=>{},1000)"', '    needs: [backend]', '    expose: [web]', '',
+  ].join('\n'));
+  try {
+    const prot = await callMsg('lane.up', { path: r.root, lane: 0, wait: true });
+    assert.equal(prot.result.isError, undefined, prot.result.content[0].text);
+    const lane = await callMsg('lane.up', { path: r.root, lane: 1, resources: ['web'], wait: true });
+    assert.equal(lane.result.isError, undefined, lane.result.content[0].text);
+
+    const before = supervisor.getInstances(r.root);
+    const protBackendPid = before[supervisor.instanceKey(r.root, 'backend')].pid;
+
+    // Even with confirm: true in MCP args, MCP must refuse and name the borrowing lane.
+    const res = await callMsg('lane.down', { path: r.root, lane: 0, confirm: true });
+    assert.equal(res.result.isError, true);
+    assert.match(res.result.content[0].text, /^Can't stop Protected while feat\/one use its backend\. Ask the user to stop it from the Plenum board, which moves those lanes to a shared backend first, or stop the lanes with lane\.down\./);
+    assert.equal(supervisor.getInstances(r.root)[supervisor.instanceKey(r.root, 'backend')]?.pid, protBackendPid);
+    assert.equal(supervisor.getProc(r.root, 0)?.running, true);
+    assert.equal(supervisor.getProc(r.root, 1)?.running, true);
+  } finally {
+    await r.rm();
+  }
+});
+
+test('lane.status lists each lane\'s warnings (code and message); lane.up names the warnings it can return', async () => {
+  const lane = { index: 1, name: 'feat/one', running: true, state: 'ready' };
+  const warned = { ...lane, warnings: [{ code: 'switch-failed', message: "Couldn't switch to its own backend.\nboom", extra: 1 }] };
+  const out = compactBoardStatus({ manifestSummary: null, lanes: [warned, lane] });
+  assert.deepEqual(out.lanes[0].warnings, [{ code: 'switch-failed', message: "Couldn't switch to its own backend.\nboom" }]);
+  assert.equal('warnings' in out.lanes[1], false);
+  const res = await handleMessage({ jsonrpc: '2.0', id: 12, method: 'tools/list' });
+  const up = res.result.tools.find((t) => t.name === 'lane.up');
+  assert.match(up.description, /switch-failed/);
+  assert.match(up.description, /resources-invalid/);
 });

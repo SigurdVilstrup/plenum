@@ -1,0 +1,24 @@
+# stack-demo control recipe: no resources, the whole app stack per lane (today's behaviour).
+version: 1
+run: node services/all.mjs
+ready: ["http://localhost:{port.api}/health", "http://localhost:{port.web}/status"]
+# The db runs once for the repo; every lane talks to it on its fixed port.
+# It is not in ports.expose: Protected's port check would then collide with the running shared db.
+shared:
+  run: node services/db.mjs
+  ready: [4600]
+  env:
+    PLENUM_PORT_DB: 4600
+env:
+  set:
+    PLENUM_PORT_DB: 4600
+ports:
+  offset: 10
+  slots: 8
+  expose:
+    api:
+      port: 4601
+      kind: backend
+    web:
+      port: 4602
+      kind: frontend

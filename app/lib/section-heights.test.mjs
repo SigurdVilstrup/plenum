@@ -16,6 +16,8 @@ import {
   measureOpenBodyBudget,
   resizeSectionHeights,
   openSectionKeys,
+  sectionHeightDefaults,
+  LANES_TREE_HEIGHT,
 } from './section-heights.js';
 
 test('clampSectionHeight respects min/max', () => {
@@ -241,4 +243,16 @@ test('openSectionKeys lists visible data-section keys', () => {
     },
   };
   assert.deepEqual(openSectionKeys(root), ['local']);
+});
+
+test('board tree default: Lanes starts taller, a saved Lanes height still wins', () => {
+  const mk = (raw) => ({ getItem: () => (raw == null ? null : JSON.stringify(raw)), setItem: () => {} });
+  const tree = sectionHeightDefaults({ tree: true });
+  assert.equal(tree.lanes, LANES_TREE_HEIGHT);
+  assert.ok(LANES_TREE_HEIGHT >= 6 * 45, 'room for about six two-line rows');
+  assert.deepEqual(sectionHeightDefaults({ tree: false }), { ...SECTION_HEIGHT_DEFAULTS });
+  assert.equal(readSectionHeights(mk(null), tree).lanes, LANES_TREE_HEIGHT);
+  assert.equal(readSectionHeights(mk({ local: 240 }), tree).lanes, LANES_TREE_HEIGHT);
+  assert.equal(readSectionHeights(mk({ lanes: 140 }), tree).lanes, 140);
+  assert.equal(readSectionHeights(mk(null)).lanes, SECTION_HEIGHT_DEFAULTS.lanes, 'legacy default unchanged');
 });

@@ -9,11 +9,13 @@ import {
   down,
   test as runTest,
   getProc,
+  getReconcileState,
   sharedUp,
   sharedDown,
   sharedRestart,
   sharedStatus,
   readSharedLogs,
+  dependentLaneNames,
 } from '../electron/lane/supervisor.mjs';
 import { verifyLanes } from '../electron/lane/verify.mjs';
 import {
@@ -28,7 +30,7 @@ import { createLane, removeLane, repairLane } from '../electron/git/ops.mjs';
 export const USAGE = `Usage:
   plenum doctor [path]
   plenum status [path]
-  plenum up <lane> [--force] [--wait] [path]
+  plenum up <lane> [--with a,b] [--force] [--wait] [path]
   plenum down <lane> [path]
   plenum test <lane> [path]
   plenum verify [--lanes 0,1] [--timeout <sec>] [path]
@@ -44,6 +46,7 @@ Options:
   --json         print JSON
   --force        skip drift gate on up; allow remove when not safe
   --wait         wait for lane readiness checks on up
+  --with         comma-separated resource names the lane runs itself on up (repeatable); the rest are borrowed
   --lanes        comma-separated lane indices for verify (default: 0 and first lane)
   --timeout      readiness timeout in seconds for verify (default: 120)
   --write        output file path for ports (only writes when content changes)
@@ -61,6 +64,7 @@ const VALUE_FLAGS = new Map([
   ['--slots', 'slots'],
   ['--timeout', 'timeout'],
   ['--lane', 'lane'],
+  ['--with', 'with'],
 ]);
 
 /** @param {string[]} argv */
@@ -71,6 +75,16 @@ export function parseArgs(argv) {
   let wait = false;
   const extras = {};
   const positional = [];
+  // --with is a comma list and may repeat; every other value flag keeps its last value.
+  const setValue = (key, value) => {
+    if (key !== 'with') {
+      extras[key] = value;
+      return;
+    }
+    const names = value.split(',').map((n) => n.trim()).filter(Boolean);
+    if (!names.length) throw new Error('--with needs at least one resource name');
+    extras.with = [...(extras.with || []), ...names];
+  };
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
     if (a === '--json') json = true;
@@ -80,11 +94,13 @@ export function parseArgs(argv) {
     else if (a === '--help' || a === '-h') positional.push('help');
     else if (VALUE_FLAGS.has(a)) {
       const key = VALUE_FLAGS.get(a);
-      if (i + 1 >= args.length) throw new Error(`${a} requires a value`);
-      extras[key] = args[++i];
+      if (i + 1 >= args.length || (key === 'with' && (args[i + 1].startsWith('--') || args[i + 1] === '-h'))) {
+        throw new Error(`${a} requires a value`);
+      }
+      setValue(key, args[++i]);
     } else if (a.includes('=') && VALUE_FLAGS.has(a.slice(0, a.indexOf('=')))) {
       const eq = a.indexOf('=');
-      extras[VALUE_FLAGS.get(a.slice(0, eq))] = a.slice(eq + 1);
+      setValue(VALUE_FLAGS.get(a.slice(0, eq)), a.slice(eq + 1));
     } else {
       positional.push(a);
     }
@@ -104,7 +120,13 @@ function repoPath(raw) {
   return path.resolve(raw || process.cwd());
 }
 
-function printHuman(cmd, data) {
+/** `infra shared · backend from baseline · web own`, or null when the lane has no resources. */
+export function resourceLine(resources) {
+  if (!resources?.length) return null;
+  return resources.map((r) => (r.source === 'own' || r.source === 'shared' ? `${r.name} ${r.source}` : `${r.name} from ${r.source}`)).join(' · ');
+}
+
+export function printHuman(cmd, data) {
   if (cmd === 'doctor') {
     for (const f of data.findings) console.log(`- ${f}`);
     if (data.hits?.length) {
@@ -140,6 +162,12 @@ function printHuman(cmd, data) {
       const role = lane.isPrimary ? 'protected' : (lane.prepared ? 'lane' : 'worktree');
       const slot = lane.portSlot != null ? `slot=${lane.portSlot}` : 'slot=-';
       console.log(`  [${lane.index}] ${lane.name}  ${lane.readiness}  ${role}  ${slot}  ${run}`);
+      const res = resourceLine(lane.resources);
+      if (res) console.log(`      ${res}`);
+    }
+    if (data.reconcile) {
+      console.log('  Applying changes:');
+      for (const s of data.reconcile.steps) console.log(`    [${s.state}] ${String(s.message).split('\n')[0]}`);
     }
     return;
   }
@@ -150,7 +178,11 @@ function printHuman(cmd, data) {
     }
     console.log(`${cmd} lane=${data.laneIndex ?? '?'} slot=${data.portSlot ?? '-'} pid=${data.pid} running=${data.running} state=${data.state || (data.running ? 'ready' : 'stopped')}`);
     for (const [name, url] of Object.entries(data.urls || {})) console.log(`  ${name}: ${url}`);
-    for (const w of data.warnings || []) console.log(`  warning: ${w.message}`);
+    for (const w of data.warnings || []) {
+      const [first, ...more] = String(w.message).split('\n');
+      console.log(`  warning: ${first}`);
+      for (const l of more) console.log(`    ${l}`);
+    }
     return;
   }
   if (cmd === 'verify') {
@@ -226,6 +258,18 @@ function printHuman(cmd, data) {
   console.log(JSON.stringify(data, null, 2));
 }
 
+/**
+ * `plenum down 0` while lanes borrow from Protected: Protected keeps running. Prints why (or the
+ * JSON) and throws exit code 2; only the board can move those lanes to a shared backend first.
+ */
+export function refuseProtectedStop(out, names, json) {
+  if (json) console.log(JSON.stringify({ ...out, lanes: names }));
+  else {
+    console.error(`Can't stop Protected while ${names.join(', ')} use its backend. Stop it from the Plenum board, which moves those lanes to a shared backend first, or stop the lanes with \`plenum down <lane>\`.`);
+  }
+  throw Object.assign(new Error(''), { exitCode: 2, silent: true });
+}
+
 /** @param {string[]} argv */
 export async function main(argv = process.argv) {
   const parsed = parseArgs(argv);
@@ -234,6 +278,10 @@ export async function main(argv = process.argv) {
     process.stdout.write(USAGE);
     if (!cmd) throw Object.assign(new Error('command required'), { exitCode: 2 });
     return null;
+  }
+
+  if (parsed.with && cmd !== 'up') {
+    throw Object.assign(new Error(`--with only works with plenum up (got plenum ${cmd})`), { exitCode: 2 });
   }
 
   if (cmd === 'mcp') {
@@ -255,6 +303,8 @@ export async function main(argv = process.argv) {
           const proc = getProc(board.root, lane.path || lane.index);
           return { ...lane, pid: proc?.pid };
         }),
+        // Steps Plenum is applying right now (starting, repointing, stopping instances), or null.
+        reconcile: getReconcileState(board.root),
       };
       break;
     }
@@ -262,11 +312,14 @@ export async function main(argv = process.argv) {
       out = await up(
         repoPath(rest[1]),
         laneIndex(rest[0]),
-        { ...(force ? { force: true } : {}), ...(wait ? { wait: true } : {}) },
+        { ...(force ? { force: true } : {}), ...(wait ? { wait: true } : {}), ...(parsed.with ? { resources: parsed.with } : {}) },
       );
       break;
     case 'down':
       out = await down(repoPath(rest[1]), laneIndex(rest[0]));
+      if (out?.needsConfirm) {
+        refuseProtectedStop(out, await dependentLaneNames(repoPath(rest[1]), out.dependents), json);
+      }
       break;
     case 'test':
       out = await runTest(repoPath(rest[1]), laneIndex(rest[0]));

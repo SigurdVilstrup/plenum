@@ -209,3 +209,17 @@ test('getPrefs migrates legacy all-on and v2 no-author default graph columns onc
   const p3 = getPrefs(dir2);
   assert.equal(p3.graphColumns.find((c) => c.id === 'author').on, false);
 });
+
+test('resourcesBudgetBytes and showLaneResources default and sanitize', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  const d = getPrefs(dir);
+  assert.equal(d.resourcesBudgetBytes, null);
+  assert.equal(d.showLaneResources, false);
+
+  assert.equal(setPrefs({ resourcesBudgetBytes: 8 * 1024 ** 3, showLaneResources: true }, dir).resourcesBudgetBytes, 8 * 1024 ** 3);
+  assert.equal(getPrefs(dir).showLaneResources, true);
+  assert.equal(setPrefs({ resourcesBudgetBytes: -10 }, dir).resourcesBudgetBytes, 8 * 1024 ** 3);
+  assert.equal(setPrefs({ resourcesBudgetBytes: 'bad' }, dir).resourcesBudgetBytes, 8 * 1024 ** 3);
+  assert.equal(setPrefs({ resourcesBudgetBytes: null, showLaneResources: false }, dir).resourcesBudgetBytes, null);
+  assert.equal(getPrefs(dir).showLaneResources, false);
+});

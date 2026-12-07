@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, USAGE } from './plenum.mjs';
+import { parseArgs, USAGE, resourceLine, printHuman as printHumanForTest } from './plenum.mjs';
 import * as supervisor from '../electron/lane/supervisor.mjs';
 
 const CLI = fileURLToPath(new URL('./plenum.mjs', import.meta.url));
@@ -17,7 +17,7 @@ test('man page lists every USAGE command and flag', () => {
   const commands = [...USAGE.matchAll(/^\s+plenum (\S+)/gm)].map((m) => m[1]);
   assert.ok(commands.length >= 7, `expected commands in USAGE, got ${commands.join(',')}`);
   for (const cmd of commands) assert.ok(man.includes(cmd), `man page missing command: ${cmd}`);
-  for (const flag of ['--json', '--force', '--wait', '--help', '-h']) {
+  for (const flag of ['--json', '--force', '--wait', '--with', '--help', '-h']) {
     // roff escapes dashes as \-
     const needle = flag.replace(/-/g, '\\-');
     assert.ok(man.includes(needle) || man.includes(flag), `man page missing flag: ${flag}`);
@@ -346,4 +346,179 @@ test('plenum origins --format json outputs JSON and plenum ports -1 rejects nega
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('parseArgs collects --with names from a comma list, repeats, and --with=', () => {
+  assert.deepEqual(parseArgs(['node', 'plenum', 'up', '2', '--with', 'web,backend']), {
+    cmd: 'up', rest: ['2'], json: false, force: false, wait: false, with: ['web', 'backend'],
+  });
+  assert.deepEqual(parseArgs(['node', 'plenum', 'up', '2', '--with', 'web', '--with=backend, , api ']).with, ['web', 'backend', 'api']);
+  assert.throws(() => parseArgs(['node', 'plenum', 'up', '2', '--with']), /--with requires a value/);
+  assert.throws(() => parseArgs(['node', 'plenum', 'up', '2', '--with', '--wait']), /--with requires a value/);
+  assert.throws(() => parseArgs(['node', 'plenum', 'up', '2', '--with', ' , ']), /--with needs at least one resource name/);
+  assert.throws(() => parseArgs(['node', 'plenum', 'up', '2', '--with=']), /--with needs at least one resource name/);
+});
+
+test('USAGE documents up --with', () => {
+  assert.match(USAGE, /plenum up <lane> \[--with a,b\]/);
+  assert.match(USAGE, /--with\s+comma-separated resource names/);
+});
+
+test('resourceLine reads "web own · backend from baseline" and is empty without resources', () => {
+  assert.equal(resourceLine(undefined), null);
+  assert.equal(resourceLine([]), null);
+  assert.equal(resourceLine([
+    { name: 'infra', source: 'shared', state: 'ready' },
+    { name: 'backend', source: 'baseline', state: 'ready' },
+    { name: 'web', source: 'own', state: 'starting' },
+    { name: 'api', source: 'protected', state: 'ready' },
+  ]), 'infra shared · backend from baseline · web own · api from protected');
+});
+
+/** Repo with one lane worktree; `manifest` is the .plenum/lane.yaml text. */
+function repoWithLane(manifest) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-cli-with-'));
+  const wt = path.join(os.tmpdir(), `ovl-cli-with-wt-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  sh(['init', '-b', 'main', root]);
+  sh(['config', 'user.email', 't@e.com'], root);
+  sh(['config', 'user.name', 'T'], root);
+  sh(['config', 'commit.gpgsign', 'false'], root);
+  fs.writeFileSync(path.join(root, 'README'), 'x\n');
+  sh(['add', 'README'], root);
+  sh(['commit', '-m', 'init'], root);
+  sh(['worktree', 'add', '-b', 'feat/one', wt], root);
+  fs.mkdirSync(path.join(root, '.plenum'));
+  fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), manifest);
+  return {
+    root,
+    wt,
+    rm() {
+      fs.rmSync(supervisor.registryPathFor(root), { force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(wt, { recursive: true, force: true });
+    },
+  };
+}
+
+const RES_MANIFEST = [
+  'version: 1', 'run: node -e "1"', 'ports:', '  offset: 10', '  expose:', '    api: 4801', '    web: 4802',
+  'resources:', '  backend:', '    run: node -e "setInterval(()=>{},1000)"', '    expose: [api]',
+  '  web:', '    run: node -e "setInterval(()=>{},1000)"', '    needs: [backend]', '    expose: [web]', '',
+].join('\n');
+
+test('plenum up --with rejects an unknown resource and lists the valid ones, starting nothing', () => {
+  const r = repoWithLane(RES_MANIFEST);
+  try {
+    const res = spawnSync(process.execPath, [CLI, 'up', '1', '--with', 'web,nope', r.root], { encoding: 'utf8', timeout: 8000 });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /unknown resource "nope" \(known: backend, web\)/);
+    assert.equal(supervisor.getProc(r.root, 1)?.running ?? false, false);
+  } finally {
+    r.rm();
+  }
+});
+
+test('plenum up --with on a recipe without resources or with invalid resources fails instead of ignoring it', () => {
+  const r = repoWithLane('version: 1\nrun: node -e "setInterval(()=>{},1000)"\nports:\n  offset: 10\n  expose:\n    web: 4802\n');
+  try {
+    const res = spawnSync(process.execPath, [CLI, 'up', '1', '--with', 'web', r.root], { encoding: 'utf8', timeout: 8000 });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /declares no resources/);
+    assert.equal(supervisor.getProc(r.root, 1)?.running ?? false, false);
+  } finally {
+    r.rm();
+  }
+  const invalid = repoWithLane([
+    'version: 1', 'run: node -e "setInterval(()=>{},1000)"', 'resources:',
+    '  a:', '    run: node -e "1"', '    needs: [b]',
+    '  b:', '    run: node -e "1"', '    needs: [a]', '',
+  ].join('\n'));
+  try {
+    const res = spawnSync(process.execPath, [CLI, 'up', '1', '--with', 'a', invalid.root], { encoding: 'utf8', timeout: 8000 });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /resources in \.plenum\/lane\.yaml are invalid/);
+    assert.equal(supervisor.getProc(invalid.root, 1)?.running ?? false, false);
+  } finally {
+    invalid.rm();
+  }
+});
+
+test('plenum status prints the same lines for a recipe without resources', () => {
+  const r = repoWithLane('version: 1\nrun: node -e "1"\nports:\n  offset: 10\n  expose:\n    web: 4802\n');
+  try {
+    const res = spawnSync(process.execPath, [CLI, 'status', r.root], { encoding: 'utf8', timeout: 8000 });
+    assert.equal(res.status, 0, res.stderr);
+    const lines = res.stdout.trimEnd().split('\n');
+    assert.equal(lines.length, 3, res.stdout); // header + two lanes, nothing extra
+    assert.doesNotMatch(res.stdout, / own| from |shared/);
+  } finally {
+    r.rm();
+  }
+});
+
+test('plenum down 0 while a lane uses Protected\'s backend exits 2, names the lane, and leaves Protected running', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-cli-down0-'));
+  const wt = `${root}-wt`;
+  const base = 24000 + Math.floor(Math.random() * 12000);
+  try {
+    sh(['init', '-b', 'main', root]);
+    sh(['config', 'user.email', 't@e.com'], root);
+    sh(['config', 'user.name', 'T'], root);
+    sh(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'x\n');
+    sh(['add', 'README'], root);
+    sh(['commit', '-m', 'init'], root);
+    sh(['worktree', 'add', '-b', 'feat/one', wt], root);
+    fs.mkdirSync(path.join(root, '.plenum'));
+    fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), [
+      'version: 1', 'run: node -e "1"', 'protected: shared', 'ports:', '  offset: 10', '  expose:', `    api: ${base}`, `    web: ${base + 1}`,
+      'resources:',
+      '  backend:', '    run: node -e "setInterval(()=>{},1000)"', '    expose: [api]',
+      '  web:', '    run: node -e "setInterval(()=>{},1000)"', '    needs: [backend]', '    expose: [web]', '',
+    ].join('\n'));
+    await supervisor.up(root, 0, { wait: true });
+    await supervisor.up(root, 1, { resources: ['web'], wait: true });
+
+    const human = spawnSync(process.execPath, [CLI, 'down', '0', root], { encoding: 'utf8', timeout: 8000 });
+    assert.equal(human.status, 2, human.stderr || human.stdout);
+    assert.equal(human.stdout, '');
+    assert.match(human.stderr, /^Can't stop Protected while feat\/one use its backend\. Stop it from the Plenum board, which moves those lanes to a shared backend first, or stop the lanes with `plenum down <lane>`\./);
+
+    const json = spawnSync(process.execPath, [CLI, 'down', '0', '--json', root], { encoding: 'utf8', timeout: 8000 });
+    assert.equal(json.status, 2, json.stderr || json.stdout);
+    const out = JSON.parse(json.stdout);
+    assert.equal(out.needsConfirm, true);
+    assert.deepEqual(out.lanes, ['feat/one']);
+    assert.equal(supervisor.getProc(root, 0)?.running, true);
+  } finally {
+    await supervisor.down(root, 1).catch(() => {});
+    await supervisor.down(root, 0, { confirm: true }).catch(() => {});
+    for (const k of Object.keys(supervisor.getInstances(root))) await supervisor.stopInstance(root, k).catch(() => {});
+    fs.rmSync(supervisor.registryPathFor(root), { force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('--with is only for up: any other command rejects it', async () => {
+  const { main } = await import('./plenum.mjs');
+  for (const cmd of ['down', 'status', 'test', 'doctor']) {
+    await assert.rejects(main(['node', 'plenum', cmd, '1', '--with', 'web']), (err) => {
+      assert.equal(err.exitCode, 2);
+      assert.equal(err.message, `--with only works with plenum up (got plenum ${cmd})`);
+      return true;
+    });
+  }
+});
+
+test('plenum up prints every warning line, indented, and still exits 0', () => {
+  const lines = [];
+  const log = console.log;
+  console.log = (l) => lines.push(l);
+  try {
+    printHumanForTest('up', { laneIndex: 1, portSlot: 2, pid: 9, running: true, state: 'ready', warnings: [{ code: 'switch-failed', message: "Couldn't switch to its own backend. Still using the shared backend.\nboom\nline 2" }] });
+  } finally {
+    console.log = log;
+  }
+  assert.deepEqual(lines.slice(1), ["  warning: Couldn't switch to its own backend. Still using the shared backend.", '    boom', '    line 2']);
 });

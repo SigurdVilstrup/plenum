@@ -4,7 +4,7 @@ import path from 'node:path';
 import { git } from '../git/run.mjs';
 import { parseDirty } from '../git/board.mjs';
 import { writeManifestDir, manifestPath } from '../paths.mjs';
-import { loadManifest, dumpManifest, normalizeManifestInput } from './manifest.mjs';
+import { loadManifest, dumpManifest, normalizeManifestInput, validateResources, readyProbeWarnings } from './manifest.mjs';
 import { patchManifestYaml } from './manifest-patch.mjs';
 import {
   scourPortScan,
@@ -139,6 +139,12 @@ export async function doctor(repoPath) {
     );
   }
 
+  if (hasNx || apphosts.length || aspireConfigs.length || appHostCsprojs.length) {
+    findings.push(
+      'multi-app stack? describe the slices as `resources:` with `needs:` (see manifest.reference) so lanes can run only what they change',
+    );
+  }
+
   const envFiles = await untrackedEnvFiles(root);
   if (envFiles.length) {
     proposed.env.copy = envFiles;
@@ -198,6 +204,7 @@ export async function doctor(repoPath) {
   try {
     existing = await loadManifest(manifestPath(root));
   } catch { /* ignore */ }
+  for (const w of readyProbeWarnings(existing)) findings.push(`warning: ${w}`);
   const forWiring = existing || proposed;
   const frontends = await detectFrontends(root, pkg, hits);
   const isVite = frontends.includes('vite');
@@ -392,6 +399,8 @@ export async function writeManifest(repoPath, obj) {
       throw new Error(`service ${name}: mode snapshot needs a snapshot command (or data.snapshot)`);
     }
   }
+  const problems = validateResources(m);
+  if (problems.length) throw new Error(problems.join('\n'));
   let existingText = null;
   try {
     existingText = await fs.readFile(manifestPath(root), 'utf8');

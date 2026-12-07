@@ -9,6 +9,14 @@ export const SECTION_HEIGHT_DEFAULTS = Object.freeze({
   remote: 160,
 });
 
+/** Lanes default when the board draws the resource tree: about six two-line rows plus Infrastructure. */
+export const LANES_TREE_HEIGHT = 300;
+
+/** Defaults for this board: a taller Lanes section when it holds the resource tree. */
+export function sectionHeightDefaults({ tree = false } = {}) {
+  return tree ? { ...SECTION_HEIGHT_DEFAULTS, lanes: LANES_TREE_HEIGHT } : { ...SECTION_HEIGHT_DEFAULTS };
+}
+
 /** Min ≥ ~2 row heights so empty-state CTA never clips. */
 export const SECTION_HEIGHT_MIN = 56;
 /** #161 hard ceiling was 600 (~half a tall window). Prefer the open-body budget. */
@@ -22,8 +30,8 @@ export function clampSectionHeight(value, { min = SECTION_HEIGHT_MIN, max = SECT
   return Math.round(Math.min(max, Math.max(min, n)));
 }
 
-export function normalizeSectionHeights(raw) {
-  const out = { ...SECTION_HEIGHT_DEFAULTS };
+export function normalizeSectionHeights(raw, defaults = SECTION_HEIGHT_DEFAULTS) {
+  const out = { ...defaults };
   if (!raw || typeof raw !== 'object') return out;
   for (const key of SECTION_HEIGHT_KEYS) {
     if (raw[key] != null) out[key] = clampSectionHeight(raw[key]);
@@ -31,12 +39,12 @@ export function normalizeSectionHeights(raw) {
   return out;
 }
 
-export function readSectionHeights(storage = globalThis.localStorage) {
+export function readSectionHeights(storage = globalThis.localStorage, defaults = SECTION_HEIGHT_DEFAULTS) {
   try {
     const raw = storage?.getItem?.(SECTION_HEIGHTS_KEY);
-    return normalizeSectionHeights(raw ? JSON.parse(raw) : null);
+    return normalizeSectionHeights(raw ? JSON.parse(raw) : null, defaults);
   } catch {
-    return { ...SECTION_HEIGHT_DEFAULTS };
+    return { ...defaults };
   }
 }
 

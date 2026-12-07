@@ -1,0 +1,36 @@
+# stack-demo recipe with a resource graph: shared db (infra), backend, web.
+version: 1
+# Required; used only when the resources block is invalid.
+run: node services/all.mjs
+ports:
+  offset: 10
+  slots: 8
+  expose:
+    db:
+      port: 4600
+      scheme: none
+    api:
+      port: 4601
+      kind: backend
+    web:
+      port: 4602
+      kind: frontend
+resources:
+  infra:
+    run: node services/db.mjs
+    ready: [4600]
+    shared: true
+    expose: [db]
+    icon: database
+  backend:
+    run: node services/backend.mjs
+    needs: [infra]
+    ready: ["http://localhost:{port.api}/health"]
+    expose: [api]
+    icon: hard-drives
+  web:
+    run: node services/web.mjs
+    needs: [backend]
+    ready: ["http://localhost:{port.web}/status"]
+    expose: [web]
+    icon: browser
