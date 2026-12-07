@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { listRepoImages, readRepoFaviconDataUrl, repoImageFileUrl } from './repo-favicon.mjs';
+import { findRepoAutoFavicon, listRepoImages, repoImageFileUrl } from './repo-favicon.mjs';
 
 const ICONS = [
   'folder-simple', 'tree-structure', 'git-branch', 'git-commit',
@@ -69,15 +69,21 @@ export function removeRecent(repoPath) {
   return listRecents();
 }
 
-function applyFavicon(tab, enabled) {
+function applyFavicon(tab, enabled, { force = false } = {}) {
   // Manual preset or custom image - leave alone.
   if (tab.iconManual) return;
-  tab.faviconRel = null;
   if (!enabled) {
     tab.favicon = null;
+    tab.faviconRel = null;
     return;
   }
-  tab.favicon = readRepoFaviconDataUrl(tab.path);
+  if (!force) {
+    if (tab.favicon && String(tab.favicon).startsWith('data:')) return;
+    if (tab.faviconRel && repoImageFileUrl(tab.path, tab.faviconRel)) return;
+  }
+  const hit = findRepoAutoFavicon(tab.path);
+  tab.favicon = hit?.favicon || null;
+  tab.faviconRel = hit?.faviconRel || null;
 }
 
 export function listTabs() {
@@ -136,8 +142,9 @@ export function closeTab(id) {
 function setTabIcon(tab, icon) {
   if (icon === 'auto') {
     tab.iconManual = false;
+    tab.favicon = null;
     tab.faviconRel = null;
-    tab.favicon = readRepoFaviconDataUrl(tab.path);
+    applyFavicon(tab, true, { force: true });
     return;
   }
   tab.icon = ICONS.includes(icon) ? icon : 'folder-simple';

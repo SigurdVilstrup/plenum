@@ -148,7 +148,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 .window.app .titlebar .tab {
   height: auto;
   align-self: stretch;
-  padding: 0 14px 0 14px;
+  padding: 0 10px 0 12px;
   border-radius: 10px 10px 0 0;
   border: 1px solid transparent;
   border-bottom: 0;
@@ -1188,6 +1188,11 @@ button.env-link {
   justify-content: center;
 }
 
+.icon-grid button:not(.on):hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
 .icon-grid button.on {
   background: var(--primary-bg);
   color: var(--primary);
@@ -1217,7 +1222,6 @@ button.env-link {
 .rename-pop .rename-pick-image {
   display: block;
   width: 100%;
-  margin-top: 8px;
   padding: 6px 8px;
   border: 1px dashed var(--hairline);
   border-radius: 6px;
@@ -1625,8 +1629,6 @@ button.env-link {
   color: var(--ink-subtle);
   font-size: 12px;
 }
-
-.tab .close { display: none !important; }
 
 /* Column tracks from Settings → Graph; width tokens still on .graph */
 .window.app .graph-cols,
@@ -3250,8 +3252,10 @@ body.is-row-resizing * {
 .diff-hunk-head{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
 .diff-hunk-acts{display:inline-flex;gap:6px}
 
-/* Repo tabs close from the context menu; the transient New Tab gets a real close. */
-.tab.new-tab .close { display: inline-flex !important; }
+/* Reveal tab close controls on keyboard focus too (hover/active live in mock.css). */
+.window.app .titlebar .tab .close { flex-shrink: 0; }
+.tab:focus-visible .close,
+.tab .close:focus-visible { opacity: 1; }
 .body.new-tab-open #changes,
 .body.new-tab-open #run-log { display: none !important; }
 

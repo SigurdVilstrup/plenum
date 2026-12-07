@@ -40,7 +40,8 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Remote tip mark | `cloud-arrow-down` | |
 | Commits on a branch with no remote copy yet | `cloud-arrow-up` + count | Local list and graph pill only; plain ink. Disappears after the first push |
 | Pin / Unpin | `push-pin` | |
-| Rename (tab or branch) | `pencil-simple` | |
+| Rename (tab or branch) / Edit tab | `pencil-simple` | |
+| Set tab icon | `globe-simple` | Tab context menu + Tab icon sheet |
 | Delete branch / Close tab | `x` | Danger styling |
 | Branch Overview… | `magnifying-glass` | Inspect / compare |
 | Compare / vs baseline | `arrows-left-right` | |

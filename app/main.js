@@ -1727,11 +1727,14 @@ function scrollActiveTabIntoView() {
 let lastTabsRenderSig = '';
 let lastTabsActiveId = null;
 let lastTabsLoadingId = null;
+let lastTabsNewTabActive = false;
+const closingTabIds = new Set();
+let activeTabEditCancel = null;
 
 function tabsRenderSignature(tabs = state.store.tabs) {
   const fav = state.prefs?.tabFavicons !== false ? '1' : '0';
-  // New Tab pill state is part of the shape: toggling it always rebuilds the strip.
-  const newTab = state.newTab ? (state.newTabActive ? 'N1' : 'N0') : '';
+  // Only presence of the New Tab pill changes strip structure; active flips toggle in place.
+  const newTab = state.newTab ? '1' : '0';
   return `${fav}${newTab}\n${tabs.map((t) => `${t.id}\0${t.title}\0${t.icon || ''}\0${t.iconManual ? 1 : 0}\0${t.favicon || ''}`).join('\n')}`;
 }
 
@@ -1740,30 +1743,46 @@ function paintTabs({ force = false } = {}) {
   if (!state.store.tabs.length) state.newTab = state.newTabActive = false;
   const activeId = state.store.activeId;
   const loadingId = state.loading && activeId ? activeId : null;
+  const newTabActive = Boolean(state.newTab && state.newTabActive);
   const sig = tabsRenderSignature(state.store.tabs);
   const existing = el.tabstripScroll.children;
+  const expectedCount = state.store.tabs.length + (state.newTab ? 1 : 0);
   if (
     !force
     && sig === lastTabsRenderSig
-    && existing.length === state.store.tabs.length
-    && !el.tabstripScroll.querySelector('.tab.renaming')
+    && existing.length === expectedCount
   ) {
-    if (activeId === lastTabsActiveId && loadingId === lastTabsLoadingId) return;
-    const activeChanged = activeId !== lastTabsActiveId;
-    for (let i = 0; i < existing.length; i += 1) {
+    if (
+      activeId === lastTabsActiveId
+      && loadingId === lastTabsLoadingId
+      && newTabActive === lastTabsNewTabActive
+    ) return;
+    const activeChanged = activeId !== lastTabsActiveId || newTabActive !== lastTabsNewTabActive;
+    for (let i = 0; i < state.store.tabs.length; i += 1) {
       const btn = existing[i];
       const t = state.store.tabs[i];
-      const isActive = t.id === activeId;
-      btn.classList.toggle('active', isActive);
-      btn.classList.toggle('is-loading', t.id === loadingId);
-      if (isActive) btn.setAttribute('aria-current', 'page');
-      else btn.removeAttribute('aria-current');
+      const isActive = t.id === activeId && !newTabActive;
+      if (!btn.classList.contains('renaming')) {
+        btn.classList.toggle('active', isActive);
+        btn.classList.toggle('is-loading', t.id === loadingId);
+        if (isActive) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
+      }
+    }
+    if (state.newTab && existing[state.store.tabs.length]) {
+      const pill = existing[state.store.tabs.length];
+      pill.classList.toggle('active', newTabActive);
+      if (newTabActive) pill.setAttribute('aria-current', 'page');
+      else pill.removeAttribute('aria-current');
     }
     lastTabsActiveId = activeId;
     lastTabsLoadingId = loadingId;
+    lastTabsNewTabActive = newTabActive;
     if (activeChanged) requestAnimationFrame(() => scrollActiveTabIntoView());
     return;
   }
+
+  if (activeTabEditCancel) activeTabEditCancel();
 
   const frag = document.createDocumentFragment();
   for (const t of state.store.tabs) {
@@ -1779,15 +1798,43 @@ function paintTabs({ force = false } = {}) {
     title.className = 'tab-title';
     title.textContent = t.title;
     btn.appendChild(title);
+    const liveTab = () => state.store.tabs.find((x) => x.id === t.id) || t;
+    const close = document.createElement('span');
+    close.className = 'close';
+    close.setAttribute('role', 'button');
+    close.tabIndex = 0;
+    close.setAttribute('aria-label', `Close ${t.title}`);
+    close.title = 'Close tab';
+    close.appendChild(icon('x', 'sm'));
+    close.addEventListener('mousedown', (e) => e.stopPropagation());
+    close.addEventListener('click', (e) => { e.stopPropagation(); closeTab(liveTab()); });
+    close.addEventListener('dblclick', (e) => e.stopPropagation());
+    close.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTab(liveTab());
+      }
+    });
+    btn.appendChild(close);
     btn.addEventListener('click', () => {
       if (tabDidDrag) { tabDidDrag = false; return; }
       selectTab(t.id);
     });
+    btn.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.close')) return;
+      e.preventDefault();
+      openTabEdit(liveTab(), btn, { mode: 'rename' });
+    });
+    btn.addEventListener('auxclick', (e) => {
+      if (e.button === 1) { e.preventDefault(); closeTab(liveTab()); }
+    });
     btn.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      openCtxMenu(e.clientX, e.clientY, t, btn);
+      openCtxMenu(e.clientX, e.clientY, liveTab(), btn);
     });
     btn.addEventListener('dragstart', (e) => {
+      if (e.target.closest('.close')) { e.preventDefault(); return; }
       tabDragId = t.id;
       tabDidDrag = false;
       e.dataTransfer.effectAllowed = 'move';
@@ -1830,6 +1877,7 @@ function paintTabs({ force = false } = {}) {
   lastTabsRenderSig = sig;
   lastTabsActiveId = activeId;
   lastTabsLoadingId = loadingId;
+  lastTabsNewTabActive = newTabActive;
   if (state.newTab) frag.appendChild(newTabPill());
   el.tabstripScroll.replaceChildren(frag);
 
@@ -1852,17 +1900,28 @@ function newTabPill() {
   const close = document.createElement('span');
   close.className = 'close';
   close.setAttribute('role', 'button');
+  close.tabIndex = 0;
   close.setAttribute('aria-label', 'Close new tab');
   close.title = `Close (${MOD}W)`;
   close.appendChild(icon('x', 'sm'));
+  close.addEventListener('mousedown', (e) => e.stopPropagation());
   close.addEventListener('click', (e) => { e.stopPropagation(); closeNewTab(); });
+  close.addEventListener('dblclick', (e) => e.stopPropagation());
+  close.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeNewTab();
+    }
+  });
   btn.appendChild(close);
   btn.addEventListener('click', openNewTab);
-  btn.addEventListener('auxclick', (e) => { if (e.button === 1) closeNewTab(); });
+  btn.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); closeNewTab(); } });
   return btn;
 }
 
 function openNewTab() {
+  activeTabEditCancel?.();
   closePushChoice();
   if (state.cleanup.open) closeCleanup({ repaint: false });
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
@@ -1899,83 +1958,96 @@ async function paintRecents() {
 }
 
 async function closeTab(tab) {
-  if (!tab) return;
-  const wasActive = tab.id === state.store.activeId;
-  if (wasActive) {
-    snapshotWarm(tab.id);
-    state.switchSeq += 1;
-    state.loadError = null;
-  }
-  dropWarm(tab.id);
-  state.opsByTab.delete(tab.id);
-  state.pendingFinishByTab.delete(tab.id);
-  state.refreshingByTab.delete(tab.id);
-  state.loudRefreshByTab.delete(tab.id);
-  refreshCoalescer.clear(tab.id);
-  const before = { ...tab };
-  pushTabRestoreUndo(before, `close ${tab.title}`);
-  let res;
+  if (!tab || closingTabIds.has(tab.id)) return;
+  closingTabIds.add(tab.id);
   try {
-    res = await invoke('tabs.close', tab.id);
-  } catch (e) {
-    // Store mutation succeeds before tabs.close loads the next tab's board; sync store if next tab failed.
-    const store = await invoke('tabs.list').catch(() => null);
-    if (store) applyStore(store);
+    const wasActive = tab.id === state.store.activeId;
     if (wasActive) {
-      const nextTab = activeTab();
-      state.board = null;
-      state.loadError = nextTab
-        ? {
-            message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
-            path: nextTab.path || '',
-          }
-        : null;
-      paint();
-    } else {
+      snapshotWarm(tab.id);
+      state.switchSeq += 1;
+      state.loadError = null;
+    }
+    dropWarm(tab.id);
+    state.opsByTab.delete(tab.id);
+    state.pendingFinishByTab.delete(tab.id);
+    state.refreshingByTab.delete(tab.id);
+    state.loudRefreshByTab.delete(tab.id);
+    refreshCoalescer.clear(tab.id);
+    const before = { ...tab };
+    pushTabRestoreUndo(before, `close ${tab.title}`);
+    let res;
+    try {
+      res = await invoke('tabs.close', tab.id);
+    } catch (e) {
+      // Store mutation succeeds before tabs.close loads the next tab's board; sync store if next tab failed.
+      const store = await invoke('tabs.list').catch(() => null);
+      if (store) applyStore(store);
+      if (wasActive) {
+        const nextTab = activeTab();
+        state.board = null;
+        state.loadError = nextTab
+          ? {
+              message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
+              path: nextTab.path || '',
+            }
+          : null;
+        paint();
+      } else {
+        paintTabs();
+      }
+      return;
+    }
+    applyStore(res.store);
+    toast(`Closed ${tab.title}`, 'ok', { undo: true });
+    if (!wasActive) {
       paintTabs();
+      return;
     }
-    return;
-  }
-  applyStore(res.store);
-  toast(`Closed ${tab.title}`, 'ok', { undo: true });
-  if (!wasActive) {
-    paintTabs();
-    return;
-  }
-  const nextId = res.store.activeId;
-  const warm = nextId ? state.warmTabs.get(nextId) : null;
-  if (warm?.board) {
-    restoreViewChrome(warm);
-    if (warm.timerId) { clearInterval(warm.timerId); warm.timerId = null; }
-    applyBoard(warm.board, { selectLane: warm.selectedLane, tabSwitch: true });
-    refresh().catch(() => {});
-  } else if (res.board) {
-    resetViewChrome();
-    applyBoard(res.board, { selectLane: res.board.lanes[1]?.index ?? 0 });
-    if (res.board.root) {
-      triggerBackgroundFetch(nextId, res.board.root, nonWipSeqByTab.get(nextId) || 0, { checkOrigin: true, force: true });
+    const nextId = res.store.activeId;
+    const warm = nextId ? state.warmTabs.get(nextId) : null;
+    if (warm?.board) {
+      restoreViewChrome(warm);
+      if (warm.timerId) { clearInterval(warm.timerId); warm.timerId = null; }
+      applyBoard(warm.board, { selectLane: warm.selectedLane, tabSwitch: true });
+      refresh().catch(() => {});
+    } else if (res.board) {
+      resetViewChrome();
+      applyBoard(res.board, { selectLane: res.board.lanes[1]?.index ?? 0 });
+      if (res.board.root) {
+        triggerBackgroundFetch(nextId, res.board.root, nonWipSeqByTab.get(nextId) || 0, { checkOrigin: true, force: true });
+      }
+    } else {
+      resetViewChrome();
+      state.board = null;
+      paint();
     }
-  } else {
-    resetViewChrome();
-    state.board = null;
-    paint();
+    if (state.settings.open) syncSettingsAfterTabSwitch();
+  } finally {
+    closingTabIds.delete(tab.id);
   }
-  if (state.settings.open) syncSettingsAfterTabSwitch();
 }
 
 function openCtxMenu(x, y, tab, anchor) {
   const { menu, add, addSep } = ctxMenuAt(x, y);
-  add('Rename…', () => openRename(tab, anchor), { icon: 'pencil-simple' });
+  add('Edit…', () => openTabEdit(tab, anchor, { mode: 'both' }), { icon: 'pencil-simple' });
+  add('Set Icon…', () => openTabEdit(tab, anchor, { mode: 'icon' }), { icon: 'globe-simple' });
   addSep();
   add('Close Tab', () => closeTab(tab), { icon: 'x', danger: true });
   attachCtxMenu(menu);
 }
 
-function openRename(tab, anchor) {
+/**
+ * Edit a repo tab inline and/or pick its icon.
+ * mode: 'rename' (inline text only), 'icon' (popover only), or 'both' (inline text + popover).
+ */
+function openTabEdit(tabArg, anchor, { mode = 'both' } = {}) {
+  if (activeTabEditCancel) activeTabEditCancel();
   document.querySelector('.rename-pop')?.remove();
-  // Rebuild this tab as an inline rename field (mock: .tab.renaming).
-  const btn = el.tabstrip.querySelector(`.tab[data-id="${CSS.escape(tab.id)}"]`);
-  if (!btn) return;
+  const tab = state.store.tabs.find((t) => t.id === tabArg?.id) || tabArg;
+  const btn = el.tabstrip.querySelector(`.tab[data-id="${CSS.escape(tab.id)}"]`) || anchor;
+  if (!btn || !btn.isConnected || !state.store.tabs.some((t) => t.id === tab.id)) return;
+  const wantRename = mode === 'rename' || mode === 'both';
+  const wantIcon = mode === 'icon' || mode === 'both';
   const autoOn = state.prefs.tabFavicons !== false;
   // 'auto' | 'image' | preset name
   let chosen = tab.iconManual
@@ -1983,10 +2055,12 @@ function openRename(tab, anchor) {
     : (autoOn ? 'auto' : (tab.icon || 'folder-simple'));
   let saving = false;
   let pickingImage = false;
-  const wrap = document.createElement('div');
-  wrap.className = 'tab renaming';
-  wrap.setAttribute('aria-label', 'Renaming repository tab');
-  wrap.dataset.id = tab.id;
+  let closed = false;
+  let docMouseTimer = null;
+  let wrap = null;
+  let input = null;
+  let pop = null;
+
   const imgGlyph = (src) => {
     const img = document.createElement('img');
     img.className = 'tab-favicon';
@@ -2004,108 +2078,184 @@ function openRename(tab, anchor) {
     if (chosen === 'image' && tab.favicon) return imgGlyph(tab.favicon);
     return icon(chosen, 'sm');
   };
+
+  const syncBtnState = () => {
+    const isActive = tab.id === state.store.activeId && !state.newTabActive;
+    const isLoading = Boolean(state.loading && tab.id === state.store.activeId);
+    btn.classList.toggle('active', isActive);
+    btn.classList.toggle('is-loading', isLoading);
+    if (isActive) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  };
+
+  const cleanup = () => {
+    closed = true;
+    if (docMouseTimer) { clearTimeout(docMouseTimer); docMouseTimer = null; }
+    document.removeEventListener('mousedown', onDocMouseDown);
+    document.removeEventListener('keydown', onDocKeyDown, true);
+    pop?.remove();
+    if (activeTabEditCancel === cancel) activeTabEditCancel = null;
+  };
+
+  const iconArgForChoice = (choice) => {
+    if (choice === 'image') return undefined;
+    if (choice === 'auto') return tab.iconManual ? 'auto' : undefined;
+    if (choice !== (tab.icon || 'folder-simple') || !tab.iconManual || tab.favicon) return choice;
+    return undefined;
+  };
+
+  const applyImmediateIcon = async (nextChoice) => {
+    if (saving) return;
+    saving = true;
+    cleanup();
+    const iconArg = iconArgForChoice(nextChoice);
+    if (iconArg == null) return;
+    try {
+      const store = await invoke('tabs.setIcon', tab.id, iconArg);
+      applyStore(store);
+      if (tabLook(store.tabs.find((t) => t.id === tab.id)) !== tabLook(tab)) {
+        pushTabRestoreUndo({ ...tab }, 'tab icon');
+        toast('Tab icon updated', 'ok', { undo: true });
+      }
+      paintTabs();
+    } catch {
+      paintTabs();
+    }
+  };
+
+  if (wantRename) {
+    wrap = document.createElement('div');
+    wrap.className = 'tab renaming';
+    wrap.setAttribute('aria-label', 'Renaming repository tab');
+    wrap.dataset.id = tab.id;
+    input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'input';
+    input.value = tab.title;
+    input.setAttribute('aria-label', 'Repository display name');
+    input.spellcheck = false;
+    wrap.appendChild(previewGlyph());
+    wrap.appendChild(input);
+  }
+
+  let paintIcons = () => {};
   const syncPreview = () => {
-    wrap.replaceChildren(previewGlyph(), input);
+    if (wrap && input) wrap.replaceChildren(previewGlyph(), input);
     paintIcons();
   };
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.className = 'input';
-  input.value = tab.title;
-  input.setAttribute('aria-label', 'Repository display name');
-  input.spellcheck = false;
-  wrap.appendChild(previewGlyph());
-  wrap.appendChild(input);
 
-  const pop = document.createElement('div');
-  pop.className = 'rename-pop';
-  const grid = document.createElement('div');
-  grid.className = 'icon-grid inline';
-  const paintIcons = () => {
-    grid.replaceChildren();
-    if (autoOn) {
-      const autoBtn = document.createElement('button');
-      autoBtn.type = 'button';
-      autoBtn.className = 'icon-auto';
-      autoBtn.title = 'Auto: use repo favicon when found';
-      autoBtn.setAttribute('aria-label', 'Auto: use repo favicon when found');
-      if (chosen === 'auto') autoBtn.classList.add('on');
-      autoBtn.appendChild(autoGlyph());
-      const tag = document.createElement('span');
-      tag.className = 'icon-auto-tag';
-      tag.textContent = 'A';
-      autoBtn.appendChild(tag);
-      autoBtn.addEventListener('mousedown', (e) => e.preventDefault());
-      autoBtn.addEventListener('click', () => {
-        chosen = 'auto';
-        syncPreview();
-        input.focus();
-      });
-      grid.appendChild(autoBtn);
-      if (chosen === 'image' && tab.favicon) {
-        const imgBtn = document.createElement('button');
-        imgBtn.type = 'button';
-        imgBtn.className = 'icon-auto';
-        imgBtn.title = 'Custom image from repo';
-        imgBtn.setAttribute('aria-label', 'Custom image from repo');
-        imgBtn.classList.add('on');
-        imgBtn.appendChild(imgGlyph(tab.favicon));
-        imgBtn.addEventListener('mousedown', (e) => e.preventDefault());
-        grid.appendChild(imgBtn);
+  if (wantIcon) {
+    pop = document.createElement('div');
+    pop.className = 'rename-pop';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', `Icon for ${tab.title}`);
+    const grid = document.createElement('div');
+    grid.className = 'icon-grid inline';
+    const keepInputFocus = (el) => {
+      if (wantRename) el.addEventListener('mousedown', (e) => e.preventDefault());
+    };
+    paintIcons = () => {
+      grid.replaceChildren();
+      if (autoOn) {
+        const autoBtn = document.createElement('button');
+        autoBtn.type = 'button';
+        autoBtn.className = 'icon-auto';
+        autoBtn.title = 'Auto: use repo favicon when found';
+        autoBtn.setAttribute('aria-label', 'Auto: use repo favicon when found');
+        if (chosen === 'auto') autoBtn.classList.add('on');
+        autoBtn.appendChild(autoGlyph());
+        const tag = document.createElement('span');
+        tag.className = 'icon-auto-tag';
+        tag.textContent = 'A';
+        autoBtn.appendChild(tag);
+        keepInputFocus(autoBtn);
+        autoBtn.addEventListener('click', () => {
+          if (!wantRename) { applyImmediateIcon('auto'); return; }
+          chosen = 'auto';
+          syncPreview();
+          input.focus();
+        });
+        grid.appendChild(autoBtn);
+        if (chosen === 'image' && tab.favicon) {
+          const imgBtn = document.createElement('button');
+          imgBtn.type = 'button';
+          imgBtn.className = 'icon-auto on';
+          imgBtn.title = 'Custom image from repo';
+          imgBtn.setAttribute('aria-label', 'Custom image from repo');
+          imgBtn.appendChild(imgGlyph(tab.favicon));
+          keepInputFocus(imgBtn);
+          imgBtn.addEventListener('click', () => {
+            if (!wantRename) cleanup();
+            else input.focus();
+          });
+          grid.appendChild(imgBtn);
+        }
       }
-    }
-    for (const name of TAB_ICONS) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      if (name === chosen) b.classList.add('on');
-      b.appendChild(icon(name, 'sm'));
-      b.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus on input
-      b.addEventListener('click', () => {
-        chosen = name;
-        syncPreview();
-        input.focus();
+      for (const name of TAB_ICONS) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        if (name === chosen) b.classList.add('on');
+        b.setAttribute('aria-label', name);
+        b.appendChild(icon(name, 'sm'));
+        keepInputFocus(b);
+        b.addEventListener('click', () => {
+          if (!wantRename) { applyImmediateIcon(name); return; }
+          chosen = name;
+          syncPreview();
+          input.focus();
+        });
+        grid.appendChild(b);
+      }
+    };
+    paintIcons();
+    pop.appendChild(grid);
+    if (autoOn) {
+      const pick = document.createElement('button');
+      pick.type = 'button';
+      pick.className = 'rename-pick-image';
+      pick.textContent = 'Choose image from repo…';
+      keepInputFocus(pick);
+      pick.addEventListener('click', async () => {
+        pickingImage = true;
+        cleanup();
+        if (wrap) {
+          const title = input.value.trim() || tab.title;
+          syncBtnState();
+          wrap.replaceWith(btn);
+          try {
+            if (title !== tab.title) {
+              const before = { ...tab };
+              applyStore(await invoke('tabs.rename', tab.id, title));
+              pushTabRestoreUndo(before, 'rename tab');
+            }
+          } catch { /* toasted */ }
+          paintTabs();
+        }
+        const fresh = state.store.tabs.find((t) => t.id === tab.id) || tab;
+        await openTabImageSheet(fresh);
       });
-      grid.appendChild(b);
+      pop.appendChild(pick);
     }
-  };
-  paintIcons();
-  pop.appendChild(grid);
-  if (autoOn) {
-    const pick = document.createElement('button');
-    pick.type = 'button';
-    pick.className = 'rename-pick-image';
-    pick.textContent = 'Choose image from repo…';
-    pick.addEventListener('mousedown', (e) => e.preventDefault());
-    pick.addEventListener('click', async () => {
-      pickingImage = true;
-      document.removeEventListener('mousedown', off);
-      pop.remove();
-      const title = input.value.trim() || tab.title;
-      wrap.replaceWith(btn);
-      try {
-        if (title !== tab.title) applyStore(await invoke('tabs.rename', tab.id, title));
-      } catch { /* toasted */ }
-      paintTabs();
-      const fresh = state.store.tabs.find((t) => t.id === tab.id) || tab;
-      await openTabImageSheet(fresh);
-    });
-    pop.appendChild(pick);
+    document.body.appendChild(pop);
   }
-  document.body.appendChild(pop);
-  const placePop = () => {
-    const r = wrap.getBoundingClientRect();
+
+  const placePop = (anchorEl) => {
+    if (!pop) return;
+    const r = anchorEl.getBoundingClientRect();
     pop.style.position = 'fixed';
-    pop.style.left = `${r.left}px`;
     pop.style.top = `${r.bottom + 6}px`;
     pop.style.zIndex = '40';
+    const maxLeft = Math.max(8, window.innerWidth - pop.offsetWidth - 8);
+    pop.style.left = `${Math.max(8, Math.min(r.left, maxLeft))}px`;
   };
 
   const finish = async (commit) => {
     if (saving || pickingImage) return;
     saving = true;
-    document.removeEventListener('mousedown', off);
-    pop.remove();
+    cleanup();
+    if (!wantRename) return;
     if (!commit) {
+      syncBtnState();
       wrap.replaceWith(btn);
       return;
     }
@@ -2113,17 +2263,18 @@ function openRename(tab, anchor) {
     // Optimistic: put the real tab back immediately so rename doesn't stutter (#85).
     const titleNode = btn.querySelector('.tab-title');
     if (titleNode) titleNode.textContent = nextTitle;
+    const closeNode = btn.querySelector('.close');
+    if (closeNode) closeNode.setAttribute('aria-label', `Close ${nextTitle}`);
+    syncBtnState();
     wrap.replaceWith(btn);
     try {
-      let iconArg;
-      if (chosen === 'image') iconArg = undefined; // already applied via tabs.setImage
-      else if (chosen === 'auto') iconArg = tab.iconManual ? 'auto' : undefined;
-      else if (chosen !== (tab.icon || 'folder-simple') || !tab.iconManual || tab.favicon) iconArg = chosen;
+      const iconArg = wantIcon ? iconArgForChoice(chosen) : undefined;
+      if (nextTitle === tab.title && iconArg == null) return;
       const store = await invoke('tabs.rename', tab.id, nextTitle, iconArg);
       applyStore(store);
       if (tabLook(store.tabs.find((t) => t.id === tab.id)) !== tabLook(tab)) {
         pushTabRestoreUndo({ ...tab }, 'rename tab');
-        toast('Renamed tab', 'ok', { undo: true });
+        toast(wantIcon && iconArg != null ? 'Updated tab' : 'Renamed tab', 'ok', { undo: true });
       }
       // Rebuild only when glyph/look changed; title already matches the strip.
       if (iconArg != null) paintTabs();
@@ -2131,20 +2282,42 @@ function openRename(tab, anchor) {
       paintTabs();
     }
   };
-  const off = (ev) => {
-    if (wrap.contains(ev.target) || pop.contains(ev.target)) return;
+
+  const cancel = () => finish(false);
+  activeTabEditCancel = cancel;
+
+  const onDocMouseDown = (ev) => {
+    if (wrap?.contains(ev.target) || pop?.contains(ev.target)) return;
     if (el.sheetLayer?.classList.contains('open')) return;
-    finish(true);
+    finish(wantRename);
   };
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-    if (e.key === 'Escape') { e.preventDefault(); finish(false); }
-  });
-  btn.replaceWith(wrap);
-  placePop();
-  input.focus();
-  input.select();
-  setTimeout(() => document.addEventListener('mousedown', off), 0);
+  const onDocKeyDown = (ev) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      finish(false);
+    }
+  };
+
+  if (wantRename) {
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+    });
+    btn.replaceWith(wrap);
+    placePop(wrap);
+    input.focus();
+    input.select();
+  } else {
+    placePop(btn);
+    const focusTarget = pop.querySelector('.icon-grid button.on') || pop.querySelector('.icon-grid button');
+    focusTarget?.focus();
+  }
+  document.addEventListener('keydown', onDocKeyDown, true);
+  docMouseTimer = setTimeout(() => {
+    docMouseTimer = null;
+    if (!closed) document.addEventListener('mousedown', onDocMouseDown);
+  }, 0);
 }
 
 /** Modal: pick a PNG / JPEG / SVG from the checkout as the tab icon. */
@@ -8267,7 +8440,7 @@ const SETTINGS_PAGES = {
       <div class="group-head">Tabs</div>
       <div class="list">
         ${settingsRow('arrows-clockwise', 'Reopen tabs', '', 'Restore open repos on launch', switchHTML('reopenTabs', p.reopenTabs, 'Reopen tabs'), 'Off clears the saved tab list on launch so you start empty.')}
-        ${settingsRow('globe-simple', 'Repo favicons', '', 'Auto-detect, or rename a tab → Choose image from repo', switchHTML('tabFavicons', p.tabFavicons !== false, 'Repo favicons'), 'Looks for favicon.ico / .svg / .png. Rename a tab to pick a preset or any PNG / JPEG / SVG from the checkout. Off always uses the presets.')}
+        ${settingsRow('globe-simple', 'Repo favicons', '', 'Auto-detect, or right-click a tab → Set Icon…', switchHTML('tabFavicons', p.tabFavicons !== false, 'Repo favicons'), 'Looks for root favicons or square logo, icon, glyph, and brand images in the repo. Double-click a tab to rename, or right-click to edit name or icon. Off always uses the presets.')}
         ${settingsRow('clock', 'Tab warm time', '', 'How long a left tab stays hot', optionGroup('warmTabTtlMs', WARM_PRESETS.map(([ms, t]) => [ms, t.replace('seconds', 's').replace('minutes', 'min')]), p.warmTabTtlMs, { num: true, label: 'Tab warm time' }), 'Inside this window, switching back paints the last board instantly while git refreshes. After it freezes you still get one instant paint, then a full reload.')}
       </div>
       <div class="group-head">Feedback</div>
@@ -11137,6 +11310,7 @@ async function applyCleanupSelection(selected) {
 }
 
 function openSettings(page = state.settings.page) {
+  activeTabEditCancel?.();
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
   if (state.cleanup.open) closeCleanup({ repaint: false });
   state.settings.open = true;
@@ -11398,6 +11572,7 @@ const NEW_TAB_CMDS = new Set(['new-tab', 'open', 'quickstart', 'share', 'feedbac
 let paletteActive = 0;
 
 function openPalette() {
+  activeTabEditCancel?.();
   el.paletteLayer.hidden = false;
   el.paletteLayer.classList.add('open');
   el.paletteInput.value = '';
@@ -11503,6 +11678,10 @@ document.addEventListener('keydown', (e) => {
         viaGh: !!feedbackDraft.viaGh,
         includeScreenshot: feedbackDraft.includeScreenshot !== false,
       });
+      return;
+    }
+    if (activeTabEditCancel) {
+      activeTabEditCancel();
       return;
     }
     if (document.getElementById('push-choice')) {
