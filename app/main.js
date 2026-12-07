@@ -13204,7 +13204,7 @@ function openPullChoiceSheet(lane) {
       <div class="eyebrow">${iconHTML('cloud-arrow-down', 'sm')}Pull</div>
       <h1 id="pull-choice-title">${esc(lane.name)} has diverged</h1>
       <p>Ahead ${esc(String(lane.ahead || 0))} · behind ${esc(String(lane.behind || 0))}. Fast-forward only works when you’re strictly behind.</p>
-      ${ffBlocked ? '<p class="lede">Fast-forward isn’t available — you’re ahead and behind.</p>' : ''}
+      ${ffBlocked ? '<p class="lede">Fast-forward isn’t available — you’re ahead and behind. <strong>Rebase</strong> restacks your local commits onto the latest team tip.</p>' : ''}
       <div class="row-end" style="flex-wrap:wrap">
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn" type="button" data-pull-mode="ff-only" ${ffBlocked ? 'disabled title="Not a fast-forward"' : ''}>Fast-forward</button>
@@ -13222,16 +13222,71 @@ function openPullChoiceSheet(lane) {
   });
 }
 
+/** Remote tip for the team branch (`origin/main`, etc.). */
+function teamOriginBranch() {
+  const team = state.board?.teamBranch || 'main';
+  const remote = (state.board?.branches || []).find((b) => b.name === `origin/${team}` || (b.remote && b.short === team));
+  return { team, remote, label: `origin/${team}` };
+}
+
+/**
+ * #199 Soft-reset Protected onto origin/<team> so local commits become staged WIP
+ * on an up-to-date tip, then open the changes pane for recommit.
+ */
+async function restackProtectedOntoOrigin(lane) {
+  const { remote, label } = teamOriginBranch();
+  if (!remote?.head) {
+    toast('Fetch origin first, then restack', 'bad');
+    return;
+  }
+  const tabId = beginOp('reset');
+  if (!tabId) return;
+  const root = state.board?.root;
+  const short = remote.head.slice(0, 7);
+  try {
+    await drainWipBeforeOp(tabId, lane.index);
+    const board = await invoke('lane.reset', ...pin(lane.index, {
+      sha: remote.head,
+      mode: 'soft',
+    }));
+    pushUndo(`restack onto ${label}`, tabId, () => invoke('undo.restoreReset', ...pin(lane.index)));
+    if (settleBoard(tabId, root, board, { selectLane: lane.index })) {
+      state.flashMarks.add(lane.index);
+      const fresh = laneByIndex(lane.index) || lane;
+      if (fresh.dirty) {
+        clearFileStage();
+        state.changes = { kind: 'wip', laneIndex: fresh.index };
+        state.changesPaintKey = '';
+        state.changesTreePaintKey = '';
+        paint();
+      }
+      toast(`Restacked onto ${label} (${short}) — recommit from the changes pane`, 'ok', { undo: true });
+    }
+  } catch (e) {
+    const msg = cleanGitMessage(e);
+    if (/already on a remote|published/i.test(msg)) {
+      toast('Protected tip is already on a remote — create a lane from here instead', 'bad');
+    } else {
+      toast(msg || 'Couldn’t restack', 'bad');
+    }
+  } finally {
+    endOp(tabId, 'reset');
+  }
+}
+
 function openProtectedDivergeSheet(lane) {
+  const { team, label } = teamOriginBranch();
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="prot-div-title">
       <div class="eyebrow warn">${iconHTML('shield-check', 'sm')}Protected</div>
-      <h1 id="prot-div-title">Can’t rebase or merge-pull here</h1>
-      <p>Protected only fast-forwards. Move this tip to a lane, or reset this tip to origin (danger).</p>
-      <div class="row-end">
+      <h1 id="prot-div-title">Local commits on a stale ${esc(team)}</h1>
+      <p>Ahead ${esc(String(lane.ahead || 0))} · behind ${esc(String(lane.behind || 0))}. Protected only fast-forwards — it can’t rebase-pull.</p>
+      <p class="lede"><strong>Restack onto latest</strong> soft-resets onto <span class="mono">${esc(label)}</span>, keeps your changes staged, then you recommit on an up-to-date tip.</p>
+      <div class="row-end" style="flex-wrap:wrap">
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn" type="button" data-create-lane>Create lane from here…</button>
-        <button class="btn danger" type="button" data-reset-origin>Reset tip to origin…</button>
+        <button class="btn danger" type="button" data-reset-origin>Discard tip…</button>
+        <button class="btn primary" type="button" data-restack>Restack onto latest</button>
       </div>
     </form>`);
   const modal = el.sheetLayer.querySelector('.modal');
@@ -13241,13 +13296,16 @@ function openProtectedDivergeSheet(lane) {
   });
   modal.querySelector('[data-reset-origin]')?.addEventListener('click', () => {
     closeSheet();
-    const team = state.board?.teamBranch || 'main';
-    const remote = (state.board?.branches || []).find((b) => b.name === `origin/${team}` || (b.remote && b.short === team));
+    const { remote, label: originLabel } = teamOriginBranch();
     if (!remote?.head) {
       toast('Fetch origin first, then reset from the graph', 'bad');
       return;
     }
-    openResetSheet(remote.head, `origin/${team}`, { allowHardOnPrimary: true });
+    openResetSheet(remote.head, originLabel, { allowHardOnPrimary: true });
+  });
+  modal.querySelector('[data-restack]')?.addEventListener('click', async () => {
+    closeSheet();
+    await restackProtectedOntoOrigin(lane);
   });
 }
 
