@@ -63,6 +63,39 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Lane setup / Repair / doctor | `gear-six` | |
 | Remove lane | `x` | Safe remove; use `warning-circle` when the control is the unsafe “Remove !” affordance |
 | Data mode (shared/snapshot) | `database` | Fact mark, not an action |
+| Memory in use (Resources page) | `memory` | Usage fact, not an action |
+| CPU in use (Resources page) | `cpu` | Usage fact, not an action |
+| Overall load / usage meter | `gauge` | Resources page summary and its Settings nav entry |
+| Uptime | `timer` | How long a lane or resource has been up |
+| Cleanup hint (stale or idle resources) | `broom` | Suggests cleanup; the action itself still uses its own glyph |
+| Shared instance (resource used by several lanes) | `share-network` | Reserved fact mark; vendored but no surface uses it yet (the board says "shared" in text) |
+| Start guide / choose resources | `sliders-horizontal` | Guide eyebrow + "Resources…" in the run strip |
+| Apply a running lane's new resource set | `check-circle` | Start guide primary button on a running lane |
+| Load state step: pending / done / failed / skipped | `circle-dashed` / `check-circle` / `warning-circle` / `minus` | "Applying changes" strip; running uses the spinner, not an icon |
+| Baseline or Protected stop confirm | `warning-circle` | Warn eyebrow on the sheet |
+
+## Resource palette
+
+Icons a lane resource can pick in `lane.yaml` (`RESOURCE_ICONS`). Fact marks, not actions. Several ids also have a job elsewhere in this file (`stack`, `globe-simple`, `database`, `terminal-window`, `plugs-connected`, `cloud`, `clock`); using them as a resource icon does not change that meaning.
+
+| Icon | Suggested for |
+| --- | --- |
+| `plugs-connected` | Shared infrastructure |
+| `database` | Data stores |
+| `hard-drives` | Servers, backends |
+| `browser` | Web frontends |
+| `desktop` | Desktop apps |
+| `clock` | Scheduled work |
+| `cloud` | Hosted services |
+| `terminal-window` | Command-line processes |
+| `globe-simple` | Network endpoints |
+| `stack` | Grouped services |
+| `package` | Packaged workloads |
+| `queue` | Queues, brokers |
+| `lightning` | Caches, event streams |
+| `lock-key` | Secrets, vaults |
+
+All icons added for resources and usage were vendored from `@phosphor-icons/core` 2.1.1 Regular (`assets/regular/<name>.svg`), paths unchanged; no substitutions. Each is added to both `app/icons.svg` and the inline copy in `app/lib/icons.js` that the renderer actually injects (`app/lib/icons.test.mjs` checks both).
 
 ## Files & clipboard
 

@@ -198,6 +198,56 @@ ports:
 
 Every lane run receives `PLENUM_LANE`, `PLENUM_OFFSET`, `PLENUM_SLOTS` (when `ports.slots` is set), plus `PLENUM_PORT_<NAME>` and `PLENUM_URL_<NAME>` for each exposed port. Use `ports.host` for a recipe-wide default hostname, `ports.slots` to cap total slots (useful for OAuth redirect allowlists), and `prereq` for one-time per-machine non-interactive prerequisites.
 
+### Resources
+
+For a stack with more than one app, describe the pieces as `resources` instead of one `run` line. A lane then runs only the resources it changes and borrows the rest from a copy that is already running, so a lane that only touches the web app doesn't start its own database and backend.
+
+```yaml
+version: 1
+run: npm run dev        # still required; used if `resources` is invalid
+ports:
+  offset: 100
+  expose:
+    web: 5173
+    api: 3001
+resources:
+  infra:
+    run: docker compose up
+    ready: [5432]
+    stop: docker compose down
+    shared: true            # one instance per repo, never lane-owned
+    icon: database
+  backend:
+    run: npm run api -- --port {port.api}
+    needs: [infra]
+    expose: [api]
+    ready: http://localhost:{port.api}/health
+  web:
+    run: npm run dev -- --port {port.web}
+    needs: [backend]
+    expose: [web]
+protected: shared
+```
+
+- `needs` lists the resources that must be up first. Cycles and unknown names are rejected, and a shared resource can only need other shared ones.
+- `expose` names the `ports.expose` entries the resource serves. Every name must exist there, and each one can be exposed by only one resource.
+- `ready` and `stop` work as they do for `run` and `shared:`. Templates resolve at the resource's own ports, so point `ready` at a port the resource exposes. If a `ready` check already answers, Plenum uses whatever answers instead of starting the resource, so `plenum doctor` warns when one checks another resource's port or a fixed port.
+- `shared: true` runs the resource once per repo from the primary checkout, in a clean environment, on the base ports. Use it for databases and other infra.
+- `icon` picks the icon shown on the board and in the Start guide. Settings → Lane lists the choices.
+- `protected: shared` lets lanes borrow from Protected. Leave it out to keep Protected isolated (the default). Settings → Lane has the same switch under **Protected**.
+
+**How sharing works.** Each lane says which resources it runs itself, and borrows the others. Only Protected or the baseline lend; lanes never borrow from each other. With Protected isolated, Protected runs its own stack for itself, and Plenum starts one more copy of the borrowed resources from the primary checkout, on a port slot of its own (counted against `ports.slots`). That copy is the baseline, shown as "started by Plenum". With `protected: shared`, lanes borrow from Protected while it runs and from the baseline when it doesn't. You never pick instances. When the picture changes (a lane changes its set, Protected starts or stops), Plenum starts what is missing, restarts a lane's own resources whose dependency moved, and stops the copy it replaced. The Lanes panel shows each step under **Applying changes**, and a step that fails marks its lane with the log tail. A resource whose `ready` check already answers before Plenum starts it is used as it is and never stopped by Plenum.
+
+**On the board.** The first Start of a lane opens the Start guide, "What will you change in this lane?", with one checkbox per resource, its port, and where an unchecked one would come from. Plenum remembers the choice. **Resources…** in the run strip changes it later, also while the lane runs. Protected skips the guide and runs its full stack. The Lanes panel is a tree: Infrastructure at the root, then Protected, then the baseline with the lanes that use it, then lanes that run everything themselves. With sharing on, lanes that borrow from Protected sit under Protected. Each lane row has one line such as `web · backend from baseline`. Stopping the baseline while lanes use it asks first, then stops those lanes too. Stopping Protected while lanes borrow from it also asks, then moves those lanes to the baseline before Protected stops.
+
+**Cleanup.** A copy Plenum started (the baseline, or shared infra) stops on its own once no running lane has used it for 10 minutes, and a notice says so. Plenum never stops what you started yourself, such as Protected, a lane, or a process it found already running. Those get a hint in the Lanes panel instead, when they sit unused for 10 minutes or have run for 8 hours with no other lane borrowing them. Cleanup runs in the app, not the CLI.
+
+**Resources page.** Settings → Resources shows memory, CPU and uptime for every running instance, measured from its process tree, against a memory budget (Auto is 70% of RAM, or pick a size). Shared instances count once. Instances of a lane that uses more than a quarter of the budget are marked Heavy. **Show numbers in the lane list** adds memory to each lane row and a total at the bottom of the panel; it is off by default. Measuring uses `ps`, so the page shows a notice on Windows.
+
+**CLI and MCP.** Pass the names a lane runs itself: `plenum up <lane> --with web` (a comma list, or repeat `--with`), or MCP `lane.up` with `resources: ["web"]`. The choice is saved for the lane, so a plain `plenum up <lane>` reuses it. A lane with no saved choice runs everything. An unknown name is an error that lists the valid ones, and so is `--with` on a recipe without valid `resources`. `plenum status` adds a line under each running lane, e.g. `infra shared · backend from baseline · web own`. `lane.status` gives each running lane `resources: [{ name, source, state }]`, with `source` one of `own`, `protected`, `baseline` or `shared`, plus a top-level `instances` list of `{ resource, owner, startedBy, state }`. Agents can't confirm stopping Protected: `lane.down` on Protected while lanes borrow from it returns an error naming them, and `plenum down 0` says which lanes use its backend, leaves Protected running and exits with code 2 (`--json` prints `needsConfirm` with the lanes). Stop it from the board, which moves those lanes to a shared backend first, or stop the lanes with `plenum down <lane>`.
+
+When the resources are valid, Start runs them instead of `run`. If the block is invalid, Plenum warns and falls back to `run`, so a typo never leaves a lane un-runnable. A manifest without `resources` behaves exactly as before.
+
 ## Agents & MCP
 
 <p>
@@ -224,9 +274,9 @@ Every lane run receives `PLENUM_LANE`, `PLENUM_OFFSET`, `PLENUM_SLOTS` (when `po
 | --- | --- |
 | `repo.doctor` | Check the repo and return findings, origin audit, diff, and `agentPrompt` |
 | `lane.create` | Create a new lane |
-| `lane.up` / `lane.down` | Start or stop a lane's runner |
+| `lane.up` / `lane.down` | Start or stop a lane's runner (`lane.up` takes `resources: ["web"]` to run only those) |
 | `lane.test` | Run the lane's `test` command |
-| `lane.status` | Compact board summary (`detail: true` for commits, branches, and dirty files) |
+| `lane.status` | Compact board summary (`detail: true` for commits, branches, and dirty files); with `resources`, each running lane lists its `resources` and `instances` lists who runs what |
 | `lane.logs` | Tail a lane's run log |
 | `lane.remove` | Remove a lane |
 | `shared.status` / `up` / `down` / `logs` | Inspect, start, stop, and read logs for `shared:` infrastructure |
@@ -241,6 +291,7 @@ plenum doctor [path]
 plenum create <name> [path]
 plenum repair <lane> [path]
 plenum up <lane> [path]        # lane 0 is protected
+plenum up <lane> --with web    # run only these resources, borrow the rest
 plenum status --json [path]
 plenum test <lane> [path]
 plenum verify --lanes 0,1 [path]
@@ -280,6 +331,7 @@ PLENUM_OPEN="$PWD/tmp/smoke-repo" npm run dev
 Local pack and dist builds are unsigned. GitHub Releases sign and notarize **macOS only**. Update feed notes for maintainers: [`docs/updates-feed.md`](docs/updates-feed.md).
 
 - Disable auto-update: `PLENUM_DISABLE_AUTO_UPDATE=1`
+- Resource cleanup timing, in milliseconds: `PLENUM_IDLE_GRACE_MS` (default 10 minutes) and `PLENUM_LONG_RUNNING_MS` (default 8 hours)
 - Override the feed: `PLENUM_UPDATE_FEED_URL=https://…/updates/`
 
 </details>

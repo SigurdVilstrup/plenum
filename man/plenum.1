@@ -16,13 +16,28 @@ on launch.
 Scan the repo and propose a lane manifest.
 .TP
 .B status [path]
-Print the board (protected, lanes, worktrees).
+Print the board (protected, lanes, worktrees). For a running lane of a recipe with resources, a second line shows where each comes from, such as
+.IR "infra shared \(pc backend from baseline \(pc web own" .
 .TP
-.B up <lane> [--force] [--wait]
-Start the lane run command under the supervisor.
+.B up <lane> [--with a,b] [--force] [--wait]
+Start the lane run command under the supervisor. When
+.I lane.yaml
+declares
+.BR resources ,
+Start runs those instead:
+.B \-\-with
+picks the ones the lane runs itself and the rest are borrowed from Protected or a baseline copy Plenum starts. The choice is saved for the lane; a lane with no saved choice runs every resource.
 .TP
 .B down <lane>
-Stop the lane processes.
+Stop the lane processes. While other lanes borrow resources from Protected,
+.B down 0
+leaves Protected running, names the lanes that use its backend and exits with status 2
+(with
+.BR \-\-json ,
+it prints
+.B needsConfirm
+and the lanes). Stop it from the Plenum board, which moves those lanes to a shared backend first, or stop the lanes with
+.BR "plenum down <lane>" .
 .TP
 .B test <lane>
 Run the lane test command.
@@ -71,6 +86,11 @@ when the lane is not safe.
 .B \-\-wait
 Wait for lane readiness checks on
 .BR up .
+.TP
+.B \-\-with
+Comma-separated resource names the lane runs itself on
+.BR up ;
+may be repeated. Unknown names are an error that lists the valid ones, and the choice is remembered for the lane.
 .TP
 .B \-\-lanes
 Comma-separated lane indices for
