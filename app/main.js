@@ -91,6 +91,7 @@ import {
   laneUsageFor,
   usageTotalSummary,
 } from './lib/resource-usage.js';
+import { followWipChangesToLane } from './lib/changes-follow-lane.js';
 
 const api = window.plenum;
 const isMac = api?.isMac ?? (api?.platform === 'darwin');
@@ -1461,6 +1462,26 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
   el.laneHead.hidden = false;
   el.panel.hidden = false;
   el.main.hidden = false;
+  // #198: right-side WIP pane follows lane focus (graph already does via #184).
+  {
+    const next = followWipChangesToLane(
+      state.changes,
+      state.selectedLane,
+      laneByIndex(state.selectedLane),
+    );
+    if (next.switched || next.closed) {
+      state.changes = next.changes;
+      state.changesPaintKey = '';
+      state.changesTreePaintKey = '';
+      clearFileStage();
+      if (next.closed) {
+        el.changes.hidden = true;
+        el.changes.innerHTML = '';
+        delete el.changes.dataset.wipLane;
+        el.body.classList.remove('with-changes');
+      }
+    }
+  }
   paintPanel();
   paintHeader();
   if (!skipGraph || !el.graph?.querySelector('.rows .row')) paintBoardGraph();
