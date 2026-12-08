@@ -187,7 +187,9 @@ export async function conflictSkipAt(cwd) {
 /** True when stderr/stdout looks like an in-progress conflict from pick/revert/merge/rebase/stash. */
 export function isConflictError(err) {
   const msg = `${err?.message || ''} ${err?.stderr || ''}`;
-  return /conflict|could not apply|you need to resolve|unmerged paths|CONFLICT \(/i.test(msg);
+  // Include `path '…' is unmerged` / `needs merge` / `could not write index` — raw git
+  // wording that used to leak as toasts instead of opening the conflict walk (#200).
+  return /conflict|could not apply|you need to resolve|unmerged paths|is unmerged|needs merge|could not write index|CONFLICT \(/i.test(msg);
 }
 
 export function conflictPayload(cwd, conflicts, operation) {

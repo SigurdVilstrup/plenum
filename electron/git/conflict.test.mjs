@@ -6,7 +6,7 @@ import path from 'node:path';
 import * as ops from './ops.mjs';
 import { git } from './run.mjs';
 import { gitIdentity, samePath, tmpDir } from './test-tmp.mjs';
-import { conflictStatusAt, conflictContinueAt, conflictAbortAt } from './conflict.mjs';
+import { conflictStatusAt, conflictContinueAt, conflictAbortAt, isConflictError } from './conflict.mjs';
 
 function sh(args, cwd) {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
@@ -231,6 +231,14 @@ test('rebase-i conflict continue', async () => {
 test('wrong continue when clean throws', async () => {
   const { root } = await fixture();
   await assert.rejects(() => conflictContinueAt(root), /No rebase|stash conflict/i);
+});
+
+test('isConflictError matches raw unmerged-path wording (#200)', () => {
+  assert.equal(isConflictError(new Error("error: path 'libs/x.cs' is unmerged")), true);
+  assert.equal(isConflictError(new Error('f.txt: needs merge')), true);
+  assert.equal(isConflictError(new Error('error: could not write index')), true);
+  assert.equal(isConflictError(new Error('error: you need to resolve your current index first')), true);
+  assert.equal(isConflictError(new Error('nothing to commit')), false);
 });
 
 async function loadStashCount(root) {

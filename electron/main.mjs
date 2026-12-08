@@ -927,10 +927,19 @@ ipcMain.handle('lane.rebase', async (e, ...args) => {
     throw err;
   }
 });
-ipcMain.handle('branch.checkout', (e, ...args) => withMutatedRoot((root, payload) => ops.checkoutBranch(root, {
-  ...(payload || {}),
-  onProgress: progressSender(e, 'checkout', root),
-}), ...args));
+ipcMain.handle('branch.checkout', async (e, ...args) => {
+  try {
+    return await withMutatedRoot((root, payload) => ops.checkoutBranch(root, {
+      ...(payload || {}),
+      onProgress: progressSender(e, 'checkout', root),
+    }), ...args);
+  } catch (err) {
+    if (err.code === 'CONFLICT') {
+      return { conflict: true, conflicts: err.conflicts, operation: err.operation, conflictRoot: err.conflictRoot };
+    }
+    throw err;
+  }
+});
 ipcMain.handle('branch.update', (_e, ...args) => withMutatedRoot((root, payload) => ops.updateBranchFromRemote(root, payload || {}), ...args));
 ipcMain.handle('branch.push', (_e, ...args) => withMutatedRoot((root, payload) => ops.pushBranchToRemote(root, payload || {}), ...args));
 ipcMain.handle('branch.rename', (_e, ...args) => withMutatedRoot(ops.renameBranch, ...args));

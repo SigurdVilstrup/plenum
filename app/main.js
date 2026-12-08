@@ -6339,6 +6339,13 @@ async function checkoutBranchRow(name) {
   try {
     await drainWipBeforeOp(tabId, lane.index);
     const board = await invoke('branch.checkout', ...pin({ branch: br.name, laneIndex: lane.index }));
+    if (board?.conflict) {
+      if (state.store.activeId === tabId) {
+        state.conflictRoot = board.conflictRoot || null;
+        openConflictSheet(lane, board);
+      }
+      return;
+    }
     if (prev && prev !== br.name) {
       pushUndo(`switch to ${br.short || br.name}`, tabId, () => invoke('branch.checkout', ...pin({ branch: prev, laneIndex: lane.index })), { selectLane: lane.index });
     }
