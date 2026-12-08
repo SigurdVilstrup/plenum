@@ -1,4 +1,8 @@
 // Warm board JSON + per-tab chrome. Escalate to hide/show DOM if paint dominates switch cost.
+// `laneViews` + `selectedLane` are authoritative for per-lane panes; live changes/filePane/
+// collapsedDirs/commitDraft are the selected lane's slice (synced on snapshot/restore).
+
+import { asLaneViewsMap, serializeLaneViews, syncSelectedIntoLaneViews } from './lane-views.js';
 
 export const WARM_MAX = 8;
 export const WARM_REFRESH_MS = 8_000; // #99 notice local commits / dirty sooner
@@ -45,6 +49,7 @@ export function emptyViewChrome() {
     filePane: null,
     collapsedDirs: [],
     commitDraft: '',
+    laneViews: {},
     historyLimit: 120,
     branchesOpen: true,
     conflictRoot: null,
@@ -54,16 +59,34 @@ export function emptyViewChrome() {
 
 /**
  * Snapshot UI chrome that must stay per-tab (board itself is stored separately).
+ * Syncs the selected lane into `laneViews` first so the map is complete.
  * @param {object} s renderer state slice
  * @param {number} [graphScrollTop]
  */
 export function captureViewChrome(s, graphScrollTop = 0) {
-  return {
+  // Warm entries may already hold a plain `laneViews` object — treat as state-shaped.
+  const syncTarget = {
     selectedLane: s.selectedLane ?? 0,
-    changes: s.changes ? { ...s.changes } : null,
-    filePane: s.filePane ? { ...s.filePane } : null,
-    collapsedDirs: [...(s.collapsedDirs instanceof Set ? s.collapsedDirs : s.collapsedDirs || [])],
-    commitDraft: s.commitDraft || '',
+    changes: s.changes,
+    filePane: s.filePane,
+    collapsedDirs: s.collapsedDirs,
+    commitDraft: s.commitDraft,
+    laneViews: s.laneViews,
+  };
+  syncSelectedIntoLaneViews(syncTarget);
+  const selected = syncTarget.laneViews.get(syncTarget.selectedLane) || {
+    changes: null,
+    filePane: null,
+    collapsedDirs: [],
+    commitDraft: '',
+  };
+  return {
+    selectedLane: syncTarget.selectedLane,
+    changes: selected.changes ? { ...selected.changes } : null,
+    filePane: selected.filePane ? { ...selected.filePane } : null,
+    collapsedDirs: [...(selected.collapsedDirs || [])],
+    commitDraft: selected.commitDraft || '',
+    laneViews: serializeLaneViews(syncTarget.laneViews),
     historyLimit: s.historyLimit || 120,
     branchesOpen: s.branchesOpen !== false,
     conflictRoot: s.conflictRoot || null,
@@ -80,6 +103,7 @@ export function applyChromeToEntry(entry, chrome) {
     filePane: chrome.filePane ? { ...chrome.filePane } : null,
     collapsedDirs: [...(chrome.collapsedDirs || [])],
     commitDraft: chrome.commitDraft || '',
+    laneViews: serializeLaneViews(asLaneViewsMap(chrome.laneViews)),
     historyLimit: chrome.historyLimit || 120,
     branchesOpen: chrome.branchesOpen !== false,
     conflictRoot: chrome.conflictRoot || null,

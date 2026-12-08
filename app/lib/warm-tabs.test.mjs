@@ -55,6 +55,7 @@ test('captureViewChrome clones selection and panes', () => {
     filePane: { sha: 'abc', path: 'a.ts', mode: 'diff' },
     collapsedDirs: new Set(['src']),
     commitDraft: 'wip',
+    laneViews: new Map(),
     historyLimit: 240,
     branchesOpen: false,
     conflictRoot: '/tmp/x',
@@ -63,6 +64,7 @@ test('captureViewChrome clones selection and panes', () => {
   assert.deepEqual(chrome.changes, { kind: 'commit', sha: 'abc' });
   assert.deepEqual(chrome.collapsedDirs, ['src']);
   assert.equal(chrome.graphScrollTop, 420);
+  assert.equal(chrome.laneViews['2'].commitDraft, 'wip');
   chrome.changes.sha = 'mutated';
   assert.equal(chrome.filePane.path, 'a.ts');
 });
@@ -72,6 +74,7 @@ test('emptyViewChrome is a closed cold tab', () => {
   assert.equal(e.changes, null);
   assert.equal(e.historyLimit, 120);
   assert.equal(e.branchesOpen, true);
+  assert.deepEqual(e.laneViews, {});
 });
 
 test('applyChromeToEntry writes onto warm entry', () => {
@@ -82,6 +85,9 @@ test('applyChromeToEntry writes onto warm entry', () => {
     filePane: null,
     collapsedDirs: [],
     commitDraft: '',
+    laneViews: new Map([
+      [2, { changes: null, filePane: null, collapsedDirs: [], commitDraft: 'other' }],
+    ]),
     historyLimit: 120,
     branchesOpen: true,
     conflictRoot: null,
@@ -89,6 +95,8 @@ test('applyChromeToEntry writes onto warm entry', () => {
   assert.equal(entry.selectedLane, 1);
   assert.deepEqual(entry.changes, { kind: 'wip', laneIndex: 1 });
   assert.equal(entry.graphScrollTop, 12);
+  assert.equal(entry.laneViews['1'].changes.kind, 'wip');
+  assert.equal(entry.laneViews['2'].commitDraft, 'other');
 });
 
 test('boardsEqual ignores readAt, tier, displayRoot, and lane displayPath', () => {

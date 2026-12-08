@@ -13,7 +13,16 @@ import {
   applyChromeToEntry,
   boardsEqual,
 } from './lib/warm-tabs.js';
-import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-pane.js';
+import {
+  asLaneViewsMap,
+  captureLaneView,
+  emptyLaneView,
+  switchLaneView,
+  syncSelectedIntoLaneViews,
+  laneCommitDraft,
+  setLaneCommitDraft,
+  putLaneView,
+} from './lib/lane-views.js';import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-pane.js';
 import { groupBranchesByPrefix } from './lib/branch-folders.js';
 import { startTour } from './lib/tour.js';
 import { createLaneTerm } from './lib/lane-term.js';
@@ -173,6 +182,8 @@ const state = {
   changesTreePaintKey: '',
   changesCache: null,
   commitDraft: '',
+  /** @type {Map<number, { changes: object|null, filePane: object|null, collapsedDirs: string[], commitDraft: string }>} */
+  laneViews: new Map(),
   selectedWipEntries: new Map(),
   wipSelectionAnchor: new Map(),
   warmTabs: new Map(),
@@ -908,9 +919,69 @@ function snapshotWarm(id) {
   }, state.warmTtlMs + 50);
 }
 
+function hideChangesDom() {
+  el.changes.hidden = true;
+  el.changes.innerHTML = '';
+  delete el.changes.dataset.wipLane;
+  el.body.classList.remove('with-changes');
+}
+
+function hideFilePaneDom() {
+  el.fileStage.hidden = true;
+  el.fileStage.innerHTML = '';
+  el.body.classList.remove('with-file-pane');
+}
+
+/** Park live view into `laneViews` and restore the next lane's parked chrome. */
+function setSelectedLane(index, { reveal = false, clearResourceFocus = true } = {}) {
+  const next = Number(index);
+  if (!Number.isFinite(next)) return false;
+  const changed = switchLaneView(state, next);
+  if (changed) {
+    state.changesPaintKey = '';
+    state.changesTreePaintKey = '';
+    state.changesCache = null;
+    // Always blank chrome first so the previous lane's tree/draft never flashes.
+    hideChangesDom();
+    hideFilePaneDom();
+  }
+  if (clearResourceFocus) {
+    state.infraFor = null;
+    state.baselineFor = null;
+  }
+  if (reveal) revealSelectedLane = true;
+  return changed;
+}
+
+/** Lane indices are list positions — wipe parked views when the worktree set changes. */
+function pruneLaneViewsForBoard(board) {
+  if (!board?.lanes) {
+    state.laneViews = new Map();
+    return;
+  }
+  const live = new Set(board.lanes.map((l) => l.index));
+  const map = asLaneViewsMap(state.laneViews);
+  let changed = false;
+  for (const key of [...map.keys()]) {
+    if (!live.has(key)) {
+      map.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) state.laneViews = map;
+  if (!live.has(state.selectedLane)) {
+    setSelectedLane(board.lanes[1]?.index ?? board.lanes[0]?.index ?? 0, { clearResourceFocus: false });
+  }
+}
+
+function parkCurrentLaneView() {
+  state.laneViews = putLaneView(state.laneViews, state.selectedLane ?? 0, captureLaneView(state));
+}
+
 function resetViewChrome({ preserveDom = false } = {}) {
   const chrome = emptyViewChrome();
   state.selectedLane = chrome.selectedLane;
+  state.laneViews = new Map();
   state.changes = null;
   state.filePane = null;
   state.collapsedDirs = new Set();
@@ -923,13 +994,8 @@ function resetViewChrome({ preserveDom = false } = {}) {
   state.changesCache = null;
   state.pendingGraphScroll = null;
   if (preserveDom) return;
-  el.changes.hidden = true;
-  el.changes.innerHTML = '';
-  delete el.changes.dataset.wipLane;
-  el.body.classList.remove('with-changes');
-  el.fileStage.hidden = true;
-  el.fileStage.innerHTML = '';
-  el.body.classList.remove('with-file-pane');
+  hideChangesDom();
+  hideFilePaneDom();
   closeRunLog();
 }
 
@@ -937,11 +1003,14 @@ function restoreViewChrome(entry) {
   const chrome = entry
     ? captureViewChrome(entry, entry.graphScrollTop || 0)
     : emptyViewChrome();
+  state.laneViews = asLaneViewsMap(chrome.laneViews);
   state.selectedLane = chrome.selectedLane;
-  state.changes = chrome.changes;
-  state.filePane = chrome.filePane;
+  state.changes = chrome.changes ? { ...chrome.changes } : null;
+  state.filePane = chrome.filePane ? { ...chrome.filePane } : null;
   state.collapsedDirs = new Set(chrome.collapsedDirs || []);
   state.commitDraft = chrome.commitDraft || '';
+  // Keep map entry aligned with live slice after restore.
+  syncSelectedIntoLaneViews(state);
   state.historyLimit = chrome.historyLimit || 120;
   state.branchesOpen = chrome.branchesOpen !== false;
   state.conflictRoot = chrome.conflictRoot || null;
@@ -949,17 +1018,9 @@ function restoreViewChrome(entry) {
   state.changesTreePaintKey = '';
   state.changesCache = null;
   state.pendingGraphScroll = chrome.graphScrollTop || 0;
-  if (!state.changes) {
-    el.changes.hidden = true;
-    el.changes.innerHTML = '';
-    delete el.changes.dataset.wipLane;
-    el.body.classList.remove('with-changes');
-  }
-  if (!state.filePane) {
-    el.fileStage.hidden = true;
-    el.fileStage.innerHTML = '';
-    el.body.classList.remove('with-file-pane');
-  }
+  // Blank first; paint repopulates the restored lane's chrome without a cross-tab flash.
+  hideChangesDom();
+  hideFilePaneDom();
 }
 
 /** Apply a board only if this tab is still visible; otherwise refresh its warm cache. */
@@ -1270,14 +1331,21 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
     // Paint immediately; fill pretty paths synchronously from cache when warm.
     preserveDisplayPaths(board, prev);
     if (enterLane != null) state.enteringLanes.add(enterLane);
-    if (selectLane != null) state.selectedLane = selectLane;
-    else if (!board.lanes.some((l) => l.index === state.selectedLane)) {
-      state.selectedLane = board.lanes[1]?.index ?? 0;
-    }
+    const prevPaths = prev ? new Set(prev.lanes.map((l) => l.path)) : null;
+    const nextPaths = new Set(board.lanes.map((l) => l.path));
+    // Indices are worktree list positions; a removed worktree renumbers the rest.
+    const removedWorktree = Boolean(prevPaths && [...prevPaths].some((p) => !nextPaths.has(p)));
+    if (removedWorktree) state.laneViews = new Map();
+    else pruneLaneViewsForBoard(board);
+    const wantLane = selectLane != null ? selectLane : state.selectedLane;
+    const laneOk = board.lanes.some((l) => l.index === wantLane);
+    setSelectedLane(
+      laneOk ? wantLane : (board.lanes[1]?.index ?? board.lanes[0]?.index ?? 0),
+      { clearResourceFocus: false },
+    );
     if (prev) {
-      const prevIds = new Set(prev.lanes.map((l) => l.path));
       for (const l of board.lanes) {
-        if (!l.isPrimary && !prevIds.has(l.path)) state.enteringLanes.add(l.index);
+        if (!l.isPrimary && !prevPaths.has(l.path)) state.enteringLanes.add(l.index);
       }
     }
   }
@@ -3056,10 +3124,7 @@ function paintPanel() {
   bindUpdateAct(el.panel);
   el.panel.querySelectorAll('[data-lane]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.selectedLane = Number(btn.dataset.lane);
-      state.infraFor = null;
-      state.baselineFor = null;
-      revealSelectedLane = true;
+      setSelectedLane(Number(btn.dataset.lane), { reveal: true });
       paint();
     });
     btn.addEventListener('contextmenu', (e) => {
@@ -4021,7 +4086,7 @@ async function handleAction(act, lane, url) {
     }
     if (act === 'logs') {
       // Select first so paint() retarget does not snap back to the prior lane.
-      state.selectedLane = lane.index;
+      setSelectedLane(lane.index);
       toggleRunLog(lane.index);
       paint();
       return;
@@ -5598,7 +5663,7 @@ async function checkoutBranchRow(name) {
   if (!br) return;
   // Already checked out somewhere → select that worktree (no second checkout).
   if (br.hasLane) {
-    state.selectedLane = br.laneIndex;
+    setSelectedLane(br.laneIndex, { reveal: true });
     paint();
     const holder = laneByIndex(br.laneIndex);
     toast(holder?.isPrimary ? `Selected primary (${br.short || br.name})` : `Selected lane ${holder?.name || br.short || br.name}`, 'ok');
@@ -5705,7 +5770,7 @@ function openLaneCtxMenu(x, y, lane) {
   // nav
   if (lane.index !== state.selectedLane) {
     add('Select', () => {
-      state.selectedLane = lane.index;
+      setSelectedLane(lane.index, { reveal: true });
       paint();
     }, { icon: 'check-circle' });
   }
@@ -6224,7 +6289,9 @@ async function openRemoveSheet(lane) {
     submit.disabled = true;
     closeSheet();
     // #162 keep the board up — busy bar instead of a full-window loading reload.
-    if (state.selectedLane === fresh.index) state.selectedLane = 0;
+    // Indices renumber after remove — drop all parked views rather than rekeying.
+    state.laneViews = new Map();
+    if (state.selectedLane === fresh.index) setSelectedLane(0);
     const opTab = beginOp('remove', fresh.name);
     if (!opTab) return;
     const detail = (text) => {
@@ -6437,11 +6504,9 @@ function closeChanges() {
   state.changesPaintKey = '';
   state.changesTreePaintKey = '';
   state.changesCache = null;
-  el.changes.hidden = true;
-  el.changes.innerHTML = '';
-  delete el.changes.dataset.wipLane;
-  el.body.classList.remove('with-changes');
+  hideChangesDom();
   clearFileStage();
+  parkCurrentLaneView();
 }
 
 /** Instant graph selection without rebuilding rows (#171). */
@@ -7048,11 +7113,12 @@ async function paintRunLog() {
 function jumpToCommitOnGraph(sha) {
   if (!sha) return;
   const hit = state.board?.commits?.find((c) => c.id === sha || c.id.startsWith(sha));
-  if (hit) state.selectedLane = hit.lane;
+  if (hit) setSelectedLane(hit.lane);
   clearFileStage();
   state.changes = { kind: 'commit', sha: hit?.id || sha };
   state.changesPaintKey = '';
   state.changesTreePaintKey = '';
+  parkCurrentLaneView();
   paint();
   requestAnimationFrame(() => {
     el.graph.querySelector('.active-commit')?.scrollIntoView({ block: 'nearest' });
@@ -7224,12 +7290,15 @@ function bindWipCommitFields() {
   el.graph.querySelectorAll('[data-wip-msg]').forEach((input) => {
     const lane = laneByIndex(Number(input.dataset.wipMsg));
     if (!lane) return;
-    input.value = state.commitDraft;
+    input.value = laneCommitDraft(state.laneViews, lane.index, state.selectedLane, state.commitDraft);
     const openWip = () => {
       if (state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) return;
-      state.selectedLane = lane.index;
+      setSelectedLane(lane.index);
       clearFileStage();
       state.changes = { kind: 'wip', laneIndex: lane.index };
+      state.changesPaintKey = '';
+      state.changesTreePaintKey = '';
+      parkCurrentLaneView();
       paint();
       el.graph.querySelector(`[data-wip-msg="${lane.index}"]`)?.focus();
     };
@@ -7257,7 +7326,7 @@ function bindWipCommitFields() {
     });
     input.addEventListener('mousedown', (e) => e.stopPropagation());
     input.addEventListener('input', () => {
-      state.commitDraft = input.value;
+      setLaneCommitDraft(state, lane.index, input.value);
       const ta = el.changes.querySelector('.commit-msg');
       if (ta && state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) {
         ta.value = input.value;
@@ -7278,15 +7347,17 @@ async function commitLaneMessage(lane, message, paths) {
   const root = state.board?.root;
   await drainWipBeforeOp(tabId, lane.index);
   const board = await invoke('lane.commit', ...pin(lane.index, msg, paths));
-  state.commitDraft = '';
+  if (state.selectedLane === lane.index) state.commitDraft = '';
+  if (state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) closeChanges();
+  else if (state.selectedLane === lane.index) parkCurrentLaneView();
+  else state.laneViews = putLaneView(state.laneViews, lane.index, emptyLaneView());
   if (!settleBoard(tabId, root, board)) return true;
   state.flashMarks.add(lane.index);
-  if (state.changes?.kind === 'wip') closeChanges();
   const tip = board.lanes.find((l) => l.index === lane.index)?.head;
   if (tip) {
     pushUndo(`commit on ${lane.name}`, tabId, async () => {
       const back = await invoke('undo.uncommit', ...pin(lane.index, tip));
-      state.commitDraft = msg;
+      setLaneCommitDraft(state, lane.index, msg);
       return back;
     });
   }
@@ -7767,9 +7838,9 @@ async function paintChanges({ skipFilePane = false } = {}) {
     el.changes.querySelector('[data-commit]')?.addEventListener('click', doCommit);
     el.changes.querySelector('[data-stash]')?.addEventListener('click', () => handleAction('stash', laneByIndex(lane.index) || lane));
     if (ta) {
-      ta.value = state.commitDraft;
+      ta.value = laneCommitDraft(state.laneViews, lane.index, state.selectedLane, state.commitDraft);
       ta.addEventListener('input', () => {
-        state.commitDraft = ta.value;
+        setLaneCommitDraft(state, lane.index, ta.value);
         const wip = el.graph.querySelector(`[data-wip-msg="${lane.index}"]`);
         if (wip) wip.value = ta.value;
       });
@@ -11828,7 +11899,7 @@ function paletteCommands() {
   ];
   if (state.board) {
     for (const l of state.board.lanes) {
-      cmds.push({ id: `lane-${l.index}`, label: `Go to ${l.name}`, run: () => { state.selectedLane = l.index; paint(); closePalette(); } });
+      cmds.push({ id: `lane-${l.index}`, label: `Go to ${l.name}`, run: () => { setSelectedLane(l.index, { reveal: true }); paint(); closePalette(); } });
     }
   }
   // On the New Tab only app-level commands; the rest would act on the hidden repo.
@@ -13096,7 +13167,7 @@ el.graph.addEventListener('click', (e) => {
     const lane = laneByIndex(Number(wip.dataset.wipLane));
     if (!lane) return;
     const closing = state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index;
-    state.selectedLane = lane.index;
+    setSelectedLane(lane.index);
     clearFileStage();
     if (closing) {
       closeChanges();
@@ -13107,10 +13178,9 @@ el.graph.addEventListener('click', (e) => {
     state.changes = { kind: 'wip', laneIndex: lane.index };
     state.changesPaintKey = '';
     state.changesTreePaintKey = '';
+    parkCurrentLaneView();
     applyGraphCommitSelection(`wip-${lane.index}`);
-    paintPanel();
-    paintHeader();
-    paintChanges();
+    paint();
     return;
   }
   const commit = e.target.closest('[data-commit]');
@@ -13127,6 +13197,7 @@ el.graph.addEventListener('click', (e) => {
     state.changes = { kind: 'commit', sha };
     state.changesPaintKey = '';
     state.changesTreePaintKey = '';
+    parkCurrentLaneView();
     applyGraphCommitSelection(sha);
     paintChanges();
   }
