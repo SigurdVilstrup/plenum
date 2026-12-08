@@ -10,28 +10,25 @@
 }
 
 * { box-sizing: border-box; }
-@view-transition { navigation: auto; }
 html {
   color-scheme: dark;
   scroll-behavior: smooth;
-  /* Clip side-parked glyphs without creating a horizontal scrollbar. */
-  overflow-x: clip;
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 0.001s !important; }
 }
-::view-transition-group(glyph-lane-resources),
-::view-transition-group(glyph-fast-git) {
-  animation-duration: 0.48s;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-}
+
+/*
+  Glyphs are fixed + out of flow, so they don't create a horizontal scrollbar.
+  Do not overflow-x:clip the root: that hard-cuts the blurred hero into a
+  rectangular frame. Skip document view transitions too — root snapshots of the
+  oversized hero flash the same hard clip when navigating in and out.
+*/
 
 body {
   margin: 0;
   min-height: 100vh;
   max-width: 100%;
-  overflow-x: clip;
   background: var(--canvas);
   color: var(--ink);
   font-family: var(--font);
@@ -207,8 +204,9 @@ article.prose > :not(.glyph-hero) {
   filter: blur(18px);
   transform: translate3d(0, 0, 0);
   will-change: transform, filter, opacity;
-  -webkit-mask-image: radial-gradient(ellipse 70% 64% at 50% 46%, #000 28%, transparent 100%);
-  mask-image: radial-gradient(ellipse 70% 64% at 50% 46%, #000 28%, transparent 100%);
+  /* Soft falloff well inside the box so no rectangular edge reads through the blur. */
+  -webkit-mask-image: radial-gradient(ellipse 62% 58% at 50% 46%, #000 22%, transparent 78%);
+  mask-image: radial-gradient(ellipse 62% 58% at 50% 46%, #000 22%, transparent 78%);
 }
 .glyph-hero[data-side="left"] {
   left: calc(50% - min(1800px, 140vw) - 280px);

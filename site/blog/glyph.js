@@ -138,11 +138,12 @@
     box.classList.add('is-entering');
     box.classList.remove('is-bg');
 
+    // Keep a little blur on the way in so the canvas box never reads as a hard rectangle.
     var anim = box.animate([
       {
         transform: 'translate(' + fromX + 'px, ' + fromY + 'px) scale(' + fromScale + ')',
         opacity: 0.95,
-        filter: 'blur(0px)'
+        filter: 'blur(8px)'
       },
       {
         transform: 'translate(0, ' + endY + 'px) scale(1)',
