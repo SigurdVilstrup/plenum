@@ -66,6 +66,13 @@ import {
   setColumnOn,
 } from './lib/graph-columns-pref.js';
 import {
+  defaultLaneRunStrip,
+  LANE_RUN_STRIP_META,
+  laneRunStripOn,
+  normalizeLaneRunStrip,
+  setLaneRunStripOn,
+} from './lib/lane-run-strip-pref.js';
+import {
   defaultGraphRefPriority,
   GRAPH_REF_PRIORITY_LABELS,
   moveGraphRefPriority,
@@ -528,7 +535,7 @@ async function setPref(partial, render = true) {
   // Debounce so rapid field edits coalesce to one acknowledgment.
   clearTimeout(setPref._toast);
   setPref._toast = setTimeout(() => toast('Preferences saved', 'ok', { detail: 'Applied to this Mac' }), 320);
-  if ('gravatar' in partial || 'graphColumns' in partial || 'graphRefPriority' in partial) paint();
+  if ('gravatar' in partial || 'graphColumns' in partial || 'graphRefPriority' in partial || 'laneRunStrip' in partial) paint();
   // Editor chrome lives on the board / file pane — refresh even while Settings is open
   // so closing Settings (or a later paint) never keeps a stale Cursor/VS Code glyph.
   if ('editor' in partial || 'editorPath' in partial) {
@@ -3530,6 +3537,10 @@ function paintPanel() {
         openServicesMenu(btn, lane);
         return;
       }
+      if (btn.dataset.act === 'runMore') {
+        openLaneRunMoreMenu(btn, lane);
+        return;
+      }
       if (btn.dataset.act === 'noticeFix') {
         openSettings('lane');
         return;
@@ -4121,7 +4132,79 @@ function laneNoticeHTML(l) {
     </div>`).join('');
 }
 
-/** Run controls on the selected lane in the panel: play/stop · Test · services · logs (and data icon on worktree lanes). */
+function laneRunStripList() {
+  return normalizeLaneRunStrip(state.prefs?.laneRunStrip);
+}
+
+function stripPrefOn(id) {
+  return laneRunStripOn(laneRunStripList(), id);
+}
+
+/** Frontend URL buttons for the strip when Frontend links is on. */
+function frontendLinkBtnsHTML(l) {
+  const urls = l.urls || {};
+  const kinds = l.urlKinds || {};
+  return Object.entries(urls)
+    .filter(([name]) => kinds[name] === 'frontend')
+    .map(([name, url]) => {
+      const tip = `${name} · ${url}`;
+      return `<button class="iconbtn" type="button" data-act="openUrl" data-url="${esc(url)}" title="${esc(tip)}" aria-label="${esc(tip)}">${iconHTML('browser')}</button>`;
+    })
+    .join('');
+}
+
+/** Off-strip actions that apply to this lane (⋯ menu). Data mode is never here. */
+function laneRunOverflowItems(l) {
+  const items = [];
+  const testTitle = l.lastTest
+    ? `Test · last ${l.lastTest.ok ? 'passed' : 'failed'}`
+    : 'Run tests';
+  if (!stripPrefOn('test')) items.push({ id: 'test', label: 'Test', icon: 'flask', title: testTitle });
+  if (!stripPrefOn('services')) items.push({ id: 'servicesMenu', label: 'Services', icon: 'globe-simple', title: 'Open a service' });
+  if (!stripPrefOn('terminal')) items.push({ id: 'logs', label: 'Terminal', icon: 'terminal-window', title: 'Terminal' });
+  if (!stripPrefOn('resources') && laneHasResources(l)) {
+    items.push({ id: 'resources', label: 'Resources…', icon: 'sliders-horizontal', title: 'Resources…' });
+  }
+  if (!stripPrefOn('finish') && !l.isPrimary && l.ahead && !l.dirty) {
+    items.push({ id: 'finish', label: 'Finish', icon: 'git-merge', title: 'Finish: merge, stop, remove' });
+  }
+  return items;
+}
+
+function openLaneRunMoreMenu(anchor, lane) {
+  const items = laneRunOverflowItems(lane);
+  if (!items.length) return;
+  const rect = anchor.getBoundingClientRect();
+  dismissCtxMenus();
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu lane-run-more-menu';
+  menu.setAttribute('role', 'menu');
+  menu.style.left = `${Math.max(8, rect.left)}px`;
+  menu.style.top = `${rect.bottom + 4}px`;
+  for (const item of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitem');
+    btn.title = item.title || item.label;
+    btn.innerHTML = `${iconHTML(item.icon, 'sm')}<span class="ctx-label">${esc(item.label)}</span>`;
+    btn.addEventListener('click', () => {
+      menu.remove();
+      if (item.id === 'servicesMenu') {
+        openServicesMenu(anchor, lane);
+        return;
+      }
+      handleAction(item.id, lane);
+    });
+    menu.appendChild(btn);
+  }
+  attachCtxMenu(menu);
+  const menuRect = menu.getBoundingClientRect();
+  if (menuRect.right > window.innerWidth - 8) {
+    menu.style.left = `${Math.max(8, window.innerWidth - menuRect.width - 8)}px`;
+  }
+}
+
+/** Run controls on the selected lane: Start always, then prefs-driven strip + optional ⋯. */
 function laneRunHTML(l) {
   if (l.prepared === false && !l.isPrimary) {
     if (!state.board?.hasManifest) {
@@ -4141,32 +4224,39 @@ function laneRunHTML(l) {
     : startBlocked
       ? `<button class="iconbtn" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}">${iconHTML('play')}</button>`
       : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
-  const testTitle = l.lastTest
-    ? `Test · last ${l.lastTest.ok ? 'passed' : 'failed'}`
-    : 'Run tests';
-  const services = `<button class="iconbtn" type="button" data-act="servicesMenu" aria-haspopup="menu" title="Open a service">${iconHTML('globe-simple')}${iconHTML('caret-down', 'sm')}</button>`;
-  const logOpen = state.runLog?.laneIndex === l.index;
-  const logs = `<button class="iconbtn${logOpen ? ' log-open' : ''}" type="button" data-act="logs" title="Terminal" aria-label="Terminal" aria-pressed="${logOpen ? 'true' : 'false'}">${iconHTML('terminal-window')}</button>`;
-  const dataTitle = l.dataMode === 'snapshot'
-    ? 'Snapshot data: seeds its own copy via services.*.snapshot before Start.'
-    : 'Shared data: local throwaway DBs shared across lanes — not staging or production.';
-  const dataIcon = !l.isPrimary && (l.dataMode === 'snapshot' || l.dataMode === 'shared' || !l.dataMode)
-    ? `<span class="lane-fact data" title="${esc(dataTitle)}" aria-label="${l.dataMode === 'snapshot' ? 'Snapshot data' : 'Shared data'}">${iconHTML('database')}</span>`
-    : '';
-  const finish = !l.isPrimary && l.ahead && !l.dirty
-    ? `<button class="btn" type="button" data-act="finish" title="Finish: merge, stop, remove">${iconHTML('git-merge', 'sm')}Finish</button>`
-    : '';
-  const resBtn = laneHasResources(l)
-    ? `<button class="iconbtn" type="button" data-act="resources" title="Resources…" aria-label="Resources…">${iconHTML('sliders-horizontal')}</button>`
-    : '';
+  const parts = [runToggle];
+  if (stripPrefOn('test')) {
+    const testTitle = l.lastTest
+      ? `Test · last ${l.lastTest.ok ? 'passed' : 'failed'}`
+      : 'Run tests';
+    parts.push(`<button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>`);
+  }
+  if (stripPrefOn('services')) {
+    parts.push(`<button class="iconbtn" type="button" data-act="servicesMenu" aria-haspopup="menu" title="Open a service">${iconHTML('globe-simple')}${iconHTML('caret-down', 'sm')}</button>`);
+  }
+  if (stripPrefOn('frontendLinks')) parts.push(frontendLinkBtnsHTML(l));
+  if (stripPrefOn('terminal')) {
+    const logOpen = state.runLog?.laneIndex === l.index;
+    parts.push(`<button class="iconbtn${logOpen ? ' log-open' : ''}" type="button" data-act="logs" title="Terminal" aria-label="Terminal" aria-pressed="${logOpen ? 'true' : 'false'}">${iconHTML('terminal-window')}</button>`);
+  }
+  if (stripPrefOn('resources') && laneHasResources(l)) {
+    parts.push(`<button class="iconbtn" type="button" data-act="resources" title="Resources…" aria-label="Resources…">${iconHTML('sliders-horizontal')}</button>`);
+  }
+  if (stripPrefOn('finish') && !l.isPrimary && l.ahead && !l.dirty) {
+    parts.push(`<button class="iconbtn" type="button" data-act="finish" title="Finish: merge, stop, remove" aria-label="Finish">${iconHTML('git-merge')}</button>`);
+  }
+  if (stripPrefOn('dataMode') && !l.isPrimary && (l.dataMode === 'snapshot' || l.dataMode === 'shared' || !l.dataMode)) {
+    const dataTitle = l.dataMode === 'snapshot'
+      ? 'Snapshot data: seeds its own copy via services.*.snapshot before Start.'
+      : 'Shared data: local throwaway DBs shared across lanes — not staging or production.';
+    parts.push(`<span class="lane-fact data" title="${esc(dataTitle)}" aria-label="${l.dataMode === 'snapshot' ? 'Snapshot data' : 'Shared data'}">${iconHTML('database')}</span>`);
+  }
+  const overflow = laneRunOverflowItems(l);
+  if (overflow.length) {
+    parts.push(`<button class="iconbtn" type="button" data-act="runMore" aria-haspopup="menu" title="More" aria-label="More">${iconHTML('dots-three')}</button>`);
+  }
   return `<div class="lane-run">
-    ${runToggle}
-    <button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>
-    ${services}
-    ${logs}
-    ${resBtn}
-    ${dataIcon}
-    ${finish}
+    <div class="lane-run-acts">${parts.join('')}</div>
     ${laneResourceSetHTML(l)}
     ${laneNoticeHTML(l)}
   </div>`;
@@ -6170,6 +6260,7 @@ function openLaneCtxMenu(x, y, lane) {
     if (lane.running) add('Stop', () => handleAction('down', lane), { icon: 'stop' });
     else add('Start', () => handleAction('up', lane), { icon: 'play' });
     add('Terminal', () => handleAction('logs', lane), { icon: 'terminal-window' });
+    if (laneHasResources(lane)) add('Resources…', () => handleAction('resources', lane), { icon: 'sliders-horizontal' });
   }
   if (!lane.isPrimary) {
     if (lane.prepared === false) {
@@ -8894,6 +8985,17 @@ const SETTINGS_PAGES = {
       <div class="group-head">Git</div>
       <div class="list">
         ${settingsRow('warning-circle', 'Force push', '', 'Used after a rejected push and from Force push', optionGroup('forcePushMode', [['lease', 'With lease'], ['force', 'Force']], p.forcePushMode === 'force' ? 'force' : 'lease', { label: 'Force push' }), 'With lease rewrites origin but refuses if someone else moved it. Force overwrites origin even if it moved.')}
+      </div>
+      <div class="group-head">Lane run strip<small>Start stays on the strip. Off moves actions into ⋯. Frontend links and Data mode only hide.</small></div>
+      <div class="list col-pref-list">
+        ${settingsRow('play', 'Start / Stop', '', 'Always on the strip', '<span class="hint">Always</span>', 'Primary run control — not hideable.')}
+        ${normalizeLaneRunStrip(p.laneRunStrip).map((c) => {
+          const meta = LANE_RUN_STRIP_META[c.id] || { label: c.id, icon: 'list', tip: '' };
+          const offDetail = (c.id === 'dataMode' || c.id === 'frontendLinks') ? 'Hidden' : 'In ⋯';
+          const sw = `<button class="switch${c.on ? ' on' : ''}" type="button" role="switch" aria-checked="${c.on}" aria-label="Show ${esc(meta.label)} on the run strip" data-lane-run-strip="${c.id}"></button>`;
+          return settingsRow(meta.icon, meta.label, '', c.on ? 'On the strip' : offDetail, sw, meta.tip);
+        }).join('')}
+        ${settingsRow('arrow-counter-clockwise', 'Default strip', '', 'Start · Test · Services · ⋯', '<button class="btn" type="button" data-lane-run-strip-reset>Reset</button>', 'Restores Test and Services on the strip; Terminal, Resources, and Finish in ⋯.')}
       </div>
       <div class="group-head">Tabs</div>
       <div class="list">
@@ -11671,6 +11773,30 @@ function paintSettingsGraphPreview(root = el.settingsBody) {
   applyGraphColumnLayout(graph, cols, { widths: layout.widths, measure: true, headers: false });
 }
 
+function bindLaneRunStrip(root) {
+  const save = async (next) => {
+    const normalized = normalizeLaneRunStrip(next);
+    const cur = normalizeLaneRunStrip(state.prefs.laneRunStrip);
+    if (JSON.stringify(normalized) === JSON.stringify(cur)) return;
+    const top = el.settingsBody.scrollTop;
+    await setPref({ laneRunStrip: normalized }, false);
+    if (state.settings.open && state.settings.page === 'general') {
+      renderSettings();
+      el.settingsBody.scrollTop = top;
+    }
+  };
+  root.querySelectorAll('[data-lane-run-strip]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.laneRunStrip;
+      const on = btn.getAttribute('aria-checked') !== 'true';
+      save(setLaneRunStripOn(state.prefs.laneRunStrip, id, on)).catch(() => {});
+    });
+  });
+  root.querySelector('[data-lane-run-strip-reset]')?.addEventListener('click', () => {
+    save(defaultLaneRunStrip()).catch(() => {});
+  });
+}
+
 function bindGraphColumns(root) {
   const save = async (next) => {
     const normalized = normalizeGraphColumns(next);
@@ -12143,7 +12269,10 @@ function renderSettings() {
   if (page === 'agents' && state.agents) bindAgents(el.settingsBody);
   if (page === 'statistics') bindStats(el.settingsBody);
   if (page === 'setup') bindSetup(el.settingsBody);
-  if (page === 'general') paintFeedbackQueue(el.settingsBody.querySelector('[data-feedback-queue]'));
+  if (page === 'general') {
+    bindLaneRunStrip(el.settingsBody);
+    paintFeedbackQueue(el.settingsBody.querySelector('[data-feedback-queue]'));
+  }
   bindPrefs(el.settingsBody);
   bindUpdateAct(el.settingsBody);
   bindUpdateAct(el.settingsNav);

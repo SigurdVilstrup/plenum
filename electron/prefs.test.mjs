@@ -224,6 +224,28 @@ test('resourcesBudgetBytes and showLaneResources default and sanitize', () => {
   assert.equal(getPrefs(dir).showLaneResources, false);
 });
 
+test('laneRunStrip defaults to Option B and sanitizes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  const d = getPrefs(dir);
+  assert.equal(d.laneRunStrip.find((c) => c.id === 'test')?.on, true);
+  assert.equal(d.laneRunStrip.find((c) => c.id === 'services')?.on, true);
+  assert.equal(d.laneRunStrip.find((c) => c.id === 'terminal')?.on, false);
+  assert.equal(d.laneRunStrip.find((c) => c.id === 'finish')?.on, false);
+
+  const next = setPrefs({
+    laneRunStrip: [
+      { id: 'finish', on: true },
+      { id: 'bogus', on: true },
+      { id: 'test', on: false },
+    ],
+  }, dir);
+  assert.equal(next.laneRunStrip.find((c) => c.id === 'finish')?.on, true);
+  assert.equal(next.laneRunStrip.find((c) => c.id === 'test')?.on, false);
+  assert.equal(next.laneRunStrip.find((c) => c.id === 'services')?.on, true);
+  assert.ok(!next.laneRunStrip.some((c) => c.id === 'bogus'));
+  assert.equal(setPrefs({ laneRunStrip: 'nope' }, dir).laneRunStrip.find((c) => c.id === 'finish')?.on, true);
+});
+
 test('repoOverrides sanitizes statsGroups and preserves lanesFolder', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   const p1 = setPrefs({

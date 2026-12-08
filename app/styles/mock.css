@@ -1603,6 +1603,13 @@ a.iconbtn,
   min-height: 42px;
   box-sizing: content-box;
 }
+.lane-run-acts {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
 .lane-row.lane-row-two-line {
   align-items: start;
 }

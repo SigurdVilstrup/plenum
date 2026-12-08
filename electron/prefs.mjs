@@ -11,6 +11,7 @@ import {
   normalizeGraphRefPriority,
 } from './graph-ref-priority.mjs';
 import { DEFAULT_FAME_CATEGORIES, normalizeFameCategories } from './fame-categories.mjs';
+import { defaultLaneRunStrip, normalizeLaneRunStrip } from './lane-run-strip-pref.mjs';
 
 const TTL_MIN = 30_000;
 const TTL_MAX = 600_000;
@@ -52,6 +53,7 @@ export function defaultPrefs() {
     forcePushMode: 'lease',
     resourcesBudgetBytes: null,
     showLaneResources: false,
+    laneRunStrip: defaultLaneRunStrip(),
   };
 }
 
@@ -114,6 +116,7 @@ export function getPrefs(userDataDir) {
     legacyGraph ? defaultGraphColumns() : merged.graphColumns,
   );
   merged.graphRefPriority = normalizeGraphRefPriority(merged.graphRefPriority);
+  merged.laneRunStrip = normalizeLaneRunStrip(merged.laneRunStrip);
   if (legacyGraph || ver < PREFS_VERSION || !Array.isArray(raw.statsFameCategories)) {
     merged.version = PREFS_VERSION;
     write(merged, userDataDir);
@@ -181,6 +184,8 @@ function sanitize(partial) {
       if (Array.isArray(v)) out[k] = normalizeGraphColumns(v);
     } else if (k === 'graphRefPriority') {
       if (Array.isArray(v)) out[k] = normalizeGraphRefPriority(v);
+    } else if (k === 'laneRunStrip') {
+      if (Array.isArray(v)) out[k] = normalizeLaneRunStrip(v);
     } else if (k === 'statsFameCategories') {
       if (Array.isArray(v)) out[k] = normalizeFameCategories(v);
     } else if (k === 'resourcesBudgetBytes') {

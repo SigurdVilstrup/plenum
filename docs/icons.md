@@ -58,7 +58,9 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Test | `flask` | |
 | Terminal (lane run) | `terminal-window` | |
 | Services menu | `globe-simple` (+ `caret-down`) | |
+| Run strip overflow (⋯) | `dots-three` | Settings → General → Lane run strip moves off-strip actions here |
 | Open service URL | `arrow-square-out` | |
+| Frontend link on strip | `browser` | Optional per-frontend open buttons (Settings → Lane run strip) |
 | Service kind: frontend / backend | `browser` / `hard-drives` | Leading mark in the Services menu |
 | Reorder expose row | `arrow-up` / `arrow-down` | Settings → Lane |
 | Lane setup / Repair / doctor | `gear-six` | |
