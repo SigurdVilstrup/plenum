@@ -104,7 +104,7 @@ function parseWorktrees(text) {
     } else if ((line === 'prunable' || line.startsWith('prunable ')) && cur) {
       cur.prunable = true;
     } else if (line.startsWith('HEAD ') && cur) {
-      cur.head = line.slice(5);
+      cur.head = line.slice(5).trim();
     } else if (line.startsWith('branch ') && cur) {
       const ref = line.slice(7);
       cur.branch = ref.startsWith('refs/heads/') ? ref.slice(11) : ref;
@@ -881,15 +881,21 @@ async function historyBase(cwd, lanes, team, teamRef, { limit = 120, refSnap = n
     if (info.sha) localHeads.add(info.sha);
   }
 
-  const heads = new Set([...lanes.map((l) => l.head).filter(Boolean), ...localHeads]);
+  const heads = new Set([
+    ...lanes.map((l) => String(l.head || '').trim()).filter(Boolean),
+    ...localHeads,
+  ]);
   const laneBranches = new Set(lanes.map((l) => l.branch).filter(Boolean));
   const primaryBranch = lanes[0]?.branch;
   const rows = [];
+  const seen = new Set();
 
-  for (const record of raw.split('\x1e').filter(Boolean)) {
+  const pushRecord = (record) => {
     const parts = record.split('\x1f');
-    if (parts.length < 7) continue;
+    if (parts.length < 7) return;
     const [sha, parentsRaw, name, email, when, decoration, subject, body = ''] = parts;
+    if (!sha || seen.has(sha)) return;
+    seen.add(sha);
     const parents = parentsRaw ? parentsRaw.split(' ').filter(Boolean) : [];
     const who = classifyAuthorship(name, email, body);
     const refs = pills(decoration, team, primaryBranch, laneBranches);
@@ -913,6 +919,20 @@ async function historyBase(cwd, lanes, team, teamRef, { limit = 120, refSnap = n
       danger: false,
       refs,
     });
+  };
+
+  for (const record of raw.split('\x1e').filter(Boolean)) pushRecord(record);
+
+  // Lane HEADs can fall outside `log -n N --branches` (old tip, many newer commits
+  // elsewhere, or detached). Inject them so WIP edges / columns still resolve.
+  const missing = [...heads].filter((h) => h && !seen.has(h));
+  if (missing.length) {
+    const before = rows.length;
+    const extra = await git(['log', '--no-walk', `--pretty=format:${format}`, ...missing], cwd).catch(() => '');
+    for (const record of String(extra || '').split('\x1e').filter(Boolean)) pushRecord(record);
+    if (rows.length > before) {
+      rows.sort((a, b) => (b.at - a.at) || a.id.localeCompare(b.id));
+    }
   }
 
   const cols = assignColumns(rows.map((r) => ({ id: r.id, parents: r.parents })));
@@ -936,7 +956,8 @@ async function historyBase(cwd, lanes, team, teamRef, { limit = 120, refSnap = n
 function buildWipRows(lanes) {
   const wips = [];
   for (const lane of lanes) {
-    if (lane.dirty > 0 && lane.head) {
+    const head = String(lane.head || '').trim();
+    if (lane.dirty > 0 && head) {
       wips.push({
         id: `wip-${lane.index}`,
         lane: lane.index,
@@ -948,7 +969,7 @@ function buildWipRows(lanes) {
         tool: null,
         when: '',
         at: 0,
-        parents: [lane.head],
+        parents: [head],
         isWIP: true,
         isMerge: false,
         isTip: false,

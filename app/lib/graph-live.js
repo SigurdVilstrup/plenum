@@ -22,6 +22,10 @@ export function graphSvgWidth(root) {
 }
 
 const laneColor = (c) => `var(--lane-${c})`;
+/** WIP node + stem: warning for dirty worktrees, danger when Protected is dirty. */
+const wipStroke = (c) => (c?.danger
+  ? 'color-mix(in srgb, var(--danger) 65%, var(--ink-muted))'
+  : 'color-mix(in srgb, var(--warning) 65%, var(--ink-muted))');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
@@ -206,6 +210,12 @@ export function renderGraph(root, {
         const dash = c.isWIP || c.unpushed ? ' stroke-dasharray="3 3"' : '';
         if (p == null) {
           const dim = c.lane !== selectedLane ? ' dim' : '';
+          // WIP must never float: HEAD can sit outside the painted window.
+          if (c.isWIP) {
+            const stemTo = historyHasMore ? svgH : y(i) + ROW;
+            edges += `<path class="edge${dim}" d="M${x(gcol[i])} ${y(i)} V${stemTo}" stroke="${wipStroke(c)}"${dash}/>`;
+            return;
+          }
           if (!historyHasMore) return;
           // Continue past the last painted tip so load-older doesn't look cut off.
           edges += `<path class="edge${dim}" d="M${x(gcol[i])} ${y(i)} V${svgH}" stroke="${laneColor(c.lane)}"/>`;
@@ -213,7 +223,9 @@ export function renderGraph(root, {
         }
         const parent = commits[p];
         const dim = c.lane !== selectedLane && parent.lane !== selectedLane ? ' dim' : '';
-        const color = laneColor(c.lane === 0 && parent.lane !== 0 ? parent.lane : c.lane);
+        const color = c.isWIP
+          ? wipStroke(c)
+          : laneColor(c.lane === 0 && parent.lane !== 0 ? parent.lane : c.lane);
         const cx = x(gcol[i]);
         const px = x(gcol[p]);
         let d;
@@ -237,10 +249,7 @@ export function renderGraph(root, {
         edges += refStubSvg(cx, cy, { isCurrent: isCur, dim });
       }
       if (c.isWIP) {
-        const col = c.danger
-          ? 'color-mix(in srgb, var(--danger) 65%, var(--ink-muted))'
-          : 'color-mix(in srgb, var(--warning) 65%, var(--ink-muted))';
-        nodes += `<circle class="node wip${dim}" cx="${cx}" cy="${cy}" r="5" fill="var(--canvas)" stroke="${col}" stroke-width="1.5" stroke-dasharray="2.5 2"/>`;
+        nodes += `<circle class="node wip${dim}" cx="${cx}" cy="${cy}" r="5" fill="var(--canvas)" stroke="${wipStroke(c)}" stroke-width="1.5" stroke-dasharray="2.5 2"/>`;
       } else if (isCur) {
         nodes += currentTargetNodeSvg(cx, cy);
       } else if (c.isMerge) {

@@ -461,6 +461,35 @@ test('baselines: configured tips give per-branch ahead/behind', async () => {
   }
 });
 
+test('loadBoard: injects a lane HEAD that fell outside the history window so WIP can parent it', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-wip-head-'));
+  const wt = path.join(os.tmpdir(), `plenum-wip-head-wt-${Date.now()}`);
+  try {
+    git(['init', '-b', 'main'], root);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'hello');
+    git(['add', 'README'], root);
+    git(['commit', '-m', 'init'], root);
+    git(['worktree', 'add', '-b', 'feat/stale', wt], root);
+    git(['commit', '--allow-empty', '-m', 'stale tip'], wt);
+    const staleHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8' }).trim();
+    fs.writeFileSync(path.join(wt, 'dirty.txt'), 'wip');
+    // Flood main with newer commits so a small -n window drops the stale tip.
+    for (let i = 0; i < 60; i++) {
+      git(['commit', '--allow-empty', '-m', `main ${i}`], root);
+    }
+    const board = await loadBoard(root, { historyLimit: 50 });
+    assert.ok(board.commits.some((c) => c.id === staleHead), 'stale lane HEAD is injected');
+    const wip = board.commits.find((c) => c.isWIP && c.parents?.[0] === staleHead);
+    assert.ok(wip, 'WIP parents the injected HEAD');
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('loadBoard: historyHasMore tracks local branches, not remote-tracking noise', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-'));
   const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-bare-'));

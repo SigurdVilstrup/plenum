@@ -31,6 +31,75 @@ test('graphColumns: WIP on an up-to-date tip stays straight; diverged base moves
   assert.deepEqual(graphColumns([wip, m, a, b]), [1, 0, 0, 0]);
 });
 
+test('renderGraph draws a warning-coloured dashed WIP stem to its parent', async () => {
+  const { renderGraph } = await import('./graph-live.js');
+  const rowsEl = { innerHTML: '', scrollTop: 0, querySelectorAll: () => [] };
+  const root = { querySelector: () => rowsEl };
+  renderGraph(root, {
+    commits: [
+      { id: 'wip-1', lane: 1, isWIP: true, parents: ['feat'], dirtyCount: 2 },
+      {
+        id: 'feat',
+        lane: 1,
+        parents: ['base'],
+        subject: 'feat tip',
+        author: 'Ada',
+        email: 'a@a',
+        when: '1m',
+        refs: [{ name: 'feat/x', worktree: true }],
+        isTip: true,
+      },
+      {
+        id: 'base',
+        lane: 0,
+        parents: [],
+        subject: 'base',
+        author: 'Ada',
+        email: 'a@a',
+        when: '2m',
+        refs: [],
+      },
+    ],
+    selectedLane: 1,
+    currentHead: 'feat',
+    currentBranch: 'feat/x',
+  });
+  assert.match(
+    rowsEl.innerHTML,
+    /stroke="color-mix\(in srgb, var\(--warning\) 65%, var\(--ink-muted\)\)" stroke-dasharray="3 3"/,
+  );
+  assert.match(rowsEl.innerHTML, /d="M38 15 V45"/);
+});
+
+test('renderGraph keeps a dashed WIP stem when the parent HEAD is outside the window', async () => {
+  const { renderGraph } = await import('./graph-live.js');
+  const rowsEl = { innerHTML: '', scrollTop: 0, querySelectorAll: () => [] };
+  const root = { querySelector: () => rowsEl };
+  renderGraph(root, {
+    commits: [
+      { id: 'wip-2', lane: 2, isWIP: true, parents: ['missing-head'], dirtyCount: 1 },
+      {
+        id: 'other',
+        lane: 0,
+        parents: [],
+        subject: 'other tip',
+        author: 'Ada',
+        email: 'a@a',
+        when: '1m',
+        refs: [{ name: 'main', primary: true }],
+        isTip: true,
+      },
+    ],
+    selectedLane: 2,
+    historyHasMore: false,
+  });
+  assert.match(
+    rowsEl.innerHTML,
+    /class="edge" d="M62 15 V45" stroke="color-mix\(in srgb, var\(--warning\) 65%, var\(--ink-muted\)\)" stroke-dasharray="3 3"/,
+  );
+  assert.match(rowsEl.innerHTML, /class="node wip"/);
+});
+
 test('renderGraph and renderLinearHistory order pills by refPriority', async () => {
   const { renderGraph, renderLinearHistory } = await import('./graph-live.js');
   const makeRoot = () => {
