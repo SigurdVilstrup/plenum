@@ -94,8 +94,9 @@ function runAsync(files, concurrency, label) {
 
 const unitC = Math.min(8, Math.max(2, cpus));
 // Keep integration cooler when overlapping with unit (machine load / port pressure).
+// Cap at 2 under overlap — Mac release runners flake when 3 unit + 4 integration share a small host.
 const intCAlone = Math.min(8, Math.max(4, cpus));
-const intCWithUnit = Math.min(4, intCAlone);
+const intCWithUnit = Math.min(2, intCAlone);
 
 let status = 0;
 if (suite === 'unit') {
