@@ -345,12 +345,15 @@ test('heartbeat: a long step keeps the claim; a live holder that stopped beating
     other = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'], env: process.env });
     let out = '';
     other.stdout.on('data', (d) => { out += d; });
+    // Attach exit before awaiting anything else — if the child finishes during `mine`, a late
+    // listener never fires and the runner cancels with "event loop has already resolved".
+    const otherDone = new Promise((r) => other.on('exit', r));
     const holders = [];
     const watch = (async () => { while (!done) { const st = reg(f).reconcile; if (st && holders.at(-1) !== st.lockedBy) holders.push(st.lockedBy); await sleep(30); } })();
     const res = await mine;
     done = true;
     await watch;
-    assert.equal(await new Promise((r) => other.on('exit', r)), 0);
+    assert.equal(await otherDone, 0);
     other = null;
     assert.deepEqual(res.steps.map((s) => s.state), ['done', 'done']);
     assert.deepEqual(JSON.parse(out), [], 'the other process waited and found nothing to do');
