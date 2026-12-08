@@ -289,7 +289,7 @@ test('sampleUsage resolves shared, baseline, lane, and legacy lanes without doub
   ].join('\n');
 
   const res = await sampleUsage(root, { psText, budgetBytes: 1024 * 1024 * 1024 });
-  assert.equal(res.instances.length, 4);
+  assert.equal(res.instances.length, 5);
 
   const byRes = new Map(res.instances.map((i) => [i.key, i]));
   assert.equal(byRes.get(supervisor.instanceKey(root, 'db')).lane, null);
@@ -306,6 +306,15 @@ test('sampleUsage resolves shared, baseline, lane, and legacy lanes without doub
   assert.equal(byRes.get(supervisor.instanceKey(alpha, 'web')).lane, 'feat/alpha');
   assert.equal(byRes.get(supervisor.instanceKey(alpha, 'web')).rssBytes, 4000 * 1024);
 
+  const legacy = byRes.get(`__run__:${beta}`);
+  assert.ok(legacy);
+  assert.equal(legacy.resource, 'run');
+  assert.equal(legacy.lane, 'feat/beta');
+  assert.equal(legacy.shared, false);
+  assert.equal(legacy.rssBytes, 6500 * 1024);
+  assert.equal(legacy.cpuPercent, 2.4);
+  assert.ok(legacy.uptimeMs >= 1000);
+
   assert.deepEqual(
     res.lanes.map((l) => ({ lane: l.lane, rssBytes: l.rssBytes })),
     [
@@ -315,4 +324,60 @@ test('sampleUsage resolves shared, baseline, lane, and legacy lanes without doub
   );
   // Total = 1500 + 2000 + 4000 + 4000 + 6500 = 18000 KiB
   assert.equal(res.totalRssBytes, 18000 * 1024);
+  assert.equal(
+    res.instances.reduce((n, i) => n + i.rssBytes, 0),
+    res.totalRssBytes,
+  );
+});
+
+test('sampleUsage lists legacy shared Infrastructure and run lanes as instances', async () => {
+  const { root, worktrees } = makeTempGitRepo({ branches: ['feat/alpha'] });
+  const alpha = worktrees['feat/alpha'];
+  const now = Date.now();
+
+  writeRegistry(root, {
+    shared: {
+      pid: 100,
+      startedAt: now - 8000,
+      command: 'docker compose up',
+      state: 'ready',
+      ready: true,
+    },
+    lanes: {
+      [alpha]: { pid: 200, startedAt: now - 3000, command: 'npm run dev' },
+    },
+  });
+
+  const psText = [
+    '  100     1  2000  0.5',
+    '  101   100  1000  0.1',
+    '  200     1  4000  1.2',
+    '  201   200  1500  0.3',
+  ].join('\n');
+
+  const res = await sampleUsage(root, { psText, budgetBytes: 1024 * 1024 * 1024 });
+  assert.equal(res.instances.length, 2);
+
+  const shared = res.instances.find((i) => i.key === '__shared__');
+  assert.ok(shared);
+  assert.equal(shared.resource, 'Infrastructure');
+  assert.equal(shared.shared, true);
+  assert.equal(shared.lane, null);
+  assert.equal(shared.rssBytes, 3000 * 1024);
+  assert.equal(shared.cpuPercent, 0.6);
+  assert.ok(shared.uptimeMs >= 8000);
+
+  const run = res.instances.find((i) => i.key === `__run__:${alpha}`);
+  assert.ok(run);
+  assert.equal(run.resource, 'run');
+  assert.equal(run.lane, 'feat/alpha');
+  assert.equal(run.rssBytes, 5500 * 1024);
+  assert.equal(run.cpuPercent, 1.5);
+  assert.ok(run.uptimeMs >= 3000);
+
+  assert.equal(res.totalRssBytes, 8500 * 1024);
+  assert.equal(
+    res.instances.reduce((n, i) => n + i.rssBytes, 0),
+    res.totalRssBytes,
+  );
 });

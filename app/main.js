@@ -10546,7 +10546,12 @@ function resourcesContentHTML() {
 
   const protName = (state.repoBoards.get(tab.path) || state.board)?.lanes?.find((l) => l.isPrimary)?.name;
   const rows = vm.instances.map((inst) => {
-    const ic = resourceIcon(icons[inst.resource]);
+    // Legacy shared / run have no palette entry; keep their board icons here.
+    const ic = inst.resource === 'Infrastructure'
+      ? 'plugs-connected'
+      : inst.resource === 'run'
+        ? 'terminal-window'
+        : resourceIcon(icons[inst.resource]);
     // A heavy lane-owned service gets a next step; Protected's, shared ones and the shared backend only the share.
     const heavyTip = `Uses ${Math.round(inst.budgetPercent)}% of the budget.${inst.lane && !inst.shared && inst.lane !== protName ? ' Does it need its own backend? Use Resources… on this lane.' : ''}`;
     const heavyBadge = inst.heavy

@@ -77,6 +77,8 @@ function addPids(targetSet, pids, rows) {
 
 /**
  * Sample RSS, CPU%, and uptime across all running registered instances and legacy lanes for `root`.
+ * Legacy `shared` and `run` process trees are included as instances (Infrastructure / run) so the
+ * Resources page never shows a memory total with an empty service list.
  * Runs a single `ps` snapshot per call and deduplicates PIDs when computing `totalRssBytes`.
  */
 export async function sampleUsage(root, opts = {}) {
@@ -179,19 +181,67 @@ export async function sampleUsage(root, opts = {}) {
     const pid = Number(row?.pid);
     if (!Number.isInteger(pid) || pid <= 1 || !rows.has(pid)) continue;
     const treePids = collectTreeFromMap(pid, byParent);
-    addPids(allPids, treePids, rows);
+    let rssBytes = 0;
+    let cpuSum = 0;
+    for (const p of treePids) {
+      const proc = rows.get(p);
+      if (!proc) continue;
+      rssBytes += proc.rssBytes;
+      cpuSum += proc.cpuPercent;
+      allPids.add(p);
+    }
     let set = lanePids.get(owner);
     if (!set) {
       set = new Set();
       lanePids.set(owner, set);
     }
     addPids(set, treePids, rows);
+
+    // Legacy `run` trees are not resource instances; still surface them on Resources.
+    const wt = treeByPath.get(owner);
+    const startedAt = Number(row.startedAt);
+    const uptimeMs = Number.isFinite(startedAt) && startedAt > 0 ? Math.max(0, at - startedAt) : 0;
+    instances.push({
+      key: `__run__:${owner}`,
+      resource: 'run',
+      owner,
+      lane: wt ? wt.lane : path.basename(owner),
+      startedBy: 'plenum',
+      shared: false,
+      pid,
+      rssBytes,
+      cpuPercent: Math.round(cpuSum * 10) / 10,
+      uptimeMs,
+    });
   }
 
   const sharedProc = getProc(top, 'shared');
   const sharedPid = Number(sharedProc?.pid);
   if (Number.isInteger(sharedPid) && sharedPid > 1 && rows.has(sharedPid) && !allPids.has(sharedPid)) {
-    addPids(allPids, collectTreeFromMap(sharedPid, byParent), rows);
+    const treePids = collectTreeFromMap(sharedPid, byParent);
+    let rssBytes = 0;
+    let cpuSum = 0;
+    for (const p of treePids) {
+      const proc = rows.get(p);
+      if (!proc) continue;
+      rssBytes += proc.rssBytes;
+      cpuSum += proc.cpuPercent;
+      allPids.add(p);
+    }
+    const startedAt = Number(sharedProc.startedAt);
+    const uptimeMs = Number.isFinite(startedAt) && startedAt > 0 ? Math.max(0, at - startedAt) : 0;
+    instances.push({
+      key: '__shared__',
+      resource: 'Infrastructure',
+      owner: top,
+      lane: null,
+      startedBy: 'plenum',
+      shared: true,
+      pid: sharedPid,
+      rssBytes,
+      cpuPercent: Math.round(cpuSum * 10) / 10,
+      uptimeMs,
+    });
   }
 
   let totalRssBytes = 0;
