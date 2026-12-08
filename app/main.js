@@ -22,7 +22,15 @@ import {
   laneCommitDraft,
   setLaneCommitDraft,
   putLaneView,
-} from './lib/lane-views.js';import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-pane.js';
+} from './lib/lane-views.js';
+import {
+  HISTORY_PAGE,
+  HISTORY_HARD_CAP,
+  nextHistoryLimit,
+  canAutoLoadOlder,
+  shouldShowLoadOlderControl,
+} from './lib/load-older.js';
+import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-pane.js';
 import { groupBranchesByPrefix } from './lib/branch-folders.js';
 import { startTour } from './lib/tour.js';
 import { createLaneTerm } from './lib/lane-term.js';
@@ -987,6 +995,7 @@ function resetViewChrome({ preserveDom = false } = {}) {
   state.collapsedDirs = new Set();
   state.commitDraft = '';
   state.historyLimit = chrome.historyLimit;
+  olderAutoArmed = true;
   state.branchesOpen = chrome.branchesOpen;
   state.conflictRoot = null;
   state.changesPaintKey = '';
@@ -1012,6 +1021,8 @@ function restoreViewChrome(entry) {
   // Keep map entry aligned with live slice after restore.
   syncSelectedIntoLaneViews(state);
   state.historyLimit = chrome.historyLimit || 120;
+  // Soft cap still blocks auto when this tab already grew; re-arm for a fresh window.
+  olderAutoArmed = true;
   state.branchesOpen = chrome.branchesOpen !== false;
   state.conflictRoot = chrome.conflictRoot || null;
   state.changesPaintKey = '';
@@ -1545,6 +1556,8 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
 let olderObserver = null;
 let olderScrollBound = null;
 let olderRetryTimer = null;
+/** One silent auto page per continuous foot intersection; button when false. */
+let olderAutoArmed = true;
 let olderFailStreak = 0;
 /** Overlay a thin scrollbar — no reserved gutter; only while scrolling. */
 function bindOverlayScrollThumb(scroller, host, thumbClass) {
@@ -1616,12 +1629,26 @@ function detachOlderSentinel() {
   }
 }
 
-function scheduleOlderRetry(ms = 250, { afterFail = false } = {}) {
+function olderGateOpts() {
+  return {
+    historyHasMore: Boolean(state.board?.historyHasMore),
+    loadingOlder: Boolean(state.loadingOlder),
+    historyLimit: state.historyLimit || HISTORY_PAGE,
+    autoArmed: olderAutoArmed,
+  };
+}
+
+function scheduleOlderRetry(ms = 250, { afterFail = false, force = false } = {}) {
   if (olderRetryTimer) return;
   if (afterFail && olderFailStreak >= 5) return;
   olderRetryTimer = setTimeout(() => {
     olderRetryTimer = null;
-    loadOlderHistory();
+    if (force) {
+      loadOlderHistory({ force: true });
+      return;
+    }
+    // Silent retries never climb past the soft gate while paused.
+    if (canAutoLoadOlder(olderGateOpts())) loadOlderHistory();
   }, ms);
 }
 
@@ -1641,32 +1668,53 @@ function attachOlderSentinel(rowsEl) {
     return;
   }
 
-  const foot = document.createElement('div');
+  const gate = olderGateOpts();
+  const showControl = shouldShowLoadOlderControl(gate);
+  const foot = showControl ? document.createElement('button') : document.createElement('div');
   foot.className = 'load-older';
   foot.dataset.loadOlder = '1';
   foot.setAttribute('aria-live', 'polite');
-  // Keep a real node so the sentinel has layout; empty flex boxes can miss IO in Electron.
-  foot.innerHTML = state.loadingOlder
-    ? `<i class="spinner btn-spin" aria-hidden="true"></i><span>Loading older…</span>`
-    : '<span class="sr-only">Load older commits</span>';
+  if (showControl) {
+    foot.type = 'button';
+    foot.setAttribute('aria-label', 'Load older commits');
+    foot.innerHTML = state.loadingOlder
+      ? `<i class="spinner btn-spin" aria-hidden="true"></i><span>Loading older…</span>`
+      : '<span>Load older</span>';
+    foot.addEventListener('click', (e) => {
+      e.preventDefault();
+      loadOlderHistory({ force: true });
+    });
+  } else {
+    // Keep a real node so the sentinel has layout; empty flex boxes can miss IO in Electron.
+    foot.innerHTML = state.loadingOlder
+      ? `<i class="spinner btn-spin" aria-hidden="true"></i><span>Loading older…</span>`
+      : '<span class="sr-only">Load older commits</span>';
+  }
   rowsEl.appendChild(foot);
 
-  const tryLoad = () => {
-    if (nearOlderBottom(rowsEl)) loadOlderHistory();
+  const tryAuto = () => {
+    if (!nearOlderBottom(rowsEl)) return;
+    if (canAutoLoadOlder(olderGateOpts())) loadOlderHistory();
   };
 
   // rootMargin pulls the trigger early so the last rows aren't a dead zone.
   olderObserver = new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting)) loadOlderHistory();
+    const hit = entries.some((e) => e.isIntersecting);
+    if (!hit) {
+      // Foot left the viewport — arm one more silent page when it returns (soft cap still applies).
+      olderAutoArmed = true;
+      return;
+    }
+    if (canAutoLoadOlder(olderGateOpts())) loadOlderHistory();
   }, { root: rowsEl, rootMargin: '0px 0px 96px 0px', threshold: 0 });
   olderObserver.observe(foot);
 
   // Backup: IO does not re-fire if the foot stays intersecting after a failed/busy attempt.
-  const onScroll = () => tryLoad();
+  const onScroll = () => tryAuto();
   rowsEl.addEventListener('scroll', onScroll, { passive: true });
   olderScrollBound = { el: rowsEl, fn: onScroll };
 
-  requestAnimationFrame(tryLoad);
+  if (!showControl) requestAnimationFrame(tryAuto);
 }
 
 let tabDragId = null;
@@ -6727,6 +6775,7 @@ api?.onTerm?.((kind, p) => {
     return;
   }
   if (kind === 'data') {
+    if (v.paused || el.runLog?.hidden) return;
     if (v.pending) { v.pending.push(p); return; }
     if (!v.owned) { attachTerm(v.laneIndex).catch(() => {}); return; }
     if (p.offset <= v.offset) return;
@@ -6770,7 +6819,9 @@ function closeRunLog() {
     clearInterval(runLogTimer);
     runLogTimer = null;
   }
-  // Keep the xterm alive; only hide the drawer. Focus goes back to the board.
+  // Keep the xterm host; stop parsing/blinking until the drawer opens again.
+  if (termView) termView.paused = true;
+  laneTerm?.setPaused?.(true);
   if (el.runLog) {
     if (el.runLog.contains(document.activeElement)) document.activeElement.blur();
     el.runLog.hidden = true;
@@ -6797,9 +6848,21 @@ function openRunLog(laneIndex, opts = {}) {
   if (!el.runLog) return;
   el.runLog.hidden = false;
   ensureRunLogShell();
-  if (setupMode || !termView || termView.laneIndex !== idx || termView.root !== state.board?.root) {
-    attachTerm(idx).catch(() => {});
+  // Re-attach after a pause so PTY offset / scrollback stay honest (writes were dropped).
+  // Keep pause until attach/refit so stray term.data cannot hit the pre-reset xterm.
+  const needAttach = setupMode
+    || !termView
+    || termView.paused
+    || termView.laneIndex !== idx
+    || termView.root !== state.board?.root;
+  if (needAttach) {
+    attachTerm(idx).then(() => {
+      if (termView) termView.paused = false;
+      laneTerm?.setPaused?.(false);
+    }).catch(() => {});
   } else {
+    if (termView) termView.paused = false;
+    laneTerm?.setPaused?.(false);
     requestAnimationFrame(() => laneTerm?.refit());
   }
   if (runLogTimer) clearInterval(runLogTimer);
@@ -10488,6 +10551,56 @@ if (typeof document !== 'undefined') {
   syncHiddenChrome();
 }
 
+function patchPanelUsage(root, data) {
+  if (!el.panel || state.board?.root !== root || state.settings.open || state.branchOverview.open || state.cleanup.open) {
+    return false;
+  }
+  const b = state.board;
+  if (!b) return false;
+  let touched = false;
+  for (const row of el.panel.querySelectorAll('.lane-row[data-lane]')) {
+    const idx = Number(row.getAttribute('data-lane'));
+    if (!Number.isFinite(idx)) continue;
+    const lane = b.lanes?.find((l) => l.index === idx);
+    if (!lane) continue;
+    const html = laneMemBadgeHTML(laneUsageFor(data, lane));
+    const existing = row.querySelector('[data-lane-mem]');
+    const host = row.querySelector('.lane-main');
+    if (!host) continue;
+    if (html) {
+      if (existing) {
+        if (existing.outerHTML !== html) {
+          existing.outerHTML = html;
+          touched = true;
+        }
+      } else {
+        host.insertAdjacentHTML('beforeend', html);
+        touched = true;
+      }
+    } else if (existing) {
+      existing.remove();
+      touched = true;
+    }
+  }
+  const footWant = panelUsageFootHTML(b);
+  const footHave = el.panel.querySelector('[data-panel-usage-total]');
+  if (footWant) {
+    if (footHave) {
+      if (footHave.outerHTML !== footWant.trim()) {
+        footHave.outerHTML = footWant;
+        touched = true;
+      }
+    } else {
+      // First time showing the foot — need a full panel paint for placement.
+      return false;
+    }
+  } else if (footHave) {
+    footHave.remove();
+    touched = true;
+  }
+  return touched || Boolean(el.panel.querySelector('[data-lane-mem], [data-panel-usage-total]'));
+}
+
 async function loadBoardUsage(root) {
   if (!api || !root || !state.prefs.showLaneResources) return;
   try {
@@ -10495,7 +10608,7 @@ async function loadBoardUsage(root) {
     if (!data) return;
     state.laneUsageByRoot.set(root, data);
     if (state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
-      paintPanel();
+      if (!patchPanelUsage(root, data)) paintPanel();
     }
   } catch { /* quiet */ }
 }
@@ -12798,17 +12911,20 @@ async function refresh({ loud = false } = {}) {
   });
 }
 
-async function loadOlderHistory() {
+async function loadOlderHistory({ force = false } = {}) {
   if (!state.board?.historyHasMore || state.loadingOlder) return;
+  if (!force && !canAutoLoadOlder(olderGateOpts())) return;
   const tabId = beginOp('history');
   if (!tabId) {
     // Tab busy with another op — IO won't re-fire while the foot stays on screen.
-    scheduleOlderRetry(250);
+    scheduleOlderRetry(250, { force });
     return;
   }
   const root = state.board.root;
-  const next = Math.min(5000, (state.historyLimit || 120) + 120);
+  const next = nextHistoryLimit(state.historyLimit || HISTORY_PAGE, { hardCap: HISTORY_HARD_CAP });
   state.historyLimit = next;
+  // Disarm before loadingOlder so a mid-flight graph paint keeps a real button.
+  if (!force) olderAutoArmed = false;
   state.loadingOlder = true;
   if (olderRetryTimer) {
     clearTimeout(olderRetryTimer);
@@ -12817,6 +12933,7 @@ async function loadOlderHistory() {
   const foot = el.graph.querySelector('[data-load-older]');
   if (foot) {
     foot.setAttribute('aria-busy', 'true');
+    if (foot.tagName === 'BUTTON') foot.disabled = true;
     foot.innerHTML = `<i class="spinner btn-spin" aria-hidden="true"></i><span>Loading older…</span>`;
   }
   let board = null;
@@ -12833,17 +12950,18 @@ async function loadOlderHistory() {
   }
   if (board) {
     olderFailStreak = 0;
+    // Explicit clicks stay paused so unbounded auto never resumes after a button press.
+    if (force) olderAutoArmed = false;
     settleBoard(tabId, root, board);
   } else {
     olderFailStreak += 1;
     // Revert optimistic bump so the next attempt asks for the same window.
-    state.historyLimit = Math.max(120, next - 120);
-    const idle = el.graph.querySelector('[data-load-older]');
-    if (idle) {
-      idle.removeAttribute('aria-busy');
-      idle.innerHTML = '<span class="sr-only">Load older commits</span>';
-    }
-    scheduleOlderRetry(600, { afterFail: true });
+    state.historyLimit = Math.max(HISTORY_PAGE, next - HISTORY_PAGE);
+    if (!force) olderAutoArmed = true;
+    // Rebuild the foot so a demoted/div spinner cannot leave a dead click target.
+    const rowsEl = el.graph?.querySelector('.rows');
+    if (rowsEl) attachOlderSentinel(rowsEl);
+    if (!force) scheduleOlderRetry(600, { afterFail: true });
   }
 }
 

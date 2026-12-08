@@ -2919,6 +2919,17 @@ body.is-row-resizing * {
   padding-left: calc(var(--graph-pad-l, 12px) + var(--graph-labels-w, 148px) + var(--graph-col-gap, 8px) + var(--graph-svg-w, 136px));
   padding-right: 16px;
 }
+.window.app button.load-older {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font: inherit;
+  cursor: pointer;
+}
+.window.app button.load-older:hover {
+  color: var(--ink-muted);
+}
 .window.app .load-older[aria-busy="true"] {
   color: var(--ink-muted);
 }

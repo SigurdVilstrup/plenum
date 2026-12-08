@@ -134,11 +134,12 @@ export function createLaneTerm(host, { onInput, onResize, onOpenLink }) {
   const mo = new MutationObserver(retheme);
   // applyTheme / applyPrefs set these on <html>; system dark-mode flips land here too.
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-chroma', 'data-font'] });
+  let paused = false;
   const syncCursorBlink = () => {
-    // Blinking cursor schedules paints forever; stop when the window is hidden or
-    // the user asked for reduced motion.
+    // Blinking cursor schedules paints forever; stop when the window/drawer is
+    // hidden or the user asked for reduced motion.
     const hide = typeof document !== 'undefined' && document.hidden;
-    term.options.cursorBlink = !reduced.matches && !hide;
+    term.options.cursorBlink = !reduced.matches && !hide && !paused;
   };
   reduced.addEventListener('change', syncCursorBlink);
   if (typeof document !== 'undefined') {
@@ -150,6 +151,10 @@ export function createLaneTerm(host, { onInput, onResize, onOpenLink }) {
     term,
     refit,
     syncCursorBlink,
+    setPaused(next) {
+      paused = Boolean(next);
+      syncCursorBlink();
+    },
     /** Wipe screen + scrollback and set input mode for the lane being shown. */
     reset({ input }) {
       term.reset();
@@ -157,7 +162,10 @@ export function createLaneTerm(host, { onInput, onResize, onOpenLink }) {
       // Output-only view: hide the cursor so it doesn't read as a prompt.
       if (!input) term.write('\u001b[?25l');
     },
-    write: (d) => term.write(d),
+    write: (d) => {
+      if (paused) return;
+      term.write(d);
+    },
     hasFocus: () => host.contains(document.activeElement),
     selection: () => term.getSelection(),
     paste: (text) => term.paste(text),
