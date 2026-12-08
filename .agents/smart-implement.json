@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "branch": "new",
+  "worktree": "new",
+  "gates": "off",
+  "compareProducts": 3,
+  "agents": {
+    "model": "inherit",
+    "researcher": "inline",
+    "ui": { "enabled": true },
+    "ux": { "enabled": true },
+    "tech": { "enabled": true },
+    "security": { "mode": "auto" }
+  }
+}
