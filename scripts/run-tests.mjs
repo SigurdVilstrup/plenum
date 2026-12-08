@@ -34,6 +34,7 @@ const UNIT = [
   'bin/*.test.mjs',
   'app/lib/*.test.mjs',
   '.agents/skills/plenum-release/scripts/*.test.mjs',
+  'scripts/dev-port.test.mjs',
   'scripts/e2e/lib.test.mjs',
   'scripts/e2e/report.test.mjs',
 ];

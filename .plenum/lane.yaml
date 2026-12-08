@@ -1,9 +1,11 @@
 version: 1
 setup: "npm install"
-run: "npm run dev"
+run: "npm run dev -- --port {port.web}"
+ready: "http://localhost:{port.web}/"
 test: "npm test"
 env:
   copy:
 ports:
   offset: 100
   expose:
+    web: 5173
