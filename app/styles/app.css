@@ -298,7 +298,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   padding: 8px 10px;
   border-radius: 6px;
   font: inherit;
-  cursor: pointer;
+  cursor: default;
 }
 
 .palette .item.active,
@@ -538,7 +538,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   font-size: 13px;
   color: var(--ink);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   border-radius: var(--radius-md);
 }
 
@@ -569,7 +569,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   border-radius: 4px;
   background: none;
   color: var(--ink-tertiary);
-  cursor: pointer;
+  cursor: default;
   opacity: 0;
 }
 
@@ -657,7 +657,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   font-size: 13px;
   color: var(--ink);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 
 .gh-row:last-child {
@@ -1230,7 +1230,7 @@ button.env-link {
   font: inherit;
   font-size: 12px;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 
 .rename-pop .rename-pick-image:hover {
@@ -1285,7 +1285,7 @@ button.env-link {
   border-radius: 8px;
   background: var(--surface-2);
   color: var(--ink-subtle);
-  cursor: pointer;
+  cursor: default;
   min-width: 0;
 }
 
@@ -1359,7 +1359,7 @@ button.env-link {
   padding: 7px 10px;
   border-radius: 6px;
   font: inherit;
-  cursor: pointer;
+  cursor: default;
 }
 
 .ctx-menu button .icon,
@@ -1460,7 +1460,7 @@ button.env-link {
   font: inherit;
   font-size: 12px;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   outline: none;
   box-shadow: none;
   transition: border-color 120ms ease;
@@ -1524,7 +1524,7 @@ button.env-link {
   border-radius: inherit;
   padding: 0;
   opacity: 0;
-  cursor: pointer;
+  cursor: default;
 }
 .pl-select.is-ghost .pl-select-trigger:hover,
 .pl-select.is-ghost .pl-select-trigger:focus-visible,
@@ -1557,7 +1557,7 @@ button.env-link {
   font: inherit;
   font-size: 12px;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 .pl-select-option.mono,
 .pl-select-option .pl-select-option-label {
@@ -2555,15 +2555,13 @@ body.is-row-resizing * {
   min-height: 24px;
   padding: 4px 12px 4px 12px;
   border-radius: 0;
-  /* #160 left-click is inert; default cursor so double-click checkout reads clearly */
+  /* #160 left-click is inert; keep the arrow even while dragging to rebase */
   cursor: default;
 }
-.window.app .panel .branch-row[draggable="true"] {
-  cursor: grab;
-}
+.window.app .panel .branch-row[draggable="true"],
 .window.app .panel .branch-row[draggable="true"]:active,
 .window.app .panel .branch-row.is-dragging {
-  cursor: grabbing;
+  cursor: default;
 }
 .window.app .panel .branch-row.drop-target {
   background: color-mix(in srgb, var(--primary) 18%, var(--surface-2));
@@ -2960,7 +2958,7 @@ body.is-row-resizing * {
 .window.app .body.is-busy .changes .fx-folder,
 .window.app .body.is-busy .changes .fx-stage-act,
 .window.app .body.is-busy .changes button {
-  cursor: pointer;
+  cursor: default;
 }
 .window.app .panel.is-refreshing {
   cursor: progress;
@@ -3043,7 +3041,7 @@ body.is-row-resizing * {
   padding: 0 5px;
   border-radius: var(--radius-sm);
   color: var(--ink-tertiary);
-  cursor: pointer;
+  cursor: default;
 }
 .window.app .panel .branch-vs-wrap:hover,
 .window.app .panel .branch-vs-wrap:focus-within {

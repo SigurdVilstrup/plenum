@@ -164,7 +164,7 @@
   color: var(--ink-subtle);
   font: inherit;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
 }
 
 .bo-tab.on {
@@ -263,7 +263,7 @@
   background: transparent;
   color: var(--ink);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 
 .bo-file:first-child {

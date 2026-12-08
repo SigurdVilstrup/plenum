@@ -294,7 +294,7 @@ html[data-font='ibm-plex'] {
   color: var(--ink);
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
   box-shadow: none;
 }
 .theme-grid .theme-card:hover {
@@ -344,8 +344,9 @@ select {
   color: inherit;
 }
 
+/* Arrow by default — pointer only on real links / rare CTAs, not every button. */
 button {
-  cursor: pointer;
+  cursor: default;
 }
 
 a:focus-visible,
@@ -1013,7 +1014,7 @@ a.iconbtn,
 .fx-folder {
   color: var(--ink-subtle);
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
 }
 
 .fx-folder:hover {
@@ -1043,7 +1044,7 @@ a.iconbtn,
   color: var(--ink-subtle);
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
 }
 
 .fx-folder-row:hover,
@@ -1057,7 +1058,7 @@ a.iconbtn,
   border: 0;
   background: transparent;
   color: inherit;
-  cursor: pointer;
+  cursor: default;
 }
 
 .fx-folder-toggle .caret { width: 12px; height: 12px; }
@@ -1078,7 +1079,7 @@ a.iconbtn,
 }
 
 .fx-file {
-  cursor: pointer;
+  cursor: default;
   transition: background 100ms ease;
 }
 
@@ -1264,7 +1265,7 @@ a.iconbtn,
   font-weight: 600;
   padding: 4px 8px;
   border-radius: 4px;
-  cursor: pointer;
+  cursor: default;
 }
 
 .file-mode-btn:hover {
@@ -1321,7 +1322,7 @@ a.iconbtn,
   color: inherit;
   font: inherit;
   padding: 8px 10px;
-  cursor: pointer;
+  cursor: default;
 }
 
 .file-history-row:hover {
@@ -1363,7 +1364,7 @@ a.iconbtn,
 .blame-block {
   display: grid;
   grid-template-columns: minmax(110px, 28%) 1fr;
-  cursor: pointer;
+  cursor: default;
   border-bottom: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent);
 }
 
@@ -1437,7 +1438,7 @@ a.iconbtn,
 
 .row.clickable,
 .row.wip {
-  cursor: pointer;
+  cursor: default;
 }
 
 .section {
@@ -1797,7 +1798,7 @@ a.iconbtn,
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-tertiary);
-  cursor: pointer;
+  cursor: default;
   flex-shrink: 0;
 }
 
@@ -1897,7 +1898,7 @@ a.iconbtn,
   background: transparent;
   color: var(--ink-subtle);
   font-weight: 600;
-  cursor: pointer;
+  cursor: default;
 }
 .btn.update-act:hover {
   background: var(--surface-3);
@@ -2780,7 +2781,7 @@ a.navitem.back {
 
 button.ref {
   margin: 0;
-  cursor: pointer;
+  cursor: default;
   font: inherit;
   line-height: 1;
 }
@@ -2904,7 +2905,7 @@ button.ref.current:hover,
 }
 
 .row.wip {
-  cursor: pointer;
+  cursor: default;
 }
 
 .row.wip:hover:not(.active-commit),
@@ -3801,7 +3802,7 @@ a.navitem {
 }
 .list-row.choice {
   grid-template-columns: 16px 1fr;
-  cursor: pointer;
+  cursor: default;
 }
 .list-row.choice input {
   margin: 0;
@@ -3861,7 +3862,7 @@ a.navitem {
   color: var(--ink-tertiary);
   font: inherit;
   font-size: 11px;
-  cursor: pointer;
+  cursor: default;
 }
 .setup-step span { color: inherit; }
 .setup-step.done { color: var(--ink-muted); }
@@ -4293,7 +4294,7 @@ a.btn {
 }
 .list-row.stat-person .bar { min-width: 48px; }
 .list-row.stat-person .stat-num { min-width: 0; }
-.list-row.stat-person.combining { cursor: pointer; }
+.list-row.stat-person.combining { cursor: default; }
 .list-row.stat-person.combining:hover { background: var(--surface-2); }
 .list-row.stat-person.selected { background: color-mix(in srgb, var(--primary) 8%, var(--surface-1)); }
 .list-row.stat-person.selected:hover { background: color-mix(in srgb, var(--primary) 12%, var(--surface-1)); }

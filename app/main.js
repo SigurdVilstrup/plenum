@@ -3239,8 +3239,8 @@ function bindBranchRebaseDrag(btn) {
   const name = btn.dataset.branchName;
   if (!name) return;
   const br = branchByName(name);
-  // Only local tips with a worktree/lane can be the rebase source.
-  const canDrag = br && !br.remote && br.hasLane && br.laneIndex !== 0;
+  // Any local tip can be dragged onto another; drop asks before rebasing.
+  const canDrag = br && !br.remote;
   if (canDrag) btn.draggable = true;
   btn.addEventListener('dragstart', (e) => {
     if (!canDrag) {
@@ -3279,17 +3279,18 @@ function openRebaseDropMenu(x, y, fromName, ontoName) {
   const onto = branchByName(ontoName);
   if (!from || !onto) return;
   const lane = from.hasLane ? laneByIndex(from.laneIndex) : null;
-  if (!lane || lane.isPrimary) {
-    toast('Select a non-protected worktree tip to rebase', 'warn');
+  if (!lane) {
+    toast('Open this tip as a lane before rebasing', 'warn');
     return;
   }
+  const label = lane.branch || lane.name;
   const { menu, add, addSep } = ctxMenuAt(x, y);
-  add(`Rebase ${lane.name} on ${onto.name}`, () => runConflictable(
+  add(`Rebase ${label} on ${onto.name}`, () => runConflictable(
     'lane.rebase',
     lane,
     onto.name,
     'rebase',
-    `Rebased ${lane.name} onto ${onto.name}`,
+    `Rebased ${label} onto ${onto.name}`,
   ), { icon: 'arrow-counter-clockwise' });
   addSep();
   add('Cancel', () => {}, { icon: 'x' });
