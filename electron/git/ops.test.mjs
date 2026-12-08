@@ -475,6 +475,39 @@ test('rename delete checkout rebase onto', async () => {
   assert.ok(fs.existsSync(path.join(root, 'dirty.txt')));
 });
 
+test('checkout while mid-merge opens conflict walk instead of raw unmerged toast (#200)', async () => {
+  const { root } = await fixture();
+  sh(['branch', 'feat/other'], root);
+  const other = tmpDir('ovl-co-conflict-');
+  fs.rmSync(other, { recursive: true, force: true });
+  sh(['worktree', 'add', other, 'feat/other'], root);
+  gitIdentity(other, sh);
+  fs.writeFileSync(path.join(other, 'a.txt'), 'other\n');
+  sh(['add', 'a.txt'], other);
+  sh(['commit', '-m', 'other'], other);
+  sh(['worktree', 'remove', other], root);
+
+  fs.writeFileSync(path.join(root, 'a.txt'), 'main\n');
+  sh(['add', 'a.txt'], root);
+  sh(['commit', '-m', 'main diverged'], root);
+  try {
+    sh(['merge', 'feat/other'], root);
+  } catch { /* conflict expected */ }
+  assert.ok((await ops.listConflicts(root)).includes('a.txt'));
+
+  sh(['branch', 'feat/switch-away'], root);
+  let caught;
+  try {
+    await ops.checkoutBranch(root, { branch: 'feat/switch-away', laneIndex: 0 });
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(caught?.code, 'CONFLICT');
+  assert.equal(caught.operation, 'merge');
+  assert.deepEqual(caught.conflicts, ['a.txt']);
+  assert.ok(samePath(caught.conflictRoot, root));
+});
+
 test('updateBranchFromRemote fast-forwards a free local tip', async () => {
   const { root, bare } = await fixture();
   sh(['branch', 'feat/sync'], root);

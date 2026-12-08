@@ -359,6 +359,10 @@ export async function commitLane(root, laneIndex, message, paths) {
 
 export async function revertLaneChanges(root, laneIndex, paths) {
   const { lane } = await resolveLaneContext(root, laneIndex, { needDirty: true });
+  const status = await conflictStatusAt(lane.path);
+  if (status.operation) {
+    throw new Error(`Can’t discard while ${status.operation} is in progress. Resolve conflicts first.`);
+  }
   const selected = selectedDirtyPaths(lane, paths);
   if (!selected.length) throw new Error('Select at least one uncommitted file.');
   const tracked = selected.filter((file) => (lane.dirtyFiles || []).find((f) => f.path === file)?.code !== '??');
@@ -655,7 +659,8 @@ function annotatePushReject(err, name, { force } = {}) {
 }
 
 /** Check out a branch in the chosen worktree (lane or primary). Open as lane is separate.
- * Dirty trees auto-stash then pop so a switch never dead-ends on uncommitted work (#136). */
+ * Dirty trees auto-stash then pop so a switch never dead-ends on uncommitted work (#136).
+ * Mid-merge/rebase/etc. opens the conflict walk instead of dumping git stderr (#200). */
 export async function checkoutBranch(root, { branch, laneIndex = 0, onProgress } = {}) {
   const ctx = await resolveLaneContext(root, laneIndex, { needDirty: true });
   const { lane } = ctx;
@@ -665,14 +670,32 @@ export async function checkoutBranch(root, { branch, laneIndex = 0, onProgress }
     throw new Error(`${local} is already checked out in ${holder.isPrimary ? 'primary' : `lane ${holder.name}`}. Select that worktree.`);
   }
   if (lane.branch === local) return loadBoard(root, { tier: 'local' });
+  const paused = await detectOperation(lane.path);
+  if (paused) throw conflictPayload(lane.path, await listConflictsAt(lane.path), paused);
   let stashed = false;
   if (lane.dirty) {
     onProgress?.('Stashing…');
-    await git(['stash', 'push', '-u', '-m', `plenum: switch ${lane.branch} → ${local}`], lane.path);
+    try {
+      await git(['stash', 'push', '-u', '-m', `plenum: switch ${lane.branch} → ${local}`], lane.path);
+    } catch (e) {
+      const conflicts = await listConflictsAt(lane.path);
+      if (conflicts.length || isConflictError(e)) {
+        throw conflictPayload(lane.path, conflicts, (await detectOperation(lane.path)) || 'merge');
+      }
+      throw e;
+    }
     stashed = true;
   }
   onProgress?.('Switching branch…');
-  await git(['checkout', local], lane.path);
+  try {
+    await git(['checkout', local], lane.path);
+  } catch (e) {
+    const conflicts = await listConflictsAt(lane.path);
+    if (conflicts.length || isConflictError(e)) {
+      throw conflictPayload(lane.path, conflicts, (await detectOperation(lane.path)) || 'merge');
+    }
+    throw e;
+  }
   if (stashed) {
     onProgress?.('Restoring stash…');
     try {
