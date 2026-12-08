@@ -72,7 +72,6 @@ setup: node scripts/bootstrap.mjs
 run: node src/server.mjs
 ready: http://localhost:{port.api}/healthz
 test: npm test
-protected: shared
 env:
   set:
     HARBOR_API_PORT: "{port.api}"
@@ -689,7 +688,7 @@ Harbor is one process with three jobs: accept events, deliver them, and report o
 
 Postgres and redis are one shared \`infra\` resource. Lanes declare \`backend\` and
 \`web\` under \`resources:\` in \`.plenum/lane.yaml\`, run only what they change, and
-borrow the rest from Protected (\`protected: shared\`).
+borrow the rest from a shared baseline Plenum starts for every lane.
 
 ## Rate limiting
 
