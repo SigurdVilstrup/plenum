@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { git, gitOk } from './run.mjs';
 import { listWorktrees, loadBoard, postRemoteBoard, postWorktreeBoard, PREPARED_STAMP, resolveLaneContext, resolveRepoContext } from './board.mjs';
 import { buildLaneEnv, loadManifest, renderTemplate } from '../lane/manifest.mjs';
+import { readAvailableSecrets } from '../lane/secrets.mjs';
 import { down, ensurePortSlot, getProc, isPrereqDone, markPrereqDone, releasePortSlot } from '../lane/supervisor.mjs';
 import { spawnShellAsync } from '../lane/shell.mjs';
 import { manifestPath } from '../paths.mjs';
@@ -183,7 +184,8 @@ async function prepareWorktreeEnvAndSetup({
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(src, dest);
   }
-  const { env, ctx: ctxVars } = buildLaneEnv(manifest, portSlot, process.env);
+  const secrets = await readAvailableSecrets(primaryPath, manifest);
+  const { env, ctx: ctxVars } = buildLaneEnv(manifest, portSlot, process.env, { secrets });
   if (manifest.prereq && !isPrereqDone(primaryPath, manifest.prereq)) {
     const prereqCmd = renderTemplate(String(manifest.prereq), ctxVars);
     if (runSetupHook) {

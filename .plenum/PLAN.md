@@ -1,71 +1,123 @@
-# Feature plan: fix renderer sluggishness over time
+# Feature plan: Lane secrets (`env.from` → process inject)
 
 ## Goal
 
-Stop Plenum’s board UI from getting slower the longer a window stays open (clears on ⌘R). Live diagnosis on a ~3-day `0.5.0` session showed sustained renderer/GPU CPU; prefs have `showLaneResources: false`, so lane-mem polling is not the user’s path. Ship fixes that keep idle/session cost bounded without changing everyday board UX.
-
-## Diagnosis (ranked)
-
-1. **Load-older viewport cascade (progressive, ⌘R-reset)** — `attachOlderSentinel` uses an IntersectionObserver + rAF `tryLoad` that calls `loadOlderHistory` whenever the foot is on screen. If the graph does not fill the viewport (or the foot stays intersecting after a page), `historyLimit` climbs `120 → … → 5000`. Every later settle/paint/`boardsEqual` walks that whole commit list and rebuilds the graph. ⌘R resets `historyLimit` to 120 → snappy again.
-2. **Forever update-badge pulse + other infinite CSS (constant GPU)** — already fixed on `main` (`perf: stop forever pulse…`); live `0.5.0` still pulses while an update is available. Contributes constant ProMotion/GPU tax; not the ⌘R pattern alone.
-3. **Hidden xterm still fed / cursor blink** — run log closed keeps the terminal alive and writing; secondary session cost.
-4. **Warm tabs hold full boards + 8s refresh** — up to 8 heavy snapshots; worsens with (1).
-5. **Full `paintPanel` on usage ticks** — only when `showLaneResources` is on (off for this prefs file); still fix cheaply while here.
+Keep per-repository test/dev credentials encrypted on the user's machine, let `.plenum/lane.yaml` declare which environment variable names a repo needs (`env.from`), and inject those values into every lane, test, resource, and shared process at spawn time — so humans and agents can Start and Test features in worktrees without copying `.env` files by hand or exposing secret values through MCP, logs, or git.
 
 ## User-visible behavior
 
-- Happy path:
-  - Opening a repo still shows ~120 recent commits.
-  - At most **one** automatic older page may load while the foot stays continuously intersecting (covers short-viewport fill). After that, auto pauses and the foot shows a quiet focusable **Load older** control whenever more history exists.
-  - Clicking **Load older** loads one page (up to the existing 5000 hard max) and returns to the paused control if still more — no unbounded auto resume.
-  - Scrolling so the foot leaves and re-enters may arm one more silent auto page (optional nicety); the button is always the reliable path when auto is paused.
-  - Sessions no longer silently inflate to thousands of commits.
-  - With an update available, the red badge stays static (already on `main`).
-  - Closing the run-log drawer stops terminal parse/blink work until reopened.
-- Empty / first-run: unchanged.
-- Errors / conflicts: load-older failures still retry with the existing streak limit while auto is armed; when paused, fail restores the visible control (not sr-only). Soft-capped/paused is **not** “End of history.”
-- Keyboard / shortcuts: Load older is a real `<button>` (Enter/Space). ⌘R remains a hard reset but should no longer be needed for this class of lag.
-
-## Plan review decisions
-
-- UI: paused/capped foot reuses `.load-older` chrome with muted “Load older” copy — not a primary CTA; state machine: silent auto → loading → auto-paused (visible control) → end.
-- UX: visible control whenever auto is suppressed (not only at soft-cap 480); leave/re-enter alone is not the unlock.
-- Tech: soft-cap / ≤1 auto page per continuous intersection is the required anti-cascade gate; apply to IO, scroll, rAF, and `scheduleOlderRetry`; extract pure helpers for tests; term close must drop/buffer writes + blink off and re-attach on open.
+- **Happy path:**
+  1. User (or recipe) adds key names under `env.from` in `.plenum/lane.yaml` (via editor or **Settings → Lane → Environment**).
+  2. In **Settings → Secrets** (in Settings nav right after **Accounts**, icon `lock-key`), scoped to the active tab's repository (`board.root`, shown in a repo `.group-head` with tab title + display root), the user sees every key from `env.from` (with status `Set` or `Missing`) plus any extra stored keys for that repo.
+  3. If missing keys exist, the user can fill them inline via **Set…** (or the **Add secret** form at the bottom) using password inputs and click **Save**. Values are never echoed back after save. When all `env.from` keys have values, a quiet summary confirms `All env.from secrets set`.
+  4. Clicking **Start**, **Test**, or starting **Infrastructure (`shared`)** / **Resources** (from UI, CLI, or MCP) resolves `env.from` from the encrypted store and injects them into the spawned process environment.
+- **Empty / loading / first-run:**
+  - Loading: when `secrets.list` is in flight on initial open or tab switch, show a `Loading…` row (mirroring Settings → Lane) so the empty state doesn't flash.
+  - No repo open: Secrets shows the same empty card pattern as Repository (`No repository open` / `Open one from the empty screen or ⌘P.`).
+  - Repo open with no `env.from` keys and no stored secrets: shows an intentional empty state ("No secrets declared for this repo. Add keys under `env.from` in Lane settings to inject them on Start and Test.") with an **Open Lane** button, plus the **Add secret** form below (noting only `env.from` keys are injected).
+  - Repo open with `env.from` keys declared but unset: lists them with amber `Missing` (`status warn`) (`Start / Test will refuse until set`) and an inline **Set…** button (expanding an inline password input + **Save** + **Cancel** in `<span class="row-actions">`). When arriving with missing keys (e.g. from the error sheet's **Open Secrets…**), auto-expand and focus the first missing row.
+  - Stored keys **not** listed in `env.from`: shown with a neutral `Unused` status (never green `Set`) and detail `"Not in env.from — won’t be injected on Start or Test"`, with `Update…` and `Remove` actions.
+- **Errors / conflicts:**
+  - Starting/testing a lane, starting/restarting `shared`, or reconciling non-stop resource steps when any `env.from` key is unset refuses cleanly before killing or spawning anything, with an error naming the missing keys (e.g. `Missing secrets for env.from: DEMO_PASSWORD. Set them in Settings → Secrets.`).
+  - In the desktop UI, `lane.up`, `lane.test`, `shared.up`, and `shared.restart` return `{ missingSecrets, message }` on `SECRETS_MISSING`; `app/main.js` checks `res?.missingSecrets` (before `openRunLog('shared')`, guarded by `state.store.activeId === tabId`) and opens `openTextErrorSheet('Missing secrets', res.message, 'Secrets', { actionLabel: 'Open Secrets…', onAction: () => openSettings('secrets') })` — never sending missing secrets into the `Report` bug-report toast.
+  - If `~/.plenum/secrets/<hash>.json` is corrupt/unreadable, Secrets displays a `warning-circle` error row instead of pretending the repo has no secrets.
+  - If the OS keychain/secret store is unavailable or locked during `secrets.set`, `set` refuses with an actionable error (no plaintext fallback) and the UI preserves the typed input in the row instead of collapsing/clearing it.
+  - Secret values never appear in `lane.yaml`, `prefs.json`, `repo.doctor` output, `agentPrompt`, MCP responses, or run logs.
+- **Keyboard / shortcuts:**
+  - Command palette (`⌘K`/`⌘P`) includes `Secrets: manage env secrets…` (when a repo is open).
+  - Standard form keyboard flow: Tab through inputs, Enter submits inline `Save` or `Add secret` form.
+  - `Escape` when an inline secret editor is open cancels the inline edit (without closing Settings); pressing `Escape` again closes Settings.
+  - In **Settings → Lane → Environment**, `+ Add key` appends a blank `env.from` row, keeps it in the DOM/draft until removed or saved, and focuses the new input; clicking **Open Secrets** (or **Save & Open Secrets** when `laneDraftDirty()`) saves dirty Lane changes before navigating to Secrets so newly added `env.from` keys appear immediately.
 
 ## Scope
 
 | In | Out |
 | --- | --- |
-| Gate load-older so it cannot viewport-fill-cascade to 5000 | Full graph virtualization (follow-up if still needed) |
-| Soft auto cap + optional explicit “Load older” when capped | Changing default history window size for first paint |
-| Pause/dispose terminal work when drawer hidden | Rewriting warm-tab architecture |
-| Skip full panel rebuild on usage-only updates when resources shown | Main-process git watch redesign |
-| Tests for sentinel cascade + usage paint skip | Shipping the release / cherry-picking 0.5.2 side-branch features |
+| Encrypted per-repo secrets store in `electron/lane/secrets.mjs` | Writing `.env` / `.env.plenum.local` files to disk |
+| `env.from` parsing, normalization, YAML patch/dump, and `manifest.reference` | Per-lane secret overrides |
+| Process env injection in `laneEnv`, `buildLaneEnv`, `buildInstanceEnv`, `buildCleanSharedEnv`, `waitUntilLaneReady`, and `ops.mjs` setup/prereq | Team sync, cloud vault, or secret rotation |
+| Missing-key refusal before spawn/kill in `up`, `test`, `sharedUp`, `sharedRestart`, and `reconcileOnce` | CLI `plenum secrets` subcommands |
+| Settings → Secrets page + Settings → Lane `env.from` editor + Setup/shared copy updates + palette entry | MCP get/set secret tools or Agents permission knobs |
+| `doctor` + `agentPrompt` missing-secret findings (names only) | Auto-importing or reading `.env` files |
+| Unit + integration tests (mocked OS key backend, no real keychain in CI) | |
+
+## Architecture & Key Decisions
+
+1. **Cross-process OS Keychain encryption (GUI + CLI + MCP):**
+   - `bin/plenum.mjs` and `electron/mcp/server.mjs` run with `ELECTRON_RUN_AS_NODE=1` (pure Node, where Electron's `safeStorage` is unavailable).
+   - Therefore `electron/lane/secrets.mjs` must **not** import `electron`. Instead, it stores a single 32-byte AES-256-GCM master key in the OS secret store:
+     - **macOS (`darwin`):** `/usr/bin/security` via `security -i` stdin (`add-generic-password` **without `-U`** on initial creation, `find-generic-password -w` for read) under service `sh.plenum.secrets`, account `master-key`. Initial creation serializes under a lockfile in `runHome()` and handles duplicate-item error `-25299` by re-reading the existing key so concurrent GUI/CLI/MCP first-time `set` calls can never overwrite each other's master key. Key material is never passed on process `argv`.
+     - **Linux:** `secret-tool` (`lookup` / `store` via stdin).
+     - **Windows:** PowerShell DPAPI (`ProtectedData.Protect`/`Unprotect` via stdin/stdout).
+   - `runHome()` (`electron/paths.mjs`) is resolved dynamically on each call (never cached at import time) so tests overriding `HOME` stay isolated.
+   - `root` is normalized with `canonicalPath` inside `secrets.mjs` so GUI, CLI, and MCP always hash the same primary root across symlinks (`/var` vs `/private/var`).
+   - Per-repo payloads live at `~/.plenum/secrets/<sha256(canonicalRoot)>.json` (`0700` dir, `0600` file, atomic temp-file + rename write):
+     ```json
+     { "version": 1, "keys": ["DATABASE_URL"], "iv": "...", "tag": "...", "ciphertext": "..." }
+     ```
+     Encrypted with AES-256-GCM using the master key and AAD = repo hash.
+   - `listKeys(root)` reads only the metadata `keys` array without touching Keychain; `getMap(root, requiredKeys)` verifies all `requiredKeys` exist first and only calls Keychain to decrypt when `requiredKeys.length > 0`.
+   - `validateSecretKey(key)` enforces `^[A-Za-z_][A-Za-z0-9_]*$` (no `=`, whitespace, or control chars). `set` rejects empty values or `\0`.
+   - If the OS secret store is unavailable or locked, `set` / `getMap` fail with an explicit error — no plaintext fallback.
+   - Unit tests inject an in-memory `keyProvider` so CI never touches the real macOS Keychain.
+
+2. **Env injection precedence (locked):**
+   In [`electron/lane/manifest.mjs`](electron/lane/manifest.mjs) `laneEnv`:
+   1. `baseEnv` (strip stale `PLENUM_*` lane keys)
+   2. Stored secret values for keys listed in `safeManifest.env?.from ?? []` (iterate `env.from` and overwrite `env[k]` if present in `secrets`; undeclared stored keys are never injected)
+   3. `PLENUM_LANE` / `PLENUM_OFFSET` / `PLENUM_SLOTS` / `PLENUM_PORT_*` / `PLENUM_URL_*`
+   4. `env.set` (recipe wins on collision; UI documents not to put secrets in `env.set`)
+   In [`electron/lane/supervisor.mjs`](electron/lane/supervisor.mjs) `buildCleanSharedEnv(cfg, manifest, secrets)`:
+   - Strip `PLENUM_*` lane keys and `manifest.env.set` keys from `process.env`, then apply stored `env.from` values (`secrets`), then apply `cfg.env` (`shared.env`). `manifest.env.set` still does not leak into `shared`.
+
+3. **Validation & Failure timing (no kill before check):**
+   - `prepareLane` (used by `up` → `prepareUp`, and `test`) calls `resolveSecretsForManifest(top, manifest)` (throws `SECRETS_MISSING` with `missingKeys` if any `env.from` key is unset) and passes `secrets` to `buildLaneEnv`.
+   - `sharedUp` calls `resolveSecretsForManifest(top, manifest)` before starting anything.
+   - `sharedRestart` calls `resolveSecretsForManifest(top, manifest)` **before** calling `sharedDown` so a missing secret never tears down running infrastructure.
+   - `reconcileOnce`: after computing `steps` and **before** `claimReconcile` / `applyStep`, calls `resolveSecretsForManifest(top, manifest)` **only if `steps.some((s) => s.op !== 'stop')`**, passing `secrets` down into `applyStep` → `instanceSpec` → `startInstanceOnce`. In `startInstanceOnce`, for `shared: true` resources, pass `secrets` to both `buildCleanSharedEnv({}, manifest, secrets)` and `buildInstanceEnv(manifest, { ownerSlot: 0 }, cleanEnv, secrets)`. If `spec.secrets === undefined` (direct caller), resolve/read as needed.
+   - `down`, `sharedDown`, `killInstance` (`stop` command), `waitUntilLaneReady`, and `ops.mjs` (`createLane` / `repairLane` → `prepareWorktreeEnvAndSetup` for `prereq`/`setup`) use `readAvailableSecrets(top, manifest)` (best-effort, swallowing Keychain lock/read errors to `{}`) so stopping or creating/repairing a lane never fails on a locked Keychain.
+
+4. **YAML round-trip & Doctor:**
+   - `buildManifestFromRaw`, `normalizeManifestInput`, `dumpManifest`, `manifest-patch.mjs` (`buildTargetObject`), and `doctor.mjs` all emit `env` keys in canonical order (`from`, `copy`, `set`) with `from` normalized via `normalizeSecretKeyList` (`[]` when empty).
+   - `manifest-patch.mjs`: add `'env.from'` to `isListField` and `new Set(['from', 'copy'])` to `listKeys` when `fullPath === 'env'`.
+   - `manifestReference().keys`: document `'env.from'`.
+   - `doctor.mjs` & `agent-prompt.mjs`: when `existing?.env?.from?.length`, check `listKeys(primaryRoot)` (never `getMap`, never read `.env` contents), report missing keys by name in `findings`, and include a one-line `agentPrompt` note telling agents to ask the user to set missing `env.from` keys in Settings → Secrets and never invent a credentials MCP tool.
+
+## Plan review decisions
+
+- **UI:** Drop `→` arrows on links/buttons; show active repo `.group-head` + `Loading…` + corrupt-store error row; guard `.list-row.secrets` column widths for long uppercase keys; wrap multi-button actions in `<span class="row-actions">`; separate `Add secret` `.list` block; flex-align `Open Secrets` in Lane `Environment` `.group-head`.
+- **UX:** Return structured `{ missingSecrets }` from `lane.test` too (no `Report` dead-end); save dirty Lane draft before `Open Secrets` (`Save & Open Secrets`); show `Unused` (never green `Set`) on keys not in `env.from`; handle `Escape` to cancel inline secret edit before closing Settings; validate secrets in `sharedRestart` before `sharedDown`; defer `openRunLog('shared')` until `missingSecrets` is ruled out; add command palette entry and update Step 4 / `shared.env` copy.
+- **Tech:** Validate `reconcileOnce` before `claimReconcile`/`killInstance` only when `steps.some(s => s.op !== 'stop')`; pass `secrets` through both `buildCleanSharedEnv` and `buildInstanceEnv` for `shared: true` in `startInstanceOnce`; serialize and guard atomic macOS Keychain master-key creation (`-25299` re-read, no `-U` overwrite); dynamic `runHome()` and `canonicalPath(root)`.
 
 ## Touch list
 
-- `app/main.js` — load-older gating + soft cap; `closeRunLog` pause term; usage paint patch
-- `app/lib/lane-term.js` — pause blink / optional pause writes when drawer closed (if not already)
-- `app/styles/*` — none unless load-older foot needs a visible control when soft-capped
-- tests — unit/DOM-ish coverage for “short viewport does not chain-load”; usage paint no full rebuild
-- docs — none
+- `electron/lane/secrets.mjs` (new) — OS keychain master-key provider, AES-256-GCM per-repo store, `listKeys`, `has`, `getMap`, `set`, `remove`, `resolveManifestSecrets`, `readAvailableSecrets`, `validateSecretKey`
+- `electron/lane/secrets.test.mjs` (new) — round-trip encrypt/decrypt, AAD/tamper/corrupt errors, concurrent master-key race protection, missing keys refusal, canonical path hashing, dynamic `HOME`, never echoing values
+- `electron/lane/manifest.mjs` — parse/normalize `env.from`, `laneEnv` / `buildLaneEnv` / `buildInstanceEnv` `secrets` param & precedence, `dumpManifest`, `normalizeManifestInput`, `manifestReference`
+- `electron/lane/manifest-patch.mjs` — `env.from` in `buildTargetObject` & `patchMapBlock`
+- `electron/lane/manifest.test.mjs` — `env.from` parse/dump/patch round-trip (comments preserved), inject precedence (`baseEnv` < `env.from` < `PLENUM_*` < `env.set`), undeclared stored keys excluded
+- `electron/lane/supervisor.mjs` — `prepareLane`, `sharedUp`, `sharedRestart`, `sharedDown`, `reconcileOnce`, `applyStep`, `instanceSpec`, `startInstanceOnce`, `killInstance`, `waitUntilLaneReady`, `buildCleanSharedEnv`
+- `electron/lane/supervisor.test.mjs` — missing `env.from` fails `up` / `test` / `sharedUp` / `sharedRestart` (without killing shared) / `reconcile` `restart` (without killing instance), passes when set, `shared` + `shared: true` resources receive `env.from`, `stop`-only reconcile & `down` succeed when missing
+- `electron/git/ops.mjs` — best-effort `readAvailableSecrets` inject during `prepareWorktreeEnvAndSetup`
+- `electron/lane/doctor.mjs` & `electron/lane/agent-prompt.mjs` (+ tests) — missing `env.from` names only in findings & one-line `agentPrompt`
+- `electron/main.mjs` & `electron/preload.cjs` — `secrets.list`, `secrets.set`, `secrets.remove` IPC handlers; `SECRETS_MISSING` structured handling on `lane.up`, `lane.test`, `shared.up`, `shared.restart`
+- `app/main.js` & `app/styles/mock.css` — Secrets nav/page, Lane `env.from` editor + Save & Open Secrets, error sheet jump, Escape handling, palette entry, copy updates
+- `docs/icons.md` & `README.md` — note Secrets nav (`lock-key`) and `env.from` under lane environment
 
 ## Risks
 
-- Regressions: users who relied on short graphs auto-filling more history must scroll once (acceptable). Soft cap must still allow intentional loading.
-- Lane / protected assumptions: none.
-- MCP / CLI surface: none.
+- **Regressions:**
+  - `manifest-patch.mjs` round-trip verification (`reparsed === nextManifest`) — keep `env` key order (`from`, `copy`, `set`) identical across `buildManifestFromRaw`, `normalizeManifestInput`, `buildTargetObject`, and `doctor.mjs`.
+  - `laneDraftDirty` in `app/main.js` — `manifestToDraft` and `draftToWritePayload` must keep `env.from` shape aligned so opening Lane settings doesn't mark clean manifests dirty.
+  - `buildLaneEnv` / `buildInstanceEnv` callers with 3 arguments must keep working identically when `secrets` is omitted.
+- **Lane / protected assumptions:**
+  - Protected (slot 0) and every lane share the same per-repo secrets keyed by `canonicalPath(primaryRoot)` (`top`), never by worktree path.
+- **MCP / CLI surface:**
+  - No `secrets.*` MCP tools added. `lane.up` / `lane.test` / `shared.up` via MCP/CLI work seamlessly because `secrets.mjs` uses OS keychain directly without Electron's `safeStorage`. `repo.doctor` and `manifest.reference` expose only key names and schema.
 
 ## Verify
 
-- [ ] Manual: tall window, small history page — confirm limit stays ~120 until scroll near bottom; after scroll, one page loads; foot leaving/re-entering required for next page (no runaway).
-- [ ] Manual: leave run log closed with a chatty lane — Activity Monitor renderer CPU should not climb from term parsing.
-- [ ] Manual: with Resources “show numbers” on, RSS ticks update badges without full panel flicker.
-- [ ] `npm test` / `feature-check`
-- [ ] UX: load-older still feels effortless when scrolling history
-- [ ] Technical: no new timers; existing IO/retry streak preserved
-
-## Open questions
-
-- Soft auto cap value: **480** (4 pages) vs **360** — defaulting to **480** unless review objects.
-- Visible “Load older” button once soft-capped vs silent stop until scroll — prefer a quiet foot button when capped so deep history remains reachable without raising the auto ceiling.
+- [ ] Unit tests: `secrets.test.mjs`, `manifest.test.mjs`, `supervisor.test.mjs`, `doctor` / `mcp` tests
+- [ ] `npm test` + `node .agents/skills/plenum-dev/scripts/feature-check.mjs 1`
+- [ ] Subagent UI / UX / Technical implementation reviews
+- [ ] Manual UI walk in running Electron app: Secrets empty/loading/missing/set/unused/corrupt states, Lane `env.from` add/remove/save preserving comments + `Save & Open Secrets`, Start/Test/Shared missing-key error sheet → Open Secrets → set key → Start succeeds and process sees env var

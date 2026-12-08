@@ -17,6 +17,7 @@ import {
   sharedConfig,
   validateResources,
 } from './manifest.mjs';
+import { readAvailableSecrets, resolveManifestSecrets } from './secrets.mjs';
 import { dependentsOf, desiredState, diffState } from './resource-plan.mjs';
 import { applyMigrations, driftError, listPendingMigrations, usesSharedData } from './drift.mjs';
 import { assertPortsFree, checkAllReady, isPortFree, waitForReady } from './probes.mjs';
@@ -1161,9 +1162,10 @@ async function prepareLane(root, laneOrPath, { checkPrepared = false } = {}) {
   const portSlot = isPrimary
     ? 0
     : await ensurePortSlot(top, cwd, { trees, manifest, checkFree: true, strictSlots: true });
+  const secrets = await resolveManifestSecrets(top, manifest);
   const urls = resolveUrls(manifest ?? { ports: { offset: 0, expose: {} } }, portSlot);
-  const { env, ctx, ports, offset } = buildLaneEnv(manifest, portSlot, process.env);
-  return { top, cwd, laneIndex, isPrimary, manifest, ports, portSlot, offset, urls, ctx, env };
+  const { env, ctx, ports, offset } = buildLaneEnv(manifest, portSlot, process.env, { secrets });
+  return { top, cwd, laneIndex, isPrimary, manifest, ports, portSlot, offset, urls, ctx, env, secrets };
 }
 
 /** True when any other lane for this repo currently has a live registered process. */
@@ -1467,12 +1469,17 @@ export async function sharedStatus(root, manifest = null, { probeExternal = fals
 }
 
 /** process.env minus anything a lane terminal injects (a CLI run from a lane inherits it). */
-function buildCleanSharedEnv(cfg, manifest) {
+function buildCleanSharedEnv(cfg, manifest, secrets = {}) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) {
     if (isLaneEnvKey(k)) delete env[k];
   }
   for (const k of Object.keys(manifest?.env?.set || {})) delete env[k];
+  if (secrets && typeof secrets === 'object') {
+    for (const k of manifest?.env?.from ?? []) {
+      if (Object.hasOwn(secrets, k)) env[k] = String(secrets[k]);
+    }
+  }
   return { ...env, ...(cfg.env || {}) };
 }
 
@@ -1490,6 +1497,8 @@ function makeSharedError(message, extra = {}) {
 export async function sharedUp(root, { restart = false, wait = true } = {}) {
   const top = absRoot(root);
   if (restart) {
+    const manifest = await loadManifest(manifestPath(top));
+    if (sharedConfig(manifest)) await resolveManifestSecrets(top, manifest);
     await sharedDown(top);
   }
   const existingFlight = inflightShared.get(top);
@@ -1502,8 +1511,9 @@ export async function sharedUp(root, { restart = false, wait = true } = {}) {
 
     if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
 
-    const cleanEnv = buildCleanSharedEnv(cfg, manifest);
-    const { ctx: sharedCtx } = buildLaneEnv(manifest, 0, cleanEnv);
+    const secrets = await resolveManifestSecrets(top, manifest);
+    const cleanEnv = buildCleanSharedEnv(cfg, manifest, secrets);
+    const { ctx: sharedCtx } = buildLaneEnv(manifest, 0, cleanEnv, { secrets });
     const sharedCmd = cfg.run ? renderTemplate(cfg.run, sharedCtx) : '';
     const readyEntries = cfg.ready.map((r) => (typeof r === 'string' ? renderTemplate(r, sharedCtx) : r));
 
@@ -1727,10 +1737,11 @@ export async function sharedDown(root) {
   const manifest = await loadManifest(manifestPath(top)).catch(() => null);
   const cfg = sharedConfig(manifest);
   if (cfg?.stop) {
-    const { ctx: sharedCtx } = buildLaneEnv(manifest, 0, process.env);
+    const secrets = await readAvailableSecrets(top, manifest);
+    const { ctx: sharedCtx } = buildLaneEnv(manifest, 0, process.env, { secrets });
     const cmd = renderTemplate(cfg.stop, sharedCtx);
     try {
-      await runOnce(cmd, top, buildCleanSharedEnv(cfg, manifest), 'shared.stop');
+      await runOnce(cmd, top, buildCleanSharedEnv(cfg, manifest, secrets), 'shared.stop');
     } finally {
       externalSharedCache.delete(top);
       notifyStatus(top, 'shared');
@@ -1742,8 +1753,13 @@ export async function sharedDown(root) {
 }
 
 export async function sharedRestart(root, opts = {}) {
-  await sharedDown(root);
-  return sharedUp(root, opts);
+  const top = absRoot(root);
+  const manifest = await loadManifest(manifestPath(top));
+  if (sharedConfig(manifest)) {
+    await resolveManifestSecrets(top, manifest);
+  }
+  await sharedDown(top);
+  return sharedUp(top, opts);
 }
 
 /** Apply pending migrations for a lane via `manifest.data.apply`. */
@@ -1939,10 +1955,10 @@ function planFrom(top, manifest, data, extra = null, baselineSlot = null) {
 }
 
 /** Rendered `startInstance` spec for a planned instance: env, command and ready probes at its own slot. */
-function instanceSpec(manifest, inst, startedBy) {
+function instanceSpec(manifest, inst, startedBy, secrets) {
   const def = manifest.resources[inst.resource];
   // Shared and borrowed ports come from the bound instance's slot (bindings carry `{ key, slot }`).
-  const { env, ctx } = buildInstanceEnv(manifest, { ownerSlot: inst.slot, bindings: inst.needs }, process.env);
+  const { env, ctx } = buildInstanceEnv(manifest, { ownerSlot: inst.slot, bindings: inst.needs, secrets }, process.env);
   const render = (v) => (typeof v === 'string' ? renderTemplate(v, ctx) : v);
   return {
     key: inst.key,
@@ -1955,6 +1971,7 @@ function instanceSpec(manifest, inst, startedBy) {
     readyEntries: (def.ready ?? []).map(render),
     ...(def.stop ? { stop: render(def.stop) } : {}),
     env,
+    secrets,
     envSig: inst.envSig,
     needs: inst.needs,
     startedBy,
@@ -1966,7 +1983,7 @@ function instanceSpec(manifest, inst, startedBy) {
  * the drift check. Everything else starts through `reconcile`. Returns null, or `{ resource, key,
  * error }` for the first instance that did not become ready. Throws for PORT_IN_USE.
  */
-async function startSharedInstances(top, manifest, lane, extra) {
+async function startSharedInstances(top, manifest, lane, extra, secrets) {
   await waitForIdleReconcile(top);
   const desired = planFrom(top, manifest, readReg(top), extra);
   const uses = new Set(desired.uses[lane] ?? []);
@@ -1982,7 +1999,7 @@ async function startSharedInstances(top, manifest, lane, extra) {
         }
       });
     }
-    const spec = instanceSpec(manifest, inst, 'plenum');
+    const spec = instanceSpec(manifest, inst, 'plenum', secrets);
     const before = readReg(top).instances[step.key];
     let s = await startInstance(top, spec, { wait: true });
     // Only an adopted external that stopped answering is started again.
@@ -2000,7 +2017,7 @@ async function startSharedInstances(top, manifest, lane, extra) {
  * Shared resources (infra) start here, before the drift check, as `shared` does for `run` lanes.
  */
 async function prepareResourceUp(prep, { force = false, resources } = {}) {
-  const { top, cwd, laneIndex, isPrimary, manifest, portSlot } = prep;
+  const { top, cwd, laneIndex, isPrimary, manifest, portSlot, secrets } = prep;
   // Still running its `run` command from before the resources were valid: leave it be.
   const legacy = getStored(top, cwd).stored;
   if (legacy?.pid && alive(legacy.pid)) return { existing: getProc(top, cwd), laneIndex, warnings: [] };
@@ -2018,7 +2035,7 @@ async function prepareResourceUp(prep, { force = false, resources } = {}) {
 
   const warnings = isPrimary ? [] : await checkRecipeMismatch(top, cwd, manifest);
   if (sharedConfig(manifest)) await sharedUp(top);
-  const failed = await startSharedInstances(top, manifest, cwd, extra);
+  const failed = await startSharedInstances(top, manifest, cwd, extra, secrets);
   refuseWhenQuitting();
   if (failed) throw makeSharedError(`${failed.resource} failed to start: ${failed.error}`);
   await checkDriftAndSnapshots(prep, force);
@@ -2255,10 +2272,13 @@ export async function setLaneResources(root, laneOrPath, names) {
   const { top, cwd } = await resolveLaneTarget(root, laneOrPath);
   const manifest = await loadManifest(manifestPath(top));
   if (!usesResources(manifest)) throw new Error('The recipe has no valid resources.');
-  await setSelection(top, cwd, checkSelection(manifest, names));
+  const checked = checkSelection(manifest, names);
+  const active = isActiveLane(readReg(top), cwd);
+  if (active) await resolveManifestSecrets(top, manifest);
+  await setSelection(top, cwd, checked);
   notifyStatus(top, 'lane');
   // Running: start, repoint and stop now (the load state shows each step).
-  if (isActiveLane(readReg(top), cwd)) await reconcile(top, { reason: 'selection', lane: cwd });
+  if (active) await reconcile(top, { reason: 'selection', lane: cwd });
   return getSelection(top, cwd);
 }
 
@@ -2516,10 +2536,14 @@ async function reconcileOnce(top, trees, { reason = 'change', lane = null, token
   await waitForRemoteReconcile(top);
   await dropGoneExternals(top);
   // Read-only first look: a matching state writes nothing.
-  if (!reconcilePlan(top, manifest, { lane }).steps.length) {
+  const initialPlan = reconcilePlan(top, manifest, { lane });
+  if (!initialPlan.steps.length) {
     await clearRecovered(top, manifest);
     return none;
   }
+  let secrets = initialPlan.steps.some((s) => s.op !== 'stop')
+    ? await resolveManifestSecrets(top, manifest)
+    : null;
   const id = crypto.randomUUID();
   await claimReconcile(top, id, reason);
   const beat = setInterval(() => { saveReconcile(top, id, 'beat').catch(() => {}); }, reconcileHeartbeatMs());
@@ -2532,9 +2556,12 @@ async function reconcileOnce(top, trees, { reason = 'change', lane = null, token
     }
     steps = plan.steps.map((s) => ({ ...s, state: 'pending', message: stepMessage(top, trees, plan.desired, s) }));
     if (!steps.length) return none;
+    if (secrets == null && steps.some((s) => s.op !== 'stop')) {
+      secrets = await resolveManifestSecrets(top, manifest);
+    }
     await saveReconcile(top, id, steps);
     notifyStatus(top, 'reconcile');
-    const ctx = { top, id, manifest, desired: plan.desired, steps, trees, lane, token, started, failed: {}, warned: {}, thrown: {}, spawned: [] };
+    const ctx = { top, id, manifest, desired: plan.desired, steps, trees, lane, token, started, secrets: secrets ?? {}, failed: {}, warned: {}, thrown: {}, spawned: [] };
     for (const step of steps) await applyStep(ctx, step);
     // A failed (or not switched) lane keeps nothing this reconcile started for it (its old instances stay).
     const failedLanes = [...Object.keys(ctx.failed), ...Object.keys(ctx.warned)];
@@ -2626,7 +2653,7 @@ async function applyStep(ctx, step) {
   }
   let spawned = null;
   const opts = { wait: true, signal, onSpawn: (pid) => { spawned = pid; } };
-  const spec = instanceSpec(manifest, inst, startedBy);
+  const spec = instanceSpec(manifest, inst, startedBy, ctx.secrets);
   let s;
   try {
     s = await startInstance(top, spec, opts);
@@ -2900,7 +2927,8 @@ export async function waitUntilLaneReady(root, laneOrPath, { timeoutMs = LANE_RE
   const proc = getProc(top, cwd);
   if (!proc?.running) return proc;
   const slot = proc.portSlot ?? 0;
-  const { ctx, ports } = buildLaneEnv(manifest, slot, process.env);
+  const secrets = await readAvailableSecrets(top, manifest);
+  const { env: laneReadyEnv, ctx, ports } = buildLaneEnv(manifest, slot, process.env, { secrets });
   const readyEntries = manifest?.ready?.length
     ? manifest.ready.map((r) => (typeof r === 'string' ? renderTemplate(r, ctx) : r))
     : Object.values(ports);
@@ -2909,7 +2937,7 @@ export async function waitUntilLaneReady(root, laneOrPath, { timeoutMs = LANE_RE
   try {
     await waitForReady(readyEntries, {
       cwd,
-      env: process.env,
+      env: laneReadyEnv,
       timeoutMs,
       getExitCode: () => (alive(proc.pid) ? null : 1),
       label: path.basename(cwd),
@@ -3248,8 +3276,11 @@ async function startInstanceOnce(root, key, spec, timeoutMs) {
   const ports = own(resolvePorts(manifest, slot));
   const urls = own(resolveUrls(manifest, slot));
   // Shared resources run like `sharedUp`: clean env at slot 0, never the caller's lane env.
+  const secrets = spec.secrets !== undefined
+    ? spec.secrets
+    : await resolveManifestSecrets(root, manifest);
   const env = shared
-    ? buildInstanceEnv(manifest, { ownerSlot: 0 }, buildCleanSharedEnv({}, manifest)).env
+    ? buildInstanceEnv(manifest, { ownerSlot: 0, secrets }, buildCleanSharedEnv({}, manifest, secrets)).env
     : (spec.env ?? process.env);
   const cwd = canonicalPath(spec.cwd || root);
   const readyEntries = Array.isArray(spec.readyEntries) ? spec.readyEntries.filter((e) => String(e ?? '').trim()) : [];
@@ -3438,7 +3469,8 @@ async function killInstance(root, key, row) {
   if (claimedRow.stop && removed) {
     // The env the instance ran with (its slot and bindings), on a clean base.
     const manifest = await loadManifest(manifestPath(root)).catch(() => null);
-    const env = buildInstanceEnv(manifest, { ownerSlot: claimedRow.slot ?? 0, bindings: claimedRow.needs }, buildCleanSharedEnv({}, manifest)).env;
+    const secrets = await readAvailableSecrets(root, manifest);
+    const env = buildInstanceEnv(manifest, { ownerSlot: claimedRow.slot ?? 0, bindings: claimedRow.needs, secrets }, buildCleanSharedEnv({}, manifest, secrets)).env;
     // The row is gone already: a failing `stop` is reported, not thrown.
     try {
       await runOnce(claimedRow.stop, claimedRow.cwd || root, env, `${claimedRow.resource}.stop`);

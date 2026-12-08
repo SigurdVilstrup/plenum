@@ -206,6 +206,7 @@ const state = {
   prefs: {},
   identity: null,
   accounts: null,
+  secrets: { root: null, loading: false, data: null, error: null, editingKey: null },
   repoBoards: new Map(),
   setup: null,
   /** Settings → Lane: live .plenum/lane.yaml editor (keyed by board.root). */
@@ -4694,6 +4695,10 @@ async function handleAction(act, lane, url) {
       const root = state.board?.root;
       try {
         const board = await invoke('lane.test', ...pin(lane.index));
+        if (board?.missingSecrets) {
+          if (state.store.activeId === tabId) showMissingSecretsSheet(board);
+          return;
+        }
         if (settleBoard(tabId, root, board)) {
           state.flashMarks.add(lane.index);
           const ok = board?.lanes?.find((x) => x.index === lane.index)?.lastTest?.ok;
@@ -4986,15 +4991,21 @@ async function handleSharedAction(act) {
   const tabId = beginOp(`shared.${act}`);
   if (!tabId) return;
   const root = state.board?.root;
-  if (act !== 'down') { openRunLog('shared'); paint(); }
   try {
     const channel = act === 'down' ? 'shared.down' : (act === 'restart' ? 'shared.restart' : 'shared.up');
     const res = await invoke(channel, { __root: root });
+    if (res?.missingSecrets) {
+      if (state.store.activeId === tabId) showMissingSecretsSheet(res);
+      refresh().catch(() => {});
+      return;
+    }
     if (res?.sharedError) {
+      if (act !== 'down') { openRunLog('shared'); paint(); }
       if (state.store.activeId === tabId) openSharedErrorSheet(res.message || 'Infrastructure failed');
       refresh().catch(() => {});
       return;
     }
+    if (act !== 'down') { openRunLog('shared'); paint(); }
     if (settleBoard(tabId, root, res)) {
       toast(
         act === 'down' ? 'Stopped infrastructure' : (act === 'restart' ? 'Restarted infrastructure' : 'Infrastructure ready'),
@@ -5043,6 +5054,13 @@ function openTextErrorSheet(title, message, eyebrow = 'Lane', { actionLabel = nu
       onAction();
     });
   }
+}
+
+function showMissingSecretsSheet(res) {
+  openTextErrorSheet('Missing secrets', res?.message || 'Set missing env.from secrets in Settings → Secrets.', 'Secrets', {
+    actionLabel: 'Open Secrets…',
+    onAction: () => openSettings('secrets', { focusMissing: true }),
+  });
 }
 
 function openSharedErrorSheet(message) {
@@ -5160,6 +5178,10 @@ async function runUp(lane, { force = false } = {}) {
           onAction: () => openSettings('lane'),
         });
       }
+      return;
+    }
+    if (res?.missingSecrets) {
+      if (state.store.activeId === tabId) showMissingSecretsSheet(res);
       return;
     }
     if (res?.portInUse) {
@@ -5307,6 +5329,10 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
       closeSheet();
       try {
         const board = await invoke('lane.setResources', ...pin(lane.index, selected));
+        if (board?.missingSecrets) {
+          if (state.store.activeId === tabId) showMissingSecretsSheet(board);
+          return;
+        }
         if (board) settleBoard(tabId, targetRoot, board);
         if ((reconcileSettledSeqByRoot.get(targetRoot) || 0) === settledBefore
             && !state.reconcileByRoot.has(targetRoot)
@@ -5323,7 +5349,13 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
     form.dataset.sending = '1';
     startBtn.disabled = true;
     try {
-      await invoke('lane.setResources', ...pin(lane.index, selected));
+      const res = await invoke('lane.setResources', ...pin(lane.index, selected));
+      if (res?.missingSecrets) {
+        delete form.dataset.sending;
+        if (form.isConnected) paintGuide();
+        showMissingSecretsSheet(res);
+        return;
+      }
     } catch {
       delete form.dataset.sending;
       if (form.isConnected) paintGuide();
@@ -9023,6 +9055,7 @@ const SETTINGS_NAV = [
   ['appearance', 'sun', 'Appearance'],
   ['graph', 'tree-structure', 'Graph'],
   ['accounts', 'key', 'Accounts'],
+  ['secrets', 'lock-key', 'Secrets'],
   ['repositories', 'folder-simple', 'Repository'],
   ['lane', 'stack', 'Lane'],
   ['resources', 'gauge', 'Resources'],
@@ -9335,6 +9368,7 @@ const SETTINGS_PAGES = {
       </div>`;
   },
   lane: () => lanePageHTML(),
+  secrets: () => secretsPageHTML(),
   resources: () => resourcesPageHTML(),
   setup: () => setupWizardHTML(),
   statistics: () => statsPageHTML(),
@@ -9452,6 +9486,7 @@ function manifestToDraft(m) {
     resources: resourcesToDraft(m?.resources),
     protectedMode: m?.protected === 'shared' ? 'shared' : 'isolated',
     env: {
+      from: [...(m?.env?.from || [])],
       copy: [...(m?.env?.copy || [])],
       set: { ...(m?.env?.set || {}) },
     },
@@ -9538,6 +9573,7 @@ function draftToWritePayload(d) {
     resources: draftToResources(d.resources),
     protected: d.protectedMode === 'shared' ? 'shared' : undefined,
     env: {
+      from: [...(d.env?.from || [])].map((x) => String(x || '').trim()).filter(Boolean),
       copy: [...(d.env?.copy || [])].map(String).filter(Boolean),
       set: { ...(d.env?.set || {}) },
     },
@@ -9557,9 +9593,20 @@ function draftToWritePayload(d) {
   };
 }
 
+function normalizeDraftForDirty(d) {
+  if (!d) return d;
+  return {
+    ...d,
+    env: {
+      ...d.env,
+      from: (d.env?.from || []).map((x) => String(x || '').trim()).filter(Boolean),
+    },
+  };
+}
+
 function laneDraftDirty(lane = state.lane) {
   if (!lane?.draft || !lane.lastLoadedDraft) return false;
-  return JSON.stringify(lane.draft) !== JSON.stringify(lane.lastLoadedDraft);
+  return JSON.stringify(normalizeDraftForDirty(lane.draft)) !== JSON.stringify(normalizeDraftForDirty(lane.lastLoadedDraft));
 }
 
 function rememberLaneDraft(lane = state.lane) {
@@ -9695,7 +9742,11 @@ function lanePageHTML() {
   const shEnvRows = shEnvEntries.length
     ? shEnvEntries.map(([k, v], i) =>
       `<div class="setup-port-row pair"><input class="input mono" data-lane-sh-env-key="${i}" value="${esc(k)}" placeholder="DB_PORT" aria-label="Infrastructure env key ${i + 1}" /><input class="input mono" data-lane-sh-env-val="${i}" value="${esc(v)}" placeholder="5432" aria-label="Infrastructure env value ${i + 1}" /><button class="iconbtn" type="button" data-lane-sh-env-remove title="Remove" aria-label="Remove infrastructure env ${i + 1}">${iconHTML('x', 'sm')}</button></div>`).join('')
-    : `<div class="lane-empty">None — shared always runs with a clean environment (never lane env.set).</div>`;
+    : `<div class="lane-empty">None — shared runs with a clean environment (env.from secrets still apply, never lane env.set).</div>`;
+  const fromList = (d.env.from || []).length
+    ? (d.env.from || []).map((k, i) =>
+      `<div class="setup-port-row"><input class="input mono" data-lane-from="${i}" value="${esc(k)}" placeholder="DATABASE_URL" aria-label="Secret env key ${i + 1}" /><button class="iconbtn" type="button" data-lane-from-remove="${i}" title="Remove" aria-label="Remove secret key">${iconHTML('x', 'sm')}</button></div>`).join('')
+    : `<div class="lane-empty">None yet — declare secret key names here, then set their values in Secrets.</div>`;
   const svcRows = (d.services || []).map((svc, i) => {
     const mode = svc.mode || 'shared';
     const modeSel = `<select class="select" data-lane-svc-mode="${i}" aria-label="Mode for ${esc(svc.name || `service ${i + 1}`)}">${[['shared', 'shared'], ['snapshot', 'snapshot'], ['isolated', 'isolated']].map(([v, t]) => `<option value="${v}"${mode === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
@@ -9767,7 +9818,10 @@ function lanePageHTML() {
     <div class="col-head">Expose</div>
     <div class="setup-ports" data-lane-expose-list>${exposeRows}</div>
     <button class="btn" type="button" data-lane-add-port>${iconHTML('plus', 'sm')}Add port</button>
-    <div class="group-head">Environment<small>Don’t put secrets in env.set — prefer env.copy of untracked files.</small></div>
+    <div class="group-head lane-env-head"><div>Environment<small>Secrets live in Settings → Secrets. Don’t put them in env.set.</small></div><button class="btn" type="button" data-lane-open-secrets>${dirty ? 'Save &amp; Open Secrets' : 'Open Secrets'}</button></div>
+    <div class="col-head">env.from</div>
+    <div class="setup-ports">${fromList}</div>
+    <button class="btn" type="button" data-lane-add-from>${iconHTML('plus', 'sm')}Add key</button>
     <div class="col-head">env.copy</div>
     <div class="setup-ports">${copyList}</div>
     <button class="btn" type="button" data-lane-add-copy>${iconHTML('plus', 'sm')}Add path</button>
@@ -9837,6 +9891,11 @@ function syncLaneDraftFromDom(root) {
     if (name && port !== '' && port != null) expose[name] = { port: Number(port), scheme, host, kind };
   });
   d.ports.expose = expose;
+  const from = [];
+  root.querySelectorAll('[data-lane-from]').forEach((n) => {
+    from.push(n.value.trim());
+  });
+  d.env.from = from;
   const copy = [];
   root.querySelectorAll('[data-lane-copy]').forEach((n) => {
     const v = n.value.trim();
@@ -9876,6 +9935,8 @@ function bindLane(root) {
     if (foot) foot.hidden = !dirty;
     const label = root.querySelector('[data-lane-state]');
     if (label) label.textContent = dirty ? 'Unsaved changes' : 'Saved';
+    const secBtn = root.querySelector('[data-lane-open-secrets]');
+    if (secBtn) secBtn.textContent = dirty ? 'Save & Open Secrets' : 'Open Secrets';
     const graph = root.querySelector('[data-lane-graph]');
     // Mid-rename, draw the links as they will be once the edit is done.
     const list = state.lane?.draft?.resources;
@@ -9929,42 +9990,47 @@ function bindLane(root) {
     renderSettings();
     toast('Reverted', 'ok');
   });
-  root.querySelector('[data-lane-save]')?.addEventListener('click', async () => {
+  const saveLaneManifest = async ({ rerenderAfter = true } = {}) => {
     syncLaneDraftFromDom(root);
     const d = state.lane?.draft;
     if (!d?.run?.trim()) {
       toast('Needs a run command', 'warn');
-      return;
+      return false;
     }
     const hostRe = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
     if (d.ports.host && (d.ports.host.includes('..') || !hostRe.test(d.ports.host))) {
       toast('Ports host must be a hostname like localhost, no scheme or port', 'warn');
-      return;
+      return false;
     }
     if (d.ports.slots !== '' && d.ports.slots != null) {
       const n = Number(d.ports.slots);
       if (!Number.isInteger(n) || n < 1) {
         toast('Slots must be a whole number >= 1 (or blank for unlimited)', 'warn');
-        return;
+        return false;
       }
     }
     const badHost = Object.entries(d.ports.expose).find(([, v]) => v.host && (v.host.includes('..') || !hostRe.test(v.host)));
     if (badHost) {
       toast(`Host for ${badHost[0]} must be a hostname like localhost, no scheme or port`, 'warn');
-      return;
+      return false;
     }
     const digitName = Object.keys(d.ports.expose).find((k) => /^\d+$/.test(k));
     if (digitName) {
       toast(`Port name ${digitName} can't be all digits, it would lose its place in the order`, 'warn');
-      return;
+      return false;
+    }
+    const badSecretKey = (d.env?.from || []).map((k) => k.trim()).filter(Boolean).find((k) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k));
+    if (badSecretKey) {
+      toast(`Invalid secret key "${badSecretKey}" — use letters, digits, and underscores (cannot start with a digit)`, 'warn');
+      return false;
     }
     const resProblems = draftResourceProblems(d.resources);
     if (resProblems.length) {
       toast(resProblems[0], 'warn');
-      return;
+      return false;
     }
     const saveBtn = root.querySelector('[data-lane-save]');
-    if (saveBtn?.classList.contains('busy')) return;
+    if (saveBtn?.classList.contains('busy')) return false;
     const setSaveBusy = (on) => {
       if (!saveBtn) return;
       saveBtn.classList.toggle('busy', on);
@@ -9999,9 +10065,22 @@ function bindLane(root) {
       } catch { /* keep form */ }
       rememberLaneDraft();
       toast('Saved .plenum/lane.yaml', 'ok');
-      renderSettings();
-    } catch { /* toasted */ }
-    finally { setSaveBusy(false); }
+      if (rerenderAfter) renderSettings();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setSaveBusy(false);
+    }
+  };
+  root.querySelector('[data-lane-save]')?.addEventListener('click', () => { saveLaneManifest(); });
+  root.querySelector('[data-lane-open-secrets]')?.addEventListener('click', async () => {
+    syncLaneDraftFromDom(root);
+    if (laneDraftDirty()) {
+      const ok = await saveLaneManifest({ rerenderAfter: false });
+      if (!ok) return;
+    }
+    openSettings('secrets', { focusMissing: true });
   });
   root.querySelector('[data-lane-add-port]')?.addEventListener('click', () => {
     syncLaneDraftFromDom(root);
@@ -10023,6 +10102,18 @@ function bindLane(root) {
   root.querySelectorAll('[data-lane-sh-env-remove]').forEach((b) => b.addEventListener('click', () => {
     b.closest('.setup-port-row').remove();
     syncLaneDraftFromDom(root);
+    rerender();
+  }));
+  root.querySelector('[data-lane-add-from]')?.addEventListener('click', () => {
+    syncLaneDraftFromDom(root);
+    state.lane.draft.env.from.push('');
+    rerender();
+    const inputs = el.settingsBody.querySelectorAll('[data-lane-from]');
+    inputs[inputs.length - 1]?.focus();
+  });
+  root.querySelectorAll('[data-lane-from-remove]').forEach((b) => b.addEventListener('click', () => {
+    syncLaneDraftFromDom(root);
+    state.lane.draft.env.from.splice(Number(b.dataset.laneFromRemove), 1);
     rerender();
   }));
   root.querySelector('[data-lane-add-copy]')?.addEventListener('click', () => {
@@ -10333,7 +10424,7 @@ function setupWizardHTML() {
       </details>`;
   } else if (step === 4) {
     body = `<h1>Prepare</h1>
-      <p class="lede">Runs once when a lane is created or repaired. Copy local secrets from Protected; never commit them.</p>
+      <p class="lede">Runs once when a lane is created or repaired. Copy untracked config files from Protected (put secrets in Settings → Secrets + <span class="mono">env.from</span>).</p>
       <label class="field">setup<input class="input mono" data-draft="setup" value="${esc(d.setup || '')}" placeholder="npm install" /></label>
       <label class="field">env.copy <span class="muted">(one path per line)</span>
         <textarea class="setup-yaml mono" data-draft-copy rows="4" spellcheck="false">${esc((d.envCopy || []).join('\n'))}</textarea>
@@ -11507,6 +11598,205 @@ function bindAccounts(root) {
   }));
 }
 
+async function loadSecrets({ focusMissing = false } = {}) {
+  const t = activeTab();
+  if (!t) {
+    state.secrets = { root: null, loading: false, data: null, error: null, editingKey: null };
+    if (state.settings.open && state.settings.page === 'secrets') renderSettings();
+    return;
+  }
+  const root = activeLaneRoot();
+  const sameRoot = state.secrets.root === root;
+  state.secrets = {
+    root,
+    loading: true,
+    data: sameRoot ? state.secrets.data : null,
+    error: null,
+    editingKey: sameRoot ? state.secrets.editingKey : null,
+  };
+  if (state.settings.open && state.settings.page === 'secrets') renderSettings();
+  if (!api) {
+    state.secrets = {
+      root,
+      loading: false,
+      data: { root, envFrom: [], storedKeys: [], storeError: null, manifestError: null },
+      error: null,
+      editingKey: null,
+    };
+    if (state.settings.open && state.settings.page === 'secrets') renderSettings();
+    return;
+  }
+  const seq = state.switchSeq;
+  try {
+    const res = await api.invoke('secrets.list', root);
+    if (seq !== state.switchSeq || activeLaneRoot() !== root) return;
+    const stored = new Set(res?.storedKeys || []);
+    const firstMissing = (res?.envFrom || []).find((k) => !stored.has(k)) || null;
+    const editingKey = focusMissing ? firstMissing : (state.secrets.editingKey ?? null);
+    state.secrets = { root, loading: false, data: res, error: null, editingKey };
+    if (state.settings.open && state.settings.page === 'secrets') {
+      renderSettings();
+      if (editingKey) el.settingsBody.querySelector('[data-secret-edit-val]')?.focus();
+    }
+  } catch (e) {
+    if (seq !== state.switchSeq || activeLaneRoot() !== root) return;
+    state.secrets = {
+      root,
+      loading: false,
+      data: null,
+      error: cleanIpcError(e, 'Could not load secrets'),
+      editingKey: null,
+    };
+    if (state.settings.open && state.settings.page === 'secrets') renderSettings();
+  }
+}
+
+function secretsPageHTML() {
+  const tabs = state.store.tabs;
+  if (!tabs.length) {
+    return `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts or Tests.</p>
+      <div class="list">${settingsRow('folder-simple', 'No repository open', '', 'Open one from the empty screen or ⌘P.', '', 'Secrets follow the open tab.')}</div>`;
+  }
+  const t = tabs.find((x) => x.id === state.store.activeId) || tabs[0];
+  const b = state.repoBoards.get(t.path);
+  const s = state.secrets;
+  const activeRoot = activeLaneRoot();
+  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts or Tests. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — values stay encrypted on this machine.</p>`;
+  const repoHead = (summary = '') =>
+    `<div class="group-head lane-env-head"><div>${esc(t.title)}<small class="mono">${esc(b?.displayRoot || activeRoot || t.path)}</small></div>${summary}</div>`;
+  if ((s.loading && !s.data) || (activeRoot && s.root !== activeRoot)) {
+    return `${head}${repoHead()}<div class="list">${settingsRow('lock-key', 'Secrets', '', '', '<span class="status"><i></i>Loading…</span>')}</div>`;
+  }
+  if (s.error) {
+    return `${head}${repoHead()}<div class="list">${settingsRow('warning-circle', 'Could not load secrets', '', esc(s.error), '<button class="btn" type="button" data-secrets-reload>Retry</button>')}</div>`;
+  }
+  const data = s.data || { envFrom: [], storedKeys: [], storeError: null, manifestError: null };
+  const envFrom = data.envFrom || [];
+  const stored = new Set(data.storedKeys || []);
+  const extras = (data.storedKeys || []).filter((k) => !envFrom.includes(k));
+  const missingCount = envFrom.filter((k) => !stored.has(k)).length;
+  const summaryPill = data.storeError
+    ? `<span class="status warn"><i></i>Secrets store unreadable</span>`
+    : envFrom.length
+      ? (missingCount
+        ? `<span class="status warn"><i></i>${missingCount} missing — Start / Test blocked</span>`
+        : `<span class="status on"><i></i>All env.from secrets set</span>`)
+      : '';
+  const items = [
+    ...envFrom.map((k) => ({ key: k, inRecipe: true, hasValue: stored.has(k) })),
+    ...extras.map((k) => ({ key: k, inRecipe: false, hasValue: true })),
+  ];
+  const storeErrRow = data.storeError
+    ? settingsRow('warning-circle', 'Secrets store is unreadable', '', esc(data.storeError), '<button class="btn" type="button" data-secrets-reload>Retry</button>')
+    : '';
+  const manifestErrRow = data.manifestError
+    ? settingsRow('warning-circle', 'Can’t parse lane.yaml', '', esc(data.manifestError), '<button class="btn" type="button" data-open-lane>Open Lane</button>')
+    : '';
+  const rowHTML = (item) => {
+    const status = item.hasValue
+      ? (item.inRecipe ? `<span class="status on"><i></i>Set</span>` : `<span class="status"><i></i>Unused</span>`)
+      : `<span class="status warn"><i></i>Missing</span>`;
+    const sub = item.inRecipe
+      ? (item.hasValue ? 'Listed in env.from' : 'Listed in env.from · missing value')
+      : 'Not in env.from';
+    if (s.editingKey === item.key) {
+      return `<form class="list-row secrets secrets-edit" data-secret-edit-form="${esc(item.key)}">${iconHTML('lock-key')}<div class="name"><span class="mono">${esc(item.key)}</span><small>${sub}</small></div><div class="acct-fields"><input class="input mono" name="value" type="password" placeholder="Enter value" aria-label="Value for ${esc(item.key)}" data-secret-edit-val autocomplete="off" required /></div>${status}<span class="row-actions"><button class="btn" type="button" data-secret-cancel>Cancel</button><button class="btn primary" type="submit">Save</button></span></form>`;
+    }
+    const detail = item.hasValue
+      ? (item.inRecipe ? 'Encrypted on this machine' : 'Not in env.from — won’t be injected on Start or Test')
+      : 'Start / Test will refuse until set';
+    const actions = item.hasValue
+      ? `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`
+      : `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Set…</button></span>`;
+    return `<div class="list-row secrets">${iconHTML('lock-key')}<div class="name"><span class="mono">${esc(item.key)}</span><small>${sub}</small></div><div class="detail">${detail}</div>${status}${actions}</div>`;
+  };
+  const listBody = items.length
+    ? items.map(rowHTML).join('')
+    : (!storeErrRow && !manifestErrRow
+      ? settingsRow('lock-key', 'No secrets declared for this repo', '', 'Add key names under env.from in Lane settings so Start and Test inject them.', '<button class="btn" type="button" data-open-lane>Open Lane</button>')
+      : '');
+  return `${head}${repoHead(summaryPill)}
+    <div class="list">${storeErrRow}${manifestErrRow}${listBody}</div>
+    <div class="group-head">Add secret<small>Only keys listed in <span class="mono">env.from</span> are injected at Start and Test.</small></div>
+    <div class="list">
+      <form class="list-row acct secrets-add" data-secret-add-form>${iconHTML('plus')}<div class="name">New secret<small>Stored with OS encryption</small></div><div class="acct-fields"><input class="input mono" name="key" placeholder="KEY_NAME" aria-label="Secret key name" autocomplete="off" required /><input class="input mono" name="value" type="password" placeholder="Value" aria-label="Secret value" autocomplete="off" required /></div><button class="btn primary" type="submit">Save</button><span></span></form>
+    </div>`;
+}
+
+function bindSecrets(root) {
+  root.querySelectorAll('[data-secrets-reload]').forEach((b) => b.addEventListener('click', () => loadSecrets()));
+  root.querySelectorAll('[data-open-lane]').forEach((b) => b.addEventListener('click', () => openSettings('lane')));
+  root.querySelectorAll('[data-secret-edit]').forEach((b) => b.addEventListener('click', () => {
+    state.secrets.editingKey = b.dataset.secretEdit;
+    renderSettings();
+    el.settingsBody.querySelector('[data-secret-edit-val]')?.focus();
+  }));
+  root.querySelectorAll('[data-secret-cancel]').forEach((b) => b.addEventListener('click', () => {
+    const prevKey = state.secrets.editingKey;
+    state.secrets.editingKey = null;
+    renderSettings();
+    if (prevKey) el.settingsBody.querySelector(`[data-secret-edit="${CSS.escape(prevKey)}"]`)?.focus();
+  }));
+  root.querySelectorAll('[data-secret-edit-form]').forEach((f) => f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const key = f.dataset.secretEditForm;
+    const value = f.elements.value?.value ?? '';
+    const repoRoot = activeLaneRoot();
+    if (!repoRoot) return;
+    const btn = f.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const next = await invoke('secrets.set', { key, value, root: repoRoot });
+      const stored = new Set(next?.storedKeys || []);
+      const nextMissing = (next?.envFrom || []).find((k) => k !== key && !stored.has(k)) || null;
+      state.secrets = { root: repoRoot, loading: false, data: next, error: null, editingKey: nextMissing };
+      const allSet = Boolean(next?.envFrom?.length) && !nextMissing && (next.envFrom || []).every((k) => stored.has(k));
+      toast(allSet ? `Saved ${key} · all env.from secrets set` : `Saved ${key}`, 'ok');
+      renderSettings();
+      if (nextMissing) el.settingsBody.querySelector('[data-secret-edit-val]')?.focus();
+    } catch {
+      if (btn) btn.disabled = false;
+    }
+  }));
+  root.querySelector('[data-secret-add-form]')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const key = (f.elements.key?.value ?? '').trim();
+    const value = f.elements.value?.value ?? '';
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      toast('Secret key must use letters, digits, and underscores (cannot start with a digit).', 'warn');
+      f.elements.key?.focus();
+      return;
+    }
+    const repoRoot = activeLaneRoot();
+    if (!repoRoot) return;
+    const btn = f.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const next = await invoke('secrets.set', { key, value, root: repoRoot });
+      state.secrets = { root: repoRoot, loading: false, data: next, error: null, editingKey: null };
+      toast(`Saved ${key}`, 'ok');
+      renderSettings();
+    } catch {
+      if (btn) btn.disabled = false;
+    }
+  });
+  root.querySelectorAll('[data-secret-remove]').forEach((b) => b.addEventListener('click', async () => {
+    const key = b.dataset.secretRemove;
+    const repoRoot = activeLaneRoot();
+    if (!repoRoot) return;
+    b.disabled = true;
+    try {
+      const next = await invoke('secrets.remove', { key, root: repoRoot });
+      state.secrets = { root: repoRoot, loading: false, data: next, error: null, editingKey: null };
+      toast(`Removed ${key}`, 'ok');
+      renderSettings();
+    } catch {
+      b.disabled = false;
+    }
+  }));
+}
+
 async function loadIdentity() {
   const seq = state.switchSeq;
   const path = activeTab()?.path || null;
@@ -12376,17 +12666,18 @@ async function applyCleanupSelection(selected) {
   }
 }
 
-function openSettings(page = state.settings.page) {
+function openSettings(page = state.settings.page, opts = {}) {
   activeTabEditCancel?.();
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
   if (state.cleanup.open) closeCleanup({ repaint: false });
   if (page !== 'statistics') resetStatsCombine();
   state.settings.open = true;
   state.settings.page = page;
-  if (page === 'repositories' || page === 'lane' || page === 'resources') seedActiveRepoBoard();
+  if (page === 'repositories' || page === 'lane' || page === 'resources' || page === 'secrets') seedActiveRepoBoard();
   paint();
   renderSettings();
   if (page === 'accounts') { loadIdentity(); loadAccounts(); }
+  if (page === 'secrets') loadSecrets({ focusMissing: Boolean(opts?.focusMissing) });
   if (page === 'repositories') loadRepos();
   if (page === 'lane') loadLane();
   if (page === 'resources') {
@@ -12427,6 +12718,7 @@ function renderSettings() {
     bindGraphRefPriority(el.settingsBody);
   }
   if (page === 'accounts') { bindIdentity(el.settingsBody); bindAccounts(el.settingsBody); }
+  if (page === 'secrets') bindSecrets(el.settingsBody);
   if (page === 'repositories') bindRepos(el.settingsBody);
   if (page === 'lane') bindLane(el.settingsBody);
   if (page === 'resources') bindResources(el.settingsBody);
@@ -12500,6 +12792,12 @@ function syncSettingsAfterTabSwitch({ afterSelect = true } = {}) {
     if (afterSelect) { loadIdentity(); loadAccounts(); }
     return;
   }
+  if (page === 'secrets') {
+    seedActiveRepoBoard();
+    renderSettings();
+    if (afterSelect) loadSecrets();
+    return;
+  }
   if (page === 'repositories') {
     seedActiveRepoBoard();
     renderSettings();
@@ -12536,6 +12834,7 @@ function paletteCommands() {
     { id: 'feedback', label: 'Feedback…', run: () => { closePalette(); openFeedbackSheet(); }, match: ['tell me', 'report', 'feedback'] },
     { id: 'settings', label: 'Settings…', run: () => openSettings() },
     { id: 'lane-settings', label: 'Lane: edit lane.yaml…', run: () => openSettings('lane'), when: !!state.board, match: ['manifest', 'lane.yaml', 'run command', 'ports'] },
+    { id: 'secrets-settings', label: 'Secrets: manage repo env secrets…', run: () => openSettings('secrets'), when: !!state.board, match: ['secrets', 'env', 'env.from', 'keys', 'credentials'] },
     { id: 'resources', label: 'Resources: memory, CPU, uptime', run: () => openSettings('resources'), when: !!state.board, match: ['usage', 'memory', 'cpu', 'uptime', 'budget'] },
     { id: 'graph-cols', label: 'Graph columns…', run: () => openSettings('graph'), match: ['columns', 'sha', 'author', 'hide', 'reorder'] },
     { id: 'stats', label: 'Statistics: commits, authors, agents', run: () => openSettings('statistics'), when: !!state.board, match: ['stats', 'insights', 'contributors', 'activity'] },
@@ -12769,6 +13068,12 @@ document.addEventListener('keydown', (e) => {
     else if (state.branchOverview.open) closeBranchOverview();
     else if (state.settings.open) {
       if (state.settings.page === 'statistics' && statsView.combining) cancelStatsCombine();
+      else if (state.settings.page === 'secrets' && state.secrets.editingKey != null) {
+        const prevKey = state.secrets.editingKey;
+        state.secrets.editingKey = null;
+        renderSettings();
+        el.settingsBody.querySelector(`[data-secret-edit="${CSS.escape(prevKey)}"]`)?.focus();
+      }
       else if (state.settings.page === 'setup') openSettings('lane');
       else closeSettings();
     }

@@ -198,6 +198,8 @@ ports:
 
 Every lane run receives `PLENUM_LANE`, `PLENUM_OFFSET`, `PLENUM_SLOTS` (when `ports.slots` is set), plus `PLENUM_PORT_<NAME>` and `PLENUM_URL_<NAME>` for each exposed port. Use `ports.host` for a recipe-wide default hostname, `ports.slots` to cap total slots (useful for OAuth redirect allowlists), and `prereq` for one-time per-machine non-interactive prerequisites.
 
+For test/dev credentials, list key names under `env.from` in `.plenum/lane.yaml` and store their values encrypted on your machine in **Settings → Secrets**. Plenum injects declared keys into lane, test, resource, and shared processes at spawn time without writing `.env` files or exposing secret values to MCP tools.
+
 ### Resources
 
 For a stack with more than one app, describe the pieces as `resources` instead of one `run` line. A lane then runs only the resources it changes and borrows the rest from a copy that is already running, so a lane that only touches the web app doesn't start its own database and backend.

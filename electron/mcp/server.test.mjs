@@ -448,3 +448,53 @@ test('lane.status lists each lane\'s warnings (code and message); lane.up names 
   assert.match(up.description, /switch-failed/);
   assert.match(up.description, /resources-invalid/);
 });
+
+test('manifest.reference documents env.from; repo.doctor and lane.up never expose secret values and have no secrets MCP tool', async () => {
+  const { setDefaultKeyProviderForTests, set: setSecret } = await import('../lane/secrets.mjs');
+  let masterKey = Buffer.alloc(32, 5);
+  const prevHome = process.env.HOME;
+  process.env.HOME = HOME;
+  setDefaultKeyProviderForTests({
+    async readMasterKey() { return masterKey; },
+    async createMasterKey(k) { masterKey = Buffer.from(k); return { created: true }; },
+  });
+
+  const r = resourceRepo([
+    'version: 1',
+    'run: node -e "setInterval(()=>{},1000)"',
+    'test: node -e "process.exit(0)"',
+    'env:',
+    '  from:',
+    '    - API_TOKEN',
+    '    - MISSING_TOKEN',
+    'ports:',
+    '  offset: 10',
+    '  expose: {}',
+    '',
+  ].join('\n'));
+  try {
+    assert.equal(toolNames().some((n) => n.startsWith('secrets.')), false);
+    const refRes = await callMsg('manifest.reference', {});
+    const refJson = JSON.parse(refRes.result.content[0].text);
+    assert.ok('env.from' in refJson.keys);
+
+    await setSecret(r.root, 'API_TOKEN', 'mcp-hidden-secret-value');
+    const docRes = await callMsg('repo.doctor', { path: r.root });
+    const docText = docRes.result.content[0].text;
+    assert.match(docText, /MISSING_TOKEN/);
+    assert.equal(docText.includes('mcp-hidden-secret-value'), false);
+
+    const upRes = await callMsg('lane.up', { path: r.root, lane: 1 });
+    assert.equal(upRes.result.isError, true);
+    assert.match(upRes.result.content[0].text, /MISSING_TOKEN/);
+    assert.equal(upRes.result.content[0].text.includes('mcp-hidden-secret-value'), false);
+
+    const testRes = await callMsg('lane.test', { path: r.root, lane: 1 });
+    assert.equal(testRes.result.isError, true);
+    assert.match(testRes.result.content[0].text, /MISSING_TOKEN/);
+  } finally {
+    setDefaultKeyProviderForTests(null);
+    process.env.HOME = prevHome;
+    await r.rm();
+  }
+});

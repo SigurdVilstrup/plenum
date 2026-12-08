@@ -198,10 +198,12 @@ function buildTargetObject(m) {
     }
   }
   if (m.protected === 'shared') target.protected = 'shared';
+  const from = m.env?.from || [];
   const copy = m.env?.copy || [];
   const set = m.env?.set && typeof m.env.set === 'object' && !Array.isArray(m.env.set) ? m.env.set : {};
-  if (copy.length || Object.keys(set).length) {
+  if (from.length || copy.length || Object.keys(set).length) {
     target.env = {};
+    if (from.length) target.env.from = from;
     if (copy.length) target.env.copy = copy;
     if (Object.keys(set).length) target.env.set = set;
   }
@@ -269,14 +271,14 @@ function patchMapBlock(block, targetObj, level, indentSize, { preserveTargetOrde
     if (val === undefined) continue;
     const prev = existingByKey.get(key);
     const fullPath = pathPrefix ? `${pathPrefix}.${key}` : key;
-    const isListField = fullPath === 'env.copy';
+    const isListField = fullPath === 'env.copy' || fullPath === 'env.from';
     const isExpose = fullPath === 'ports.expose';
     const padStr = ' '.repeat(indentSize * level);
 
     if (!prev) {
       out.push(...formatValueLines(key, val, level, indentSize, {
         asList: isListField,
-        listKeys: fullPath === 'env' ? new Set(['copy']) : undefined,
+        listKeys: fullPath === 'env' ? new Set(['from', 'copy']) : undefined,
       }));
       continue;
     }
@@ -306,7 +308,7 @@ function patchMapBlock(block, targetObj, level, indentSize, { preserveTargetOrde
       } else {
         out.push(...formatValueLines(key, val, level, indentSize, {
           inlineComment: prev.inlineComment,
-          listKeys: fullPath === 'env' ? new Set(['copy']) : undefined,
+          listKeys: fullPath === 'env' ? new Set(['from', 'copy']) : undefined,
         }));
       }
       continue;

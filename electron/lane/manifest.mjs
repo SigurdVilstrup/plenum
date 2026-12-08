@@ -183,6 +183,10 @@ function normalizeNameList(raw) {
   return out.length ? out : undefined;
 }
 
+function normalizeEnvFrom(raw) {
+  return normalizeNameList(raw) || [];
+}
+
 /**
  * Normalize `resources`: `{ name: { run, ready?, stop?, needs?, expose?, shared?, icon? } }`.
  * Field order is fixed so two normalizations compare equal via JSON.stringify.
@@ -442,6 +446,7 @@ export function buildManifestFromRaw(raw) {
     ...(resourcesIn ? { resources: resourcesIn } : {}),
     ...(protectedIn ? { protected: protectedIn } : {}),
     env: {
+      from: normalizeEnvFrom(raw.env?.from),
       copy: Array.isArray(raw.env?.copy) ? raw.env.copy : [],
       // Env values are strings: `PORT: 4600` and a form's "4600" must load the same (Save compares them).
       set: normalizeEnvMap(raw.env?.set),
@@ -574,13 +579,13 @@ export function isLaneEnvKey(key) {
  * `PLENUM_SLOTS`, `PLENUM_PORT_<NAME>`, `PLENUM_URL_<NAME>`, plus `manifest.env.set`).
  * Strips inherited lane `PLENUM_*` vars so spawning from inside another lane stays clean.
  */
-export function buildLaneEnv(manifest, portSlot, baseEnv = process.env) {
+export function buildLaneEnv(manifest, portSlot, baseEnv = process.env, { secrets } = {}) {
   const safeManifest = manifest ?? { ports: { offset: 0, expose: {} } };
   const slot = Number(portSlot) || 0;
-  return laneEnv(safeManifest, slot, resolvePorts(safeManifest, slot), resolveAllUrls(safeManifest, slot), baseEnv);
+  return laneEnv(safeManifest, slot, resolvePorts(safeManifest, slot), resolveAllUrls(safeManifest, slot), baseEnv, undefined, secrets);
 }
 
-function laneEnv(safeManifest, slot, ports, urls, baseEnv, resource) {
+function laneEnv(safeManifest, slot, ports, urls, baseEnv, resource, secrets) {
   const offset = (safeManifest.ports?.offset ?? 0) * slot;
   const ctx = {
     offset,
@@ -596,6 +601,11 @@ function laneEnv(safeManifest, slot, ports, urls, baseEnv, resource) {
   const env = { ...baseEnv };
   for (const k of Object.keys(env)) {
     if (isLaneEnvKey(k)) delete env[k];
+  }
+  if (secrets && typeof secrets === 'object') {
+    for (const k of safeManifest.env?.from ?? []) {
+      if (Object.hasOwn(secrets, k)) env[k] = String(secrets[k]);
+    }
   }
   env.PLENUM_LANE = String(slot);
   env.PLENUM_OFFSET = String(offset);
@@ -632,10 +642,10 @@ export function envSignature(bindings) {
  * A binding without a numeric `slot` counts as unbound. `envSig` = `envSignature(bindings)`:
  * it covers bindings only, not `ownerSlot` or the manifest.
  */
-export function buildInstanceEnv(manifest, { ownerSlot, bindings } = {}, baseEnv = process.env) {
+export function buildInstanceEnv(manifest, { ownerSlot, bindings, secrets } = {}, baseEnv = process.env) {
   const envSig = envSignature(bindings);
   const resources = manifest?.resources;
-  if (!resources) return { ...buildLaneEnv(manifest, ownerSlot, baseEnv), envSig };
+  if (!resources) return { ...buildLaneEnv(manifest, ownerSlot, baseEnv, { secrets }), envSig };
   const owner = Number(ownerSlot) || 0;
   const slotOf = (r) => {
     const s = bindings?.[r]?.slot;
@@ -664,7 +674,7 @@ export function buildInstanceEnv(manifest, { ownerSlot, bindings } = {}, baseEnv
     ports[name] = resource[rs[0]].ports[name];
     if (resource[rs[0]].urls[name]) urls[name] = resource[rs[0]].urls[name];
   }
-  return { ...laneEnv(manifest, owner, ports, urls, baseEnv, resource), envSig };
+  return { ...laneEnv(manifest, owner, ports, urls, baseEnv, resource, secrets), envSig };
 }
 
 /**
@@ -765,9 +775,14 @@ export function dumpManifest(m, { indent = 2, eol = '\n' } = {}) {
     }
   }
   if (m.protected === 'shared') lines.push('protected: shared');
+  const from = m.env?.from || [];
   const copy = m.env?.copy || [];
   const set = m.env?.set && typeof m.env.set === 'object' && !Array.isArray(m.env.set) ? m.env.set : {};
-  if (copy.length || Object.keys(set).length) lines.push('env:');
+  if (from.length || copy.length || Object.keys(set).length) lines.push('env:');
+  if (from.length) {
+    lines.push(`${pad(1)}from:`);
+    for (const k of from) lines.push(`${pad(2)}- ${yamlScalar(k)}`);
+  }
   if (copy.length) {
     lines.push(`${pad(1)}copy:`);
     for (const p of copy) lines.push(`${pad(2)}- ${yamlScalar(p)}`);
@@ -892,6 +907,7 @@ export function normalizeManifestInput(obj) {
     ...(resourcesIn ? { resources: resourcesIn } : {}),
     ...(protectedIn ? { protected: protectedIn } : {}),
     env: {
+      from: normalizeEnvFrom(envIn.from),
       copy: Array.isArray(envIn.copy) ? envIn.copy.map(String).filter(Boolean) : [],
       set: normalizeEnvMap(envIn.set),
     },
@@ -930,6 +946,7 @@ export function manifestReference() {
       test: 'Optional one-shot test command run by Test / lane.test.',
       resources: 'Optional resource graph: { <name>: { run, ready?, stop?, needs?, expose?, shared?, icon? } }. When valid, Start runs these instead of `run`; `needs` lists resources started first, `ready` is its readiness probe (rendered at the instance’s own slot, so point it at the resource’s own exposed ports, e.g. {port.api} on the resource that exposes api), `stop` its stop command, `expose` lists ports.expose names the resource serves (each name can be exposed by only one resource), `shared: true` runs one instance per repo from the primary checkout (how infra is expressed), `icon` picks its board icon. A lane runs only the resources it owns and borrows the rest from a running instance; pick the owned ones with `plenum up <lane> --with web,backend` or MCP `lane.up { resources: [...] }` (unknown names are rejected with the valid ones, and the choice is remembered for the lane). Invalid resources fall back to `run`.',
       protected: "Optional. `shared` lets lanes borrow the resources Protected is running; omitted means isolated (the default, nothing borrowed from Protected).",
+      'env.from': 'Optional list of secret env var names stored encrypted on this machine (Settings → Secrets) and injected into lane, test, resource, and shared processes. Values never go in lane.yaml or MCP.',
       'env.copy': 'Optional list of repo-relative files copied from Protected to new lanes (e.g. .env).',
       'env.set': 'Optional map of extra/renamed env vars with template substitution.',
       'ports.offset': 'Port increment per slot (lane port = base + offset * slot; Protected is slot 0).',

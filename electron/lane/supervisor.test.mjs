@@ -995,3 +995,134 @@ test('down on Protected with confirm: true refuses to stop Protected if baseline
     await resCleanup(f);
   }
 });
+
+test('env.from secrets block up/test/sharedUp/sharedRestart when missing, inject when set, and allow down when removed', async () => {
+  const { setDefaultKeyProviderForTests, set: setSecret, remove: removeSecret } = await import('./secrets.mjs');
+  let masterKey = Buffer.alloc(32, 9);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-sup-secrets-home-'));
+  const prevHome = process.env.HOME;
+  process.env.HOME = home;
+  setDefaultKeyProviderForTests({
+    async readMasterKey() { return masterKey; },
+    async createMasterKey(k) { masterKey = Buffer.from(k); return { created: true }; },
+  });
+
+  const { root, wt } = await fixture();
+  const outRun = path.join(wt, 'seen-run.json');
+  const outTest = path.join(wt, 'seen-test.json');
+  const outShared = path.join(root, 'seen-shared.json');
+  const runJs = path.join(wt, 'run-dump.cjs');
+  const testJs = path.join(wt, 'test-dump.cjs');
+  const sharedJs = path.join(root, 'shared-dump.cjs');
+  fs.writeFileSync(runJs, `require('fs').writeFileSync(${JSON.stringify(outRun)}, JSON.stringify({val: process.env.DB_PASS || null})); setInterval(()=>{}, 1000);`);
+  fs.writeFileSync(testJs, `require('fs').writeFileSync(${JSON.stringify(outTest)}, JSON.stringify({val: process.env.DB_PASS || null})); process.exit(0);`);
+  fs.writeFileSync(sharedJs, `require('fs').writeFileSync(${JSON.stringify(outShared)}, JSON.stringify({val: process.env.DB_PASS || null})); setInterval(()=>{}, 1000);`);
+
+  try {
+    fs.writeFileSync(
+      path.join(root, '.plenum', 'lane.yaml'),
+      [
+        'version: 1',
+        'shared:',
+        `  run: node ${JSON.stringify(sharedJs)}`,
+        `run: node ${JSON.stringify(runJs)}`,
+        `test: node ${JSON.stringify(testJs)}`,
+        'env:',
+        '  from:',
+        '    - DB_PASS',
+        'ports:',
+        '  offset: 100',
+        '  expose: {}',
+        '',
+      ].join('\n'),
+    );
+
+    // Missing secret refuses up, test, and sharedUp without spawning
+    await assert.rejects(() => supervisor.up(root, 1), (err) => err?.code === 'SECRETS_MISSING' && err.missingKeys.includes('DB_PASS'));
+    await assert.rejects(() => supervisor.test(root, 1), (err) => err?.code === 'SECRETS_MISSING' && err.missingKeys.includes('DB_PASS'));
+    await assert.rejects(() => supervisor.sharedUp(root), (err) => err?.code === 'SECRETS_MISSING' && err.missingKeys.includes('DB_PASS'));
+    assert.equal(fs.existsSync(outRun), false);
+    assert.equal(fs.existsSync(outShared), false);
+
+    // Set secret: up, test, and sharedUp succeed and processes receive the secret value
+    await setSecret(root, 'DB_PASS', 's3cr3t-pass');
+    await supervisor.up(root, 1);
+    const deadline = Date.now() + 4000;
+    while ((!fs.existsSync(outRun) || !fs.existsSync(outShared)) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.equal(JSON.parse(fs.readFileSync(outRun, 'utf8')).val, 's3cr3t-pass');
+    assert.equal(JSON.parse(fs.readFileSync(outShared, 'utf8')).val, 's3cr3t-pass');
+
+    const testRes = await supervisor.test(root, 1);
+    assert.equal(testRes.ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(outTest, 'utf8')).val, 's3cr3t-pass');
+
+    // Removing secret refuses sharedRestart BEFORE stopping running shared, while down still works
+    await removeSecret(root, 'DB_PASS');
+    await assert.rejects(() => supervisor.sharedRestart(root), (err) => err?.code === 'SECRETS_MISSING');
+    assert.equal((await supervisor.sharedStatus(root)).running, true);
+
+    await supervisor.down(root, 1);
+    await supervisor.sharedDown(root);
+    assert.equal(supervisor.getProc(root, 1)?.running ?? false, false);
+  } finally {
+    await supervisor.down(root, 1).catch(() => {});
+    await supervisor.sharedDown(root).catch(() => {});
+    setDefaultKeyProviderForTests(null);
+    process.env.HOME = prevHome;
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('resource mode injects env.from into shared:true resources and reconcile refuses restart before killing on missing secret', async () => {
+  const { setDefaultKeyProviderForTests, set: setSecret, remove: removeSecret } = await import('./secrets.mjs');
+  let masterKey = Buffer.alloc(32, 11);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-res-secrets-home-'));
+  const prevHome = process.env.HOME;
+  process.env.HOME = home;
+  setDefaultKeyProviderForTests({
+    async readMasterKey() { return masterKey; },
+    async createMasterKey(k) { masterKey = Buffer.from(k); return { created: true }; },
+  });
+
+  const f = await resFixture();
+  try {
+    const srvWithSecret = `import http from 'node:http'; const name = process.argv[2]; const s = http.createServer((q, r) => r.end(JSON.stringify({ name, secret: process.env.RES_SECRET || null }))); s.listen(Number(process.env['PLENUM_PORT_' + name]));\n`;
+    fs.writeFileSync(path.join(f.root, 'sec-srv.mjs'), srvWithSecret);
+    fs.writeFileSync(path.join(f.lanes.a, 'sec-srv.mjs'), srvWithSecret);
+    const customRecipe = resRecipe(f.base)
+      .replaceAll('node server.mjs', 'node sec-srv.mjs')
+      + 'env:\n  from:\n    - RES_SECRET\n';
+    fs.writeFileSync(path.join(f.root, '.plenum', 'lane.yaml'), customRecipe);
+    await setSecret(f.root, 'RES_SECRET', 'infra-token');
+    const upRes = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
+    assert.equal(upRes.state, 'ready', upRes.error);
+
+    // Both shared:true (infra on db port) and lane-owned (web) receive RES_SECRET
+    assert.equal((await resGet(f.port('db', 0))).secret, 'infra-token');
+    assert.equal((await resGet(f.port('web', upRes.portSlot))).secret, 'infra-token');
+
+    // Remove secret while running: changing selection (which triggers a restart/start in reconcile) refuses BEFORE killing web
+    const webKey = supervisor.instanceKey(f.lanes.a, 'web');
+    const webPidBefore = supervisor.getInstances(f.root)[webKey].pid;
+    await removeSecret(f.root, 'RES_SECRET');
+    await assert.rejects(
+      () => supervisor.setLaneResources(f.root, f.lanes.a, ['web', 'backend']),
+      (err) => err?.code === 'SECRETS_MISSING',
+    );
+    assert.equal(supervisor.getInstances(f.root)[webKey]?.pid, webPidBefore);
+    assert.equal(resAlive(webPidBefore), true);
+
+    // Stop-only down still succeeds cleanly even with secret removed
+    const stopped = await supervisor.down(f.root, f.lanes.a);
+    assert.equal(stopped?.state, 'stopped');
+  } finally {
+    await resCleanup(f);
+    setDefaultKeyProviderForTests(null);
+    process.env.HOME = prevHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

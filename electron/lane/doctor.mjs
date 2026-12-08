@@ -14,6 +14,7 @@ import {
   wiringChecks,
 } from './port-scour.mjs';
 import { buildAgentPrompt } from './agent-prompt.mjs';
+import { listKeys as listSecretKeys } from './secrets.mjs';
 
 /** Per-worktree / local marker files under `.plenum/` that belong in `.gitignore` (never ignore all of `.plenum/`). */
 export const LOCAL_GITIGNORE_ENTRIES = [
@@ -31,7 +32,7 @@ export async function doctor(repoPath) {
   const proposed = {
     version: 1,
     ports: { offset: 100, expose: {} },
-    env: { copy: [], set: {} },
+    env: { from: [], copy: [], set: {} },
   };
 
   const pkg = await readJson(path.join(root, 'package.json'));
@@ -205,6 +206,20 @@ export async function doctor(repoPath) {
     existing = await loadManifest(manifestPath(root));
   } catch { /* ignore */ }
   for (const w of readyProbeWarnings(existing)) findings.push(`warning: ${w}`);
+  let missingSecrets = [];
+  const declaredSecrets = existing?.env?.from || [];
+  if (declaredSecrets.length) {
+    const secretsRoot = await resolvePrimaryRoot(root);
+    try {
+      const stored = new Set(await listSecretKeys(secretsRoot));
+      missingSecrets = declaredSecrets.filter((k) => !stored.has(k));
+      if (missingSecrets.length) {
+        findings.push(`missing secrets for env.from on this machine: ${missingSecrets.join(', ')} (set in Settings → Secrets)`);
+      }
+    } catch {
+      findings.push('secrets store is unreadable — check Settings → Secrets');
+    }
+  }
   const forWiring = existing || proposed;
   const frontends = await detectFrontends(root, pkg, hits);
   const isVite = frontends.includes('vite');
@@ -244,6 +259,7 @@ export async function doctor(repoPath) {
     canAccept,
     hasManifest: !!existing,
     isVite,
+    missingSecrets,
     missingIgnores: gitignore.missing,
     ignoresManifest: gitignore.ignoresManifest,
     scanStats: {
@@ -265,6 +281,7 @@ export async function doctor(repoPath) {
     frontends,
     wiring,
     diff,
+    missingSecrets,
     scanStats: {
       scannedFiles: scan.scannedFiles,
       totalFiles: scan.totalFiles,
@@ -273,6 +290,14 @@ export async function doctor(repoPath) {
     },
     agentPrompt,
   };
+}
+
+async function resolvePrimaryRoot(root) {
+  try {
+    const common = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root)).trim();
+    if (common && path.basename(common) === '.git') return path.dirname(common);
+  } catch { /* non-git fixture */ }
+  return root;
 }
 
 function exposePortNum(entry) {

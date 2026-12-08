@@ -37,6 +37,7 @@ export function buildAgentPrompt(ctx = {}) {
     ? proposed.env.set
     : {};
   const findings = Array.isArray(ctx.findings) ? ctx.findings : [];
+  const missingSecrets = Array.isArray(ctx.missingSecrets) ? ctx.missingSecrets : [];
   const missingIgnores = Array.isArray(ctx.missingIgnores) ? ctx.missingIgnores : [];
 
   const lines = [];
@@ -115,6 +116,9 @@ export function buildAgentPrompt(ctx = {}) {
   }
   if (missingIgnores.length) {
     lines.push(`- Missing from \`.gitignore\`: ${missingIgnores.map((p) => `\`${p}\``).join(', ')}`);
+  }
+  if (missingSecrets.length) {
+    lines.push(`- Missing \`env.from\` secrets on this machine (${missingSecrets.map((k) => `\`${k}\``).join(', ')}): ask the user to set their values in Settings → Secrets (never invent a credentials MCP tool or read \`.env\` contents).`);
   }
   lines.push('');
   lines.push('## Port hits to fix or allowlist');

@@ -802,3 +802,68 @@ test('patchManifestYaml keeps comments when env.set has a number and the form se
   assert.match(out, /protected: shared/);
   assert.equal(normalizeManifestInput({ version: 1, run: 'x', env: { set: { A: 1, B: null } } }).env.set.A, '1');
 });
+
+test('env.from parses, dumps, and patches while preserving comments and formatting as list', () => {
+  const raw = parseYaml('version: 1\nrun: npm dev\nenv:\n  from: [DATABASE_URL, STRIPE_KEY, DATABASE_URL]\n');
+  const m = buildManifestFromRaw(raw);
+  assert.deepEqual(m.env.from, ['DATABASE_URL', 'STRIPE_KEY']);
+
+  const dumped = dumpManifest(m);
+  assert.match(dumped, /env:\n {2}from:\n {4}- DATABASE_URL\n {4}- STRIPE_KEY\n/);
+  assert.deepEqual(buildManifestFromRaw(parseYaml(dumped)), m);
+
+  const existing = '# keep me\nversion: 1\nrun: npm dev\nenv:\n  # secret keys\n  from:\n    - DATABASE_URL\n  set:\n    FOO: bar\nports:\n  offset: 100\n  expose: {}\n';
+  const next = normalizeManifestInput({
+    version: 1,
+    run: 'npm dev',
+    env: { from: ['DATABASE_URL', 'DEMO_PASSWORD'], set: { FOO: 'bar' } },
+    ports: { offset: 100, expose: {} },
+  });
+  const patched = patchManifestYaml(existing, next);
+  assert.match(patched, /^# keep me\n/);
+  assert.match(patched, /# secret keys\n {2}from:\n {4}- DATABASE_URL\n {4}- DEMO_PASSWORD\n/);
+  assert.deepEqual(buildManifestFromRaw(parseYaml(patched)), next);
+});
+
+test('buildLaneEnv and buildInstanceEnv inject env.from secrets with correct precedence and ignore undeclared keys', () => {
+  const m = buildManifestFromRaw(parseYaml([
+    'version: 1',
+    'run: node app.js',
+    'env:',
+    '  from:',
+    '    - DATABASE_URL',
+    '    - PLENUM_LANE',
+    '    - OVERRIDE_ME',
+    '  set:',
+    '    OVERRIDE_ME: from-set',
+    'ports:',
+    '  offset: 100',
+    '  expose:',
+    '    web: 3000',
+    '',
+  ].join('\n')));
+
+  const secrets = {
+    DATABASE_URL: 'postgres://secret',
+    PLENUM_LANE: 'hijacked-lane',
+    OVERRIDE_ME: 'from-secret',
+    UNDECLARED_SECRET: 'must-not-leak',
+  };
+
+  const { env } = buildLaneEnv(
+    m,
+    2,
+    { HOME: '/h', DATABASE_URL: 'stale-base', UNDECLARED_SECRET: 'base-only' },
+    { secrets },
+  );
+  assert.equal(env.DATABASE_URL, 'postgres://secret');
+  assert.equal(env.PLENUM_LANE, '2'); // PLENUM_* beats env.from
+  assert.equal(env.OVERRIDE_ME, 'from-set'); // env.set beats env.from
+  assert.equal(env.UNDECLARED_SECRET, 'base-only'); // undeclared stored secret not injected
+
+  const inst = buildInstanceEnv(m, { ownerSlot: 2, secrets }, { HOME: '/h' });
+  assert.equal(inst.env.DATABASE_URL, 'postgres://secret');
+  assert.equal('UNDECLARED_SECRET' in inst.env, false);
+
+  assert.ok('env.from' in manifestReference().keys);
+});

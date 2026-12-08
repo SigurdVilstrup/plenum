@@ -31,6 +31,7 @@ import { sampleUsage } from './lane/usage.mjs';
 import * as terminal from './lane/terminal.mjs';
 import { doctor, acceptManifest, writeManifest } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
+import * as secrets from './lane/secrets.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
 import { getIdentity, setIdentity } from './git/identity.mjs';
 import * as creds from './git/credentials.mjs';
@@ -851,6 +852,40 @@ ipcMain.handle('accounts.ghSetup', async () => {
   await creds.ghSetupGit();
   return accountsList();
 });
+async function secretsState(root) {
+  const m = await getManifest(root).catch((err) => ({ manifest: null, error: String(err?.message || err) }));
+  let storedKeys = [];
+  let storeError = null;
+  try {
+    storedKeys = await secrets.listKeys(root);
+  } catch (err) {
+    storeError = String(err?.message || err);
+  }
+  return {
+    root,
+    envFrom: m?.manifest?.env?.from || [],
+    storedKeys,
+    storeError,
+    manifestError: m?.error || null,
+  };
+}
+ipcMain.handle('secrets.list', async (_e, rootArg) => {
+  const root = tabRoot(rootArg);
+  if (!root) throw new Error('No repository open.');
+  return secretsState(root);
+});
+ipcMain.handle('secrets.set', async (_e, payload) => {
+  const root = tabRoot(payload?.root);
+  if (!root) throw new Error('No repository open.');
+  await secrets.set(root, payload?.key, payload?.value);
+  return secretsState(root);
+});
+ipcMain.handle('secrets.remove', async (_e, payload) => {
+  const root = tabRoot(payload?.root);
+  if (!root) throw new Error('No repository open.');
+  await secrets.remove(root, payload?.key);
+  return secretsState(root);
+});
 ipcMain.handle('git.identity.get', () => getIdentity(activePath()));
 ipcMain.handle('git.identity.set', (_e, payload) => setIdentity(activePath(), payload || {}));
 ipcMain.handle('lane.remove', (_e, ...args) => withMutatedRoot(async (root, idx, opts) => {
@@ -1085,12 +1120,18 @@ ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
     }
     if (e.code === 'SHARED_ERROR') return { sharedError: true, message: e.message || String(e) };
     if (e.code === 'RESOURCES_INVALID') return { resourcesInvalid: true, message: e.message || String(e) };
+    if (e.code === 'SECRETS_MISSING') return { missingSecrets: e.missingKeys ?? [], message: e.message || String(e) };
     throw e;
   }
 }, ...args));
 ipcMain.handle('lane.setResources', (_e, ...args) => withRoot(async (root, idx, names) => {
-  await supervisor.setLaneResources(root, idx, Array.isArray(names) ? names.map(String) : null);
-  return boardCoord.withMutation(root, () => boardCoord.load(root, { tier: 'light' }), 0);
+  try {
+    await supervisor.setLaneResources(root, idx, Array.isArray(names) ? names.map(String) : null);
+    return boardCoord.withMutation(root, () => boardCoord.load(root, { tier: 'light' }), 0);
+  } catch (e) {
+    if (e.code === 'SECRETS_MISSING') return { missingSecrets: e.missingKeys ?? [], message: e.message || String(e) };
+    throw e;
+  }
 }, ...args));
 ipcMain.handle('reconcile.state', (_e, ...args) => withRoot((root) => supervisor.getReconcileState(root), ...args));
 ipcMain.handle('resources.usage', (_e, ...args) => withRoot((root) => sampleUsage(root, {
@@ -1135,6 +1176,7 @@ ipcMain.handle('shared.up', (_e, ...args) => withRoot(async (root, opts) => {
     return boardCoord.load(root, { tier: 'light' });
   } catch (e) {
     if (e.code === 'SHARED_ERROR') return { sharedError: true, message: e.message || String(e) };
+    if (e.code === 'SECRETS_MISSING') return { missingSecrets: e.missingKeys ?? [], message: e.message || String(e) };
     throw e;
   }
 }, ...args));
@@ -1148,6 +1190,7 @@ ipcMain.handle('shared.restart', (_e, ...args) => withRoot(async (root) => {
     return boardCoord.load(root, { tier: 'light' });
   } catch (e) {
     if (e.code === 'SHARED_ERROR') return { sharedError: true, message: e.message || String(e) };
+    if (e.code === 'SECRETS_MISSING') return { missingSecrets: e.missingKeys ?? [], message: e.message || String(e) };
     throw e;
   }
 }, ...args));
@@ -1182,8 +1225,13 @@ ipcMain.handle('term.status', (_e, ...args) => withRoot((root, idx) => terminal.
 ipcMain.handle('term.write', (_e, ...args) => withRoot((root, idx, data) => terminal.write(root, idx, data), ...args));
 ipcMain.handle('term.resize', (_e, ...args) => withRoot((root, idx, cols, rows) => terminal.resize(root, idx, cols, rows), ...args));
 ipcMain.handle('lane.test', (_e, ...args) => withRoot(async (root, idx) => {
-  await supervisor.test(root, idx);
-  return boardCoord.load(root, { tier: 'light' });
+  try {
+    await supervisor.test(root, idx);
+    return boardCoord.load(root, { tier: 'light' });
+  } catch (e) {
+    if (e.code === 'SECRETS_MISSING') return { missingSecrets: e.missingKeys ?? [], message: e.message || String(e) };
+    throw e;
+  }
 }, ...args));
 ipcMain.handle('commit.changes', (_e, ...args) => withRoot(loadCommitChanges, ...args));
 ipcMain.handle('file.diff', (_e, ...args) => withRoot(loadFileDiff, ...args));

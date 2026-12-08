@@ -4167,6 +4167,27 @@ a.btn {
   grid-template-columns: 20px 160px 1fr auto auto;
 }
 
+.list-row.secrets {
+  grid-template-columns: 20px minmax(160px, 240px) 1fr auto auto;
+}
+
+.list-row.secrets > .name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.group-head.lane-env-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.group-head.lane-env-head .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .acct-fields {
   display: flex;
   gap: 8px;

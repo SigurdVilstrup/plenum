@@ -525,3 +525,49 @@ test('doctor warns (without making the recipe invalid) when a resource ready che
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('doctor reports missing env.from secret names only and never reads .env contents or exposes values', async () => {
+  const { setDefaultKeyProviderForTests, set: setSecret } = await import('./secrets.mjs');
+  let masterKey = Buffer.alloc(32, 3);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-doc-secrets-'));
+  const prevHome = process.env.HOME;
+  process.env.HOME = home;
+  setDefaultKeyProviderForTests({
+    async readMasterKey() { return masterKey; },
+    async createMasterKey(k) { masterKey = Buffer.from(k); return { created: true }; },
+  });
+
+  const root = fixtureRepo({ compose: false, makefile: false, apphost: false });
+  try {
+    fs.writeFileSync(path.join(root, '.env'), 'SECRET_FROM_DOTENV=do-not-propose-or-read\n');
+    fs.mkdirSync(path.join(root, '.plenum'));
+    fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), [
+      'version: 1',
+      'run: npm run dev',
+      'env:',
+      '  from:',
+      '    - DB_PASS',
+      '    - STRIPE_KEY',
+      'ports:',
+      '  offset: 100',
+      '  expose: {}',
+      '',
+    ].join('\n'));
+    await setSecret(root, 'DB_PASS', 'super-secret-value');
+
+    const res = await doctor(root);
+    assert.deepEqual(res.missingSecrets, ['STRIPE_KEY']);
+    assert.ok(res.findings.some((f) => f.includes('STRIPE_KEY') && !f.includes('DB_PASS')));
+    assert.match(res.agentPrompt, /Settings → Secrets/);
+    assert.match(res.agentPrompt, /STRIPE_KEY/);
+    const serialized = JSON.stringify(res);
+    assert.equal(serialized.includes('super-secret-value'), false);
+    assert.equal(serialized.includes('SECRET_FROM_DOTENV'), false);
+    assert.equal(serialized.includes('do-not-propose-or-read'), false);
+  } finally {
+    setDefaultKeyProviderForTests(null);
+    process.env.HOME = prevHome;
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
