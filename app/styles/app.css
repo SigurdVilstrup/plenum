@@ -33,16 +33,20 @@ input, textarea, [contenteditable="true"] {
   overflow: clip;
 }
 
-/* Titlebar: drag everywhere except controls. Active tab sinks into the page. */
+/* Titlebar: drag everywhere except controls. Active tab sinks into the page via SVG silhouette. */
 .window.app .titlebar {
-  align-items: flex-end;
   padding-left: 0;
   background: var(--surface-2);
   overflow: visible;
   -webkit-app-region: drag;
 }
 
-.window.app .titlebar > * {
+.window.app .titlebar-main {
+  background: var(--surface-2);
+  -webkit-app-region: drag;
+}
+
+.window.app .titlebar-main > * {
   -webkit-app-region: drag;
 }
 
@@ -58,7 +62,7 @@ input, textarea, [contenteditable="true"] {
 
 .window.app .titlebar .traffic.spacer {
   width: 78px;
-  height: 40px;
+  height: 100%;
   flex-shrink: 0;
   visibility: hidden;
   align-self: stretch;
@@ -115,7 +119,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   flex: 1 1 auto;
   min-width: 0;
   align-items: stretch;
-  padding-top: 0;
+  padding-top: 8px;
   padding-left: 10px;
   height: 100%;
   overflow: visible;
@@ -149,7 +153,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   height: auto;
   align-self: stretch;
   padding: 0 10px 0 12px;
-  border-radius: 10px 10px 0 0;
+  border-radius: 8px 8px 0 0;
   border: 1px solid transparent;
   border-bottom: 0;
   overflow: visible;
@@ -159,35 +163,13 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 }
 
 .window.app .titlebar .tab.active {
-  background: var(--canvas);
-  border-color: var(--hairline);
-  margin-bottom: -1px;
-  padding-bottom: 1px;
-  height: calc(100% + 1px);
-  z-index: 2;
+  background: transparent;
+  border-color: transparent;
+  z-index: 5;
 }
 
-/* Concave ears so the active tab melts into the page. */
-.window.app .titlebar .tab.active::before,
-.window.app .titlebar .tab.active::after {
-  content: '';
-  position: absolute;
-  bottom: -1px;
-  width: 10px;
-  height: 10px;
-  pointer-events: none;
-}
-
-.window.app .titlebar .tab.active::before {
-  left: -10px;
-  border-bottom-right-radius: 10px;
-  box-shadow: 4px 0 0 0 var(--canvas);
-}
-
-.window.app .titlebar .tab.active::after {
-  right: -10px;
-  border-bottom-left-radius: 10px;
-  box-shadow: -4px 0 0 0 var(--canvas);
+.window.app .titlebar-hair {
+  background: var(--hairline);
 }
 
 .window.app .titlebar .tab.dragging {

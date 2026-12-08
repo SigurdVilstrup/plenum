@@ -427,20 +427,58 @@ kbd {
   margin: 14px 0 0;
 }
 
-/* Title bar with inline tab strip */
+/* Title bar with inline tab strip — 39px main + 1px hair = 40px */
 .titlebar {
   height: 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  background: var(--surface-1);
+  border-bottom: 0;
+  -webkit-app-region: drag;
+  flex-shrink: 0;
+  position: relative;
+  overflow: visible;
+}
+
+.titlebar-main {
+  height: 39px;
   display: flex;
   align-items: flex-end;
   gap: 0;
   padding: 0 10px 0 0;
-  background: var(--surface-1);
-  border-bottom: 1px solid var(--hairline);
-  -webkit-app-region: drag;
-  flex-shrink: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: visible;
 }
 
-.titlebar > * {
+.titlebar-hair {
+  height: 1px;
+  flex-shrink: 0;
+  background: var(--hairline);
+  position: relative;
+  z-index: 1;
+}
+
+.tab-sil-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.tab-sil-layer .tab-sil {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+}
+
+.titlebar-main > * {
   -webkit-app-region: no-drag;
 }
 
@@ -513,7 +551,8 @@ kbd {
   flex: 1 1 auto;
   min-width: 0;
   height: 100%;
-  padding-top: 0;
+  padding-top: 8px;
+  overflow: visible;
 }
 
 .tab-scroll {
@@ -608,13 +647,15 @@ kbd {
   padding: 0 10px 0 12px;
   border: 1px solid transparent;
   border-bottom: 0;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-radius: 8px 8px 0 0;
   background: transparent;
   color: var(--ink-subtle);
   flex: 0 0 auto;
   max-width: 220px;
   white-space: nowrap;
   box-sizing: border-box;
+  z-index: 1;
+  overflow: visible;
 }
 
 .tab-title {
@@ -649,13 +690,11 @@ a.iconbtn,
 }
 
 .tab.active {
-  background: var(--canvas);
-  border-color: var(--hairline);
+  /* Fill + outline come from the titlebar SVG silhouette layer. */
+  background: transparent;
+  border-color: transparent;
   color: var(--ink);
-  margin-bottom: -1px;
-  padding-bottom: 1px;
-  /* Cover the titlebar hairline so the tab melts into the page. */
-  height: calc(100% + 1px);
+  z-index: 5;
 }
 
 .tab.active .icon {
@@ -686,8 +725,6 @@ a.iconbtn,
 .tab.renaming {
   background: var(--surface-2);
   border-color: var(--hairline);
-  margin-bottom: -1px;
-  padding-bottom: 1px;
 }
 
 .tab.renaming input,

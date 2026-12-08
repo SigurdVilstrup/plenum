@@ -14,37 +14,41 @@
   <body class="app-shell">
     <div class="window app">
       <header class="titlebar">
-        <div class="traffic spacer" aria-hidden="true"></div>
-        <nav class="tabstrip" id="tabstrip" aria-label="Open repositories">
-          <button class="tab-scroll prev" type="button" id="tab-scroll-prev" hidden aria-label="Scroll tabs left">
-            <svg class="icon sm flip" aria-hidden="true"><use href="#i-caret-right"></use></svg>
-          </button>
-          <div class="tabstrip-viewport" id="tabstrip-viewport">
-            <div class="tabstrip-scroll" id="tabstrip-scroll"></div>
-            <div class="tabstrip-edge left" id="tabstrip-edge-left" hidden aria-hidden="true"></div>
-            <div class="tabstrip-edge right" id="tabstrip-edge-right" hidden aria-hidden="true"></div>
-          </div>
-          <button class="tab-scroll add" type="button" id="tab-add" aria-label="New tab">
-            <svg class="icon sm" aria-hidden="true"><use href="#i-plus"></use></svg>
-          </button>
-          <button class="tab-scroll next" type="button" id="tab-scroll-next" hidden aria-label="Scroll tabs right">
-            <svg class="icon sm" aria-hidden="true"><use href="#i-caret-right"></use></svg>
-          </button>
-        </nav>
-        <div class="title-actions">
-          <button class="searchbtn" type="button" data-palette-open title="Jump to a lane, branch, file, or command">
-            <svg class="icon sm" aria-hidden="true"><use href="#i-magnifying-glass"></use></svg>
-            <span>Jump to lane, branch, file…</span>
-            <kbd class="mod-p">⌘P</kbd>
-          </button>
-          <div class="brand">
-            <div class="appmark" aria-label="Plenum">
-              <svg aria-hidden="true"><use href="#i-plenum"></use></svg>
+        <div class="titlebar-main">
+          <div class="traffic spacer" aria-hidden="true"></div>
+          <nav class="tabstrip" id="tabstrip" aria-label="Open repositories">
+            <button class="tab-scroll prev" type="button" id="tab-scroll-prev" hidden aria-label="Scroll tabs left">
+              <svg class="icon sm flip" aria-hidden="true"><use href="#i-caret-right"></use></svg>
+            </button>
+            <div class="tabstrip-viewport" id="tabstrip-viewport">
+              <div class="tabstrip-scroll" id="tabstrip-scroll"></div>
+              <div class="tabstrip-edge left" id="tabstrip-edge-left" hidden aria-hidden="true"></div>
+              <div class="tabstrip-edge right" id="tabstrip-edge-right" hidden aria-hidden="true"></div>
             </div>
-            <div class="app-version mono muted" id="app-version" hidden></div>
-            <span class="beta-mark" id="app-beta" title="Plenum is in beta" hidden>BETA</span>
+            <button class="tab-scroll add" type="button" id="tab-add" aria-label="New tab">
+              <svg class="icon sm" aria-hidden="true"><use href="#i-plus"></use></svg>
+            </button>
+            <button class="tab-scroll next" type="button" id="tab-scroll-next" hidden aria-label="Scroll tabs right">
+              <svg class="icon sm" aria-hidden="true"><use href="#i-caret-right"></use></svg>
+            </button>
+          </nav>
+          <div class="title-actions">
+            <button class="searchbtn" type="button" data-palette-open title="Jump to a lane, branch, file, or command">
+              <svg class="icon sm" aria-hidden="true"><use href="#i-magnifying-glass"></use></svg>
+              <span>Jump to lane, branch, file…</span>
+              <kbd class="mod-p">⌘P</kbd>
+            </button>
+            <div class="brand">
+              <div class="appmark" aria-label="Plenum">
+                <svg aria-hidden="true"><use href="#i-plenum"></use></svg>
+              </div>
+              <div class="app-version mono muted" id="app-version" hidden></div>
+              <span class="beta-mark" id="app-beta" title="Plenum is in beta" hidden>BETA</span>
+            </div>
           </div>
         </div>
+        <div class="titlebar-hair" aria-hidden="true"></div>
+        <div class="tab-sil-layer" id="tab-sil-layer" aria-hidden="true"></div>
       </header>
 
       <div class="body" id="body">

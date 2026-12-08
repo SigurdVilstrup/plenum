@@ -388,6 +388,7 @@ const el = {
   appBeta: document.getElementById('app-beta'),
   searchbtn: document.querySelector('.titlebar .searchbtn'),
   titlebar: document.querySelector('.titlebar'),
+  tabSilLayer: document.getElementById('tab-sil-layer'),
 };
 
 /** Panel + graph column widths (localStorage). Remount rails after panel/settings paint. */
@@ -2038,6 +2039,97 @@ let lastTabsNewTabActive = false;
 const closingTabIds = new Set();
 let activeTabEditCancel = null;
 
+/** Active-tab melt silhouette (titlebar overlay — outside the scroll clip). */
+const TAB_SIL_R = 8;
+const TAB_SIL_DROP = 2;
+let tabSilRo = null;
+let tabSilRoTarget = null;
+let tabSilRaf = 0;
+
+function buildTabSilhouette(w, tabH) {
+  const R = TAB_SIL_R;
+  const hairY = tabH + 0.5;
+  const W = w + 2 * R;
+  const L = R;
+  const Right = R + w;
+  const viewH = tabH + 1 + TAB_SIL_DROP;
+  const outline = [
+    `M 0 ${hairY}`,
+    `A ${R} ${R} 0 0 0 ${L} ${hairY - R}`,
+    `L ${L} ${R}`,
+    `A ${R} ${R} 0 0 1 ${L + R} 0`,
+    `L ${Right - R} 0`,
+    `A ${R} ${R} 0 0 1 ${Right} ${R}`,
+    `L ${Right} ${hairY - R}`,
+    `A ${R} ${R} 0 0 0 ${W} ${hairY}`,
+  ].join(' ');
+  const fill = `${outline} L ${W} ${viewH} L 0 ${viewH} Z`;
+  return { W, H: viewH, outline, fill };
+}
+
+function clearTabSilhouetteObserver() {
+  if (tabSilRo) {
+    tabSilRo.disconnect();
+    tabSilRo = null;
+  }
+  tabSilRoTarget = null;
+}
+
+function scheduleTabSilhouetteSync() {
+  if (tabSilRaf) return;
+  tabSilRaf = requestAnimationFrame(() => {
+    tabSilRaf = 0;
+    syncTabSilhouette();
+  });
+}
+
+function syncTabSilhouette() {
+  const layer = el.tabSilLayer;
+  const bar = el.titlebar;
+  if (!layer || !bar) return;
+
+  const active = el.tabstripScroll?.querySelector('.tab.active');
+  if (!active) {
+    clearTabSilhouetteObserver();
+    layer.replaceChildren();
+    return;
+  }
+
+  if (tabSilRoTarget !== active) {
+    clearTabSilhouetteObserver();
+    tabSilRoTarget = active;
+    if (typeof ResizeObserver !== 'undefined') {
+      tabSilRo = new ResizeObserver(() => scheduleTabSilhouetteSync());
+      tabSilRo.observe(active);
+    }
+  }
+
+  const tabRect = active.getBoundingClientRect();
+  const barRect = bar.getBoundingClientRect();
+  const w = Math.max(1, Math.round(tabRect.width));
+  const h = Math.max(1, Math.round(tabRect.height));
+  const s = buildTabSilhouette(w, h);
+  const left = tabRect.left - barRect.left - TAB_SIL_R;
+  const top = tabRect.top - barRect.top;
+
+  let wrap = layer.firstElementChild;
+  if (!wrap || !wrap.classList.contains('tab-sil')) {
+    layer.replaceChildren();
+    wrap = document.createElement('div');
+    wrap.className = 'tab-sil';
+    wrap.setAttribute('aria-hidden', 'true');
+    layer.appendChild(wrap);
+  }
+  wrap.style.left = `${left}px`;
+  wrap.style.top = `${top}px`;
+  wrap.style.width = `${s.W}px`;
+  wrap.style.height = `${s.H}px`;
+  wrap.innerHTML = `<svg width="${s.W}" height="${s.H}" viewBox="0 0 ${s.W} ${s.H}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <path d="${s.fill}" fill="var(--canvas)"/>
+      <path d="${s.outline}" fill="none" stroke="var(--hairline)" stroke-width="1" stroke-linejoin="round"/>
+    </svg>`;
+}
+
 function tabsRenderSignature(tabs = state.store.tabs) {
   const fav = state.prefs?.tabFavicons !== false ? '1' : '0';
   // Only presence of the New Tab pill changes strip structure; active flips toggle in place.
@@ -2085,7 +2177,14 @@ function paintTabs({ force = false } = {}) {
     lastTabsActiveId = activeId;
     lastTabsLoadingId = loadingId;
     lastTabsNewTabActive = newTabActive;
-    if (activeChanged) requestAnimationFrame(() => scrollActiveTabIntoView());
+    if (activeChanged) {
+      requestAnimationFrame(() => {
+        scrollActiveTabIntoView();
+        syncTabSilhouette();
+      });
+    } else {
+      scheduleTabSilhouetteSync();
+    }
     return;
   }
 
@@ -2191,6 +2290,7 @@ function paintTabs({ force = false } = {}) {
   requestAnimationFrame(() => {
     syncSearchCollapse();
     scrollActiveTabIntoView();
+    syncTabSilhouette();
   });
 }
 
@@ -13448,13 +13548,22 @@ async function boot() {
     });
   }
   if (typeof ResizeObserver !== 'undefined' && el.titlebar) {
-    const ro = new ResizeObserver(() => syncSearchCollapse());
+    const ro = new ResizeObserver(() => {
+      syncSearchCollapse();
+      scheduleTabSilhouetteSync();
+    });
     ro.observe(el.titlebar);
     ro.observe(el.tabstrip);
   } else {
-    window.addEventListener('resize', syncSearchCollapse);
+    window.addEventListener('resize', () => {
+      syncSearchCollapse();
+      scheduleTabSilhouetteSync();
+    });
   }
-  el.tabstripScroll?.addEventListener('scroll', syncTabScrollFades, { passive: true });
+  el.tabstripScroll?.addEventListener('scroll', () => {
+    syncTabScrollFades();
+    scheduleTabSilhouetteSync();
+  }, { passive: true });
   el.tabstripScroll?.addEventListener('wheel', (e) => {
     if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
     if (tabStripScrollMax(el.tabstripScroll) <= 2) return;
