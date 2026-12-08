@@ -15,14 +15,14 @@ test('first launch only records; a new version marks an update pending', () => {
   assert.equal(noteLaunch(a, '1.0.1', T + 5).updatedAt, T + 5);
 });
 
-test('after an update: waits for a long session and idle, never while busy or switched off', () => {
+test('after an update: waits for a long session, then fires on an action — not while idle', () => {
   const n = { firstSeenAt: T - DAY, seenVersion: '1', updatedAt: T - 1000 };
-  assert.equal(pickNudge(base(n)), 'update');
-  assert.equal(pickNudge(base(n, { sessionMs: 2 * 60_000 })), null);
-  assert.equal(pickNudge(base(n, { idleMs: 5_000 })), null);
-  assert.equal(pickNudge(base(n, { busy: true })), null);
-  assert.equal(pickNudge({ ...base(n), prefs: { tourDone: true, nudge: n, feedbackPrompts: false } }), null);
-  assert.equal(pickNudge({ ...base(n), prefs: { tourDone: false, nudge: n } }), null);
+  assert.equal(pickNudge(base(n, { fromAction: true })), 'update');
+  assert.equal(pickNudge(base(n)), null); // idle interval must not pop it
+  assert.equal(pickNudge(base(n, { fromAction: true, sessionMs: 10 * 60_000 })), null);
+  assert.equal(pickNudge(base(n, { fromAction: true, busy: true })), null);
+  assert.equal(pickNudge({ ...base(n, { fromAction: true }), prefs: { tourDone: true, nudge: n, feedbackPrompts: false } }), null);
+  assert.equal(pickNudge({ ...base(n, { fromAction: true }), prefs: { tourDone: false, nudge: n } }), null);
 });
 
 test('pending update ask expires', () => {

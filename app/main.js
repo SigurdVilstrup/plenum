@@ -9169,7 +9169,7 @@ const SETTINGS_PAGES = {
       </div>
       <div class="group-head">Feedback</div>
       <div class="list">
-        ${settingsRow('pencil-simple', 'Feedback prompts', '', 'A rare check-in, and Report on errors', switchHTML('feedbackPrompts', p.feedbackPrompts !== false, 'Feedback prompts'), 'After about a week, then roughly monthly and once after an update, a sticky notification asks how Plenum is going. Good does not file a check-in; it may ask for a GitHub star once. Not great opens a short note that sends to GitHub. It waits until you have been idle and stays until you answer or dismiss. Off also hides the Report link on errors. Feedback in the palette always works.')}
+        ${settingsRow('pencil-simple', 'Feedback prompts', '', 'A rare check-in, and Report on errors', switchHTML('feedbackPrompts', p.feedbackPrompts !== false, 'Feedback prompts'), 'After about a week, then roughly monthly, a sticky notification asks how Plenum is going when you have been idle. After an update it waits about half an hour, then asks on your next click or key — not out of the blue. Good does not file a check-in; it may ask for a GitHub star once. Not great opens a short note that sends to GitHub. Stays until you answer or dismiss. Off also hides the Report link on errors. Feedback in the palette always works.')}
         <div data-feedback-queue style="display: contents"></div>
       </div>
 `;
@@ -13591,8 +13591,13 @@ window.addEventListener('focus', () => { refresh(); });
 const nudgeBootAt = Date.now();
 let nudgeLastInputAt = Date.now();
 let nudgePathMissing = false;
+let nudgeReady = false;
 for (const t of ['keydown', 'pointerdown', 'wheel']) {
-  window.addEventListener(t, () => { nudgeLastInputAt = Date.now(); }, { capture: true, passive: true });
+  window.addEventListener(t, () => {
+    nudgeLastInputAt = Date.now();
+    // Post-update ask is action-triggered; check-in / PATH still need idle via the interval.
+    if (nudgeReady) nudgeTick({ fromAction: true });
+  }, { capture: true, passive: true });
 }
 
 /** Write prefs without the "Saved" toast that setPref raises. */
@@ -13773,10 +13778,10 @@ function showNudge(kind) {
   return showFeedbackPrompt(kind);
 }
 
-function nudgeTick() {
+function nudgeTick({ fromAction = false } = {}) {
   const now = Date.now();
   const kind = pickNudge({
-    prefs: state.prefs, now, sessionMs: now - nudgeBootAt, idleMs: now - nudgeLastInputAt, busy: nudgeBusy(), pathMissing: nudgePathMissing,
+    prefs: state.prefs, now, sessionMs: now - nudgeBootAt, idleMs: now - nudgeLastInputAt, busy: nudgeBusy(), pathMissing: nudgePathMissing, fromAction,
   });
   if (!kind) return;
   saveQuietPrefs({ nudge: markShown(state.prefs.nudge, kind, now) });
@@ -13791,6 +13796,7 @@ async function startNudges() {
   if (!state.prefs.nudge?.pathAskedAt) {
     api.invoke('agents.get').then((a) => { nudgePathMissing = !a.launcher.onPath; }, () => {});
   }
+  nudgeReady = true;
   setInterval(nudgeTick, 30_000);
 }
 

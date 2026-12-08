@@ -6,7 +6,7 @@ const DAY = 24 * 60 * MIN;
 
 export const NUDGE = {
   idleMs: 15_000,          // no key / click / scroll for this long
-  afterUpdateMs: 10 * MIN, // app open this long before the post-update ask
+  afterUpdateMs: 30 * MIN, // app open this long before the post-update ask
   checkinSessionMs: 20 * MIN,
   pathSessionMs: 2 * MIN,  // app open this long before the one-time PATH hint
   gapMs: 3 * DAY,          // between any two prompts
@@ -26,16 +26,25 @@ export function noteLaunch(nudge, version, now) {
 /**
  * 'path' | 'update' | 'checkin' | null. `busy` is anything on screen that means "the user is in the middle
  * of something" (sheet, palette, settings, tour, focused field, another toast / prompt).
+ * Pass `fromAction: true` when the caller is reacting to a user input — required for the post-update ask.
  */
-export function pickNudge({ prefs, now, sessionMs, idleMs, busy, pathMissing = false }) {
+export function pickNudge({ prefs, now, sessionMs, idleMs, busy, pathMissing = false, fromAction = false }) {
   if (!prefs.tourDone || busy) return null;
-  if (idleMs < NUDGE.idleMs) return null;
   const n = prefs.nudge || {};
+  const promptsOn = prefs.feedbackPrompts !== false;
+  const inGap = !!(n.lastShownAt && now - n.lastShownAt < NUDGE.gapMs);
+
+  // Post-update: after a long session, on the next action — not while the user is idle.
+  if (promptsOn && !inGap
+    && n.updatedAt && now - n.updatedAt < NUDGE.pendingMs
+    && sessionMs >= NUDGE.afterUpdateMs) {
+    return fromAction ? 'update' : null;
+  }
+
+  if (idleMs < NUDGE.idleMs) return null;
   // One-time setup hint, not feedback: it ignores the feedback switch and the gap.
   if (pathMissing && !n.pathAskedAt && sessionMs >= NUDGE.pathSessionMs) return 'path';
-  if (prefs.feedbackPrompts === false) return null;
-  if (n.lastShownAt && now - n.lastShownAt < NUDGE.gapMs) return null;
-  if (n.updatedAt && now - n.updatedAt < NUDGE.pendingMs && sessionMs >= NUDGE.afterUpdateMs) return 'update';
+  if (!promptsOn || inGap) return null;
   if (n.firstSeenAt && now - n.firstSeenAt >= NUDGE.checkinAfterMs
     && (!n.checkinAt || now - n.checkinAt >= NUDGE.checkinEveryMs)
     && sessionMs >= NUDGE.checkinSessionMs) return 'checkin';
