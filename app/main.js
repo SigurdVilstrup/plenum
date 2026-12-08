@@ -526,7 +526,7 @@ async function setPref(partial, render = true) {
   applyPrefs();
   // Debounce so rapid field edits coalesce to one acknowledgment.
   clearTimeout(setPref._toast);
-  setPref._toast = setTimeout(() => toast('Saved', 'ok'), 320);
+  setPref._toast = setTimeout(() => toast('Preferences saved', 'ok', { detail: 'Applied to this Mac' }), 320);
   if ('gravatar' in partial || 'graphColumns' in partial || 'graphRefPriority' in partial) paint();
   // Editor chrome lives on the board / file pane — refresh even while Settings is open
   // so closing Settings (or a later paint) never keeps a stale Cursor/VS Code glyph.
@@ -591,39 +591,166 @@ loadingMark = createMarkField({
 applyTheme();
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
-function toast(msg, kind = '', { undo = false, link = null, action = null, duration = null } = {}) {
-  el.toast.hidden = false;
-  el.toast.className = `toast ${kind}`.trim();
-  el.toast.setAttribute('role', 'status');
-  el.toast.replaceChildren();
-  const text = String(msg).replace(/^Error:\s*/i, '').split('\n')[0] + (undo ? ` · ${MOD}Z to undo` : '');
-  el.toast.append(document.createTextNode(text));
+const TOAST_STACK_MAX = 3;
+
+function toastStackBusy() {
+  return Boolean(el.toast?.querySelector('.toast-note'));
+}
+
+function dismissToastNote(note) {
+  if (!note?.isConnected) return;
+  clearTimeout(note._ttl);
+  note.classList.add('is-leaving');
+  const done = () => {
+    note.removeEventListener('animationend', onEnd);
+    note.remove();
+    if (el.toast && !el.toast.querySelector('.toast-note')) el.toast.hidden = true;
+  };
+  const onEnd = (e) => {
+    if (e.target === note) done();
+  };
+  note.addEventListener('animationend', onEnd);
+  setTimeout(done, 280);
+}
+
+function toast(msg, kind = '', { undo = false, link = null, action = null, duration = null, detail = null } = {}) {
+  const stack = el.toast;
+  if (!stack) return;
+  const k = String(kind || '').trim();
+  const sticky = k === 'bad';
+  const raw = String(msg).replace(/^Error:\s*/i, '');
+  const rawLines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+  const title = rawLines[0] || '';
+  const explainParts = [];
+  if (detail) explainParts.push(String(detail).split('\n')[0].trim());
+  else if (rawLines.length > 1) explainParts.push(rawLines.slice(1).join(' '));
+  if (undo) explainParts.push(`${MOD}Z to undo`);
+  if (!explainParts.length && sticky) explainParts.push('Stays until you dismiss');
+  const explain = explainParts.filter(Boolean).join(' · ');
+
+  const note = document.createElement('div');
+  note.className = `toast-note ${k}`.trim();
+  note.setAttribute('role', 'status');
+
+  const body = document.createElement('div');
+  body.className = 'toast-body';
+
+  const top = document.createElement('div');
+  top.className = 'toast-top';
+  const copy = document.createElement('div');
+  const titleEl = document.createElement('div');
+  titleEl.className = 'toast-title';
+  titleEl.textContent = title;
+  copy.append(titleEl);
+  if (explain) {
+    const detailEl = document.createElement('div');
+    detailEl.className = 'toast-detail';
+    detailEl.textContent = explain;
+    copy.append(detailEl);
+  }
+  const x = document.createElement('button');
+  x.type = 'button';
+  x.className = 'toast-x';
+  x.setAttribute('aria-label', 'Dismiss');
+  x.textContent = '×';
+  x.addEventListener('click', () => dismissToastNote(note));
+  top.append(copy, x);
+  body.append(top);
+
+  const acts = document.createElement('div');
+  acts.className = 'toast-acts';
+  let hasActs = false;
   if (link?.url && link?.label) {
-    el.toast.append(document.createTextNode(' · '));
-    const a = document.createElement('a');
-    a.href = link.url;
+    hasActs = true;
+    const a = document.createElement('button');
+    a.type = 'button';
+    a.className = 'btn';
     a.textContent = link.label;
-    a.addEventListener('click', (e) => {
-      e.preventDefault();
+    a.addEventListener('click', () => {
+      dismissToastNote(note);
       invoke('os.openExternal', link.url).catch(() => {});
     });
-    el.toast.append(a);
+    acts.append(a);
   }
   if (action) {
-    el.toast.append(document.createTextNode(' · '));
-    const a = document.createElement('a');
-    a.href = '#';
+    hasActs = true;
+    const a = document.createElement('button');
+    a.type = 'button';
+    a.className = k === 'bad' ? 'btn danger' : 'btn primary';
     a.textContent = action.label;
-    a.addEventListener('click', (e) => {
-      e.preventDefault();
-      el.toast.hidden = true;
+    a.addEventListener('click', () => {
+      dismissToastNote(note);
       action.run();
     });
-    el.toast.append(a);
+    acts.append(a);
   }
-  clearTimeout(toast._t);
-  const ms = duration ?? (action ? 8000 : kind === 'bad' ? 6000 : kind === 'warn' ? 5000 : undo ? 5000 : link ? 6000 : 2800);
-  toast._t = setTimeout(() => { el.toast.hidden = true; }, ms);
+  if (hasActs) body.append(acts);
+
+  const timer = document.createElement('div');
+  timer.className = 'toast-timer';
+  timer.setAttribute('aria-hidden', 'true');
+  const bar = document.createElement('i');
+  timer.append(bar);
+
+  // Hover/focus pauses the same CSS animation in place (no restart) and the dismiss timeout.
+  const ms = duration ?? (action ? 10000 : sticky ? null : k === 'warn' ? 7500 : undo || link ? 9000 : 5500);
+  if (ms != null) {
+    note._remain = ms;
+    note._paused = false;
+    // Duration before mount so the drain starts at the right length (never re-armed).
+    bar.style.animationDuration = `${ms}ms`;
+    const armTimeout = () => {
+      clearTimeout(note._ttl);
+      note._ttl = null;
+      if (note._remain <= 0) {
+        dismissToastNote(note);
+        return;
+      }
+      note._startedAt = Date.now();
+      note._ttl = setTimeout(() => dismissToastNote(note), note._remain);
+    };
+    const pause = () => {
+      if (note._paused) return;
+      note._paused = true;
+      clearTimeout(note._ttl);
+      note._ttl = null;
+      if (note._startedAt != null) {
+        note._remain = Math.max(0, note._remain - (Date.now() - note._startedAt));
+        note._startedAt = null;
+      }
+      bar.style.animationPlayState = 'paused';
+      if (note._remain <= 0) dismissToastNote(note);
+    };
+    const resume = () => {
+      if (!note._paused) return;
+      if (note.contains(document.activeElement) || note.matches(':hover')) return;
+      note._paused = false;
+      bar.style.animationPlayState = 'running';
+      armTimeout();
+    };
+    note.addEventListener('mouseenter', pause);
+    note.addEventListener('mouseleave', resume);
+    note.addEventListener('focusin', pause);
+    note.addEventListener('focusout', resume);
+    note._armTimeout = armTimeout;
+  } else {
+    bar.classList.add('is-sticky');
+  }
+
+  note.append(body, timer);
+  stack.hidden = false;
+  stack.prepend(note);
+  // Prefer dropping oldest non-errors when over cap so sticky bad stays.
+  const notes = [...stack.querySelectorAll('.toast-note')];
+  if (notes.length > TOAST_STACK_MAX) {
+    const overflow = notes.length - TOAST_STACK_MAX;
+    const drop = notes.slice(TOAST_STACK_MAX).concat(notes.filter((n) => !n.classList.contains('bad')).reverse())
+      .filter((n, i, arr) => arr.indexOf(n) === i)
+      .slice(0, overflow);
+    drop.forEach((n) => dismissToastNote(n));
+  }
+  // Arm after mount so the CSS drain and dismiss timeout start together.
+  note._armTimeout?.();
 }
 
 let loadingTimer = null;
@@ -1257,40 +1384,83 @@ function endOp(tabId, act) {
   paintOpBusy();
 }
 
-/** These acts show busy on the action button itself — no floating graph bar. */
+/** These acts also busy the action button itself (spinner). Strip still shows for all board ops. */
 const INLINE_BUSY_ACTS = new Set(['shared.up', 'shared.down', 'shared.restart', 'up', 'down', 'test', 'stash', 'stashPop', 'stashApply', 'stashDrop', 'stashClear', 'commit', 'stage', 'unstage', 'pull', 'push', 'forcePush']);
 
-function paintOpBusy() {
-  const host = el.graph || el.main || document.body;
+function ensureOpStrip(host) {
+  let clip = document.getElementById('op-strip-clip');
   let bar = document.getElementById('op-busy');
-  if (!bar) {
+  if (!clip) {
+    clip = document.createElement('div');
+    clip.id = 'op-strip-clip';
+    clip.className = 'op-strip-clip';
     bar = document.createElement('div');
     bar.id = 'op-busy';
     bar.className = 'op-busy';
-    bar.hidden = true;
     bar.setAttribute('aria-live', 'polite');
-    host.appendChild(bar);
-  } else if (bar.parentElement !== host) {
-    host.appendChild(bar);
+    clip.appendChild(bar);
+    host.appendChild(clip);
+  } else if (clip.parentElement !== host) {
+    host.appendChild(clip);
   }
+  return { clip, bar: bar || document.getElementById('op-busy') };
+}
+
+function hideOpStrip(bar) {
+  if (!bar || (!bar.classList.contains('is-in') && bar.hidden)) {
+    if (bar) {
+      bar.hidden = true;
+      bar.classList.remove('is-in', 'is-out');
+      bar.innerHTML = '';
+      bar._hideGen = (bar._hideGen || 0) + 1;
+    }
+    return;
+  }
+  const gen = (bar._hideGen = (bar._hideGen || 0) + 1);
+  bar.classList.remove('is-in');
+  bar.classList.add('is-out');
+  const done = () => {
+    if (bar._hideGen !== gen || bar.classList.contains('is-in')) return;
+    bar.removeEventListener('transitionend', onEnd);
+    bar.hidden = true;
+    bar.classList.remove('is-out');
+    bar.innerHTML = '';
+  };
+  const onEnd = (e) => {
+    if (e.target === bar && e.propertyName === 'transform') done();
+  };
+  bar.addEventListener('transitionend', onEnd);
+  setTimeout(done, 280);
+}
+
+function paintOpBusy() {
+  const host = el.graph || el.main || document.body;
+  const { bar } = ensureOpStrip(host);
   const op = state.opsByTab.get(state.store.activeId);
   // Lane being rebased gets a spinner in its row (css: .lane-row.is-rebasing).
   document.querySelectorAll('.lane-row.is-rebasing').forEach((r) => r.classList.remove('is-rebasing'));
   if (op?.lane != null && /^rebase/.test(op.act)) document.querySelector(`.lane-row[data-lane="${op.lane}"]`)?.classList.add('is-rebasing');
-  if (!op?.act || INLINE_BUSY_ACTS.has(op.act)) {
-    bar.hidden = true;
-    bar.innerHTML = '';
+  if (!op?.act) {
+    hideOpStrip(bar);
     el.body?.classList.remove('is-busy');
     return;
   }
   el.body?.classList.add('is-busy');
-  bar.hidden = false;
   const label = OP_LABELS[op.act] || 'Working';
   const detailText = op.phase || op.detail;
   const detail = detailText
     ? `<span class="detail" title="${esc(detailText)}">${esc(detailText)}</span>`
     : '';
-  bar.innerHTML = `<i class="spinner" aria-hidden="true"></i><span class="label">${esc(label)}</span>${detail}`;
+  const next = `<i class="spinner" aria-hidden="true"></i><span class="label">${esc(label)}</span>${detail}`;
+  const wasIn = bar.classList.contains('is-in') && !bar.hidden;
+  bar._hideGen = (bar._hideGen || 0) + 1; // cancel any in-flight hide
+  bar.hidden = false;
+  bar.innerHTML = next;
+  if (!wasIn) {
+    bar.classList.remove('is-out');
+    void bar.offsetWidth;
+    bar.classList.add('is-in');
+  }
 }
 
 /** Pin IPC to the repo root that started the call (survives tab switches). */
@@ -4122,10 +4292,10 @@ async function handleAction(act, lane, url) {
     if (act === 'openAsLane') return openAsLaneSheet(lane);
     if (act === 'conflicts') return openConflictSheet(lane);
     if (act === 'stash') {
-      return runGit('lane.stash', lane.index, `Stashed changes on ${lane.name}`, 'stash', {
+      return runGit('lane.stash', lane.index, `Stashed ${lane.name}`, 'stash', {
         label: `stash on ${lane.name}`,
         run: () => invoke('lane.stashPop', ...pin(lane.index, 'stash@{0}')),
-      });
+      }, undefined, 'Working tree cleaned');
     }
     if (act === 'stashPop') {
       return openStashPopSheet(lane);
@@ -4241,7 +4411,7 @@ async function stopLaneFlow(lane, { confirm = false } = {}) {
   }
   if (settleBoard(tabId, root, res)) {
     state.flashMarks.add(lane.index);
-    toast(`Stopped ${lane.name}`, 'ok');
+    toast(`Stopped ${lane.name}`, 'ok', { detail: 'Runner and ports shut down' });
   }
   if (state.runLog?.laneIndex === lane.index) {
     laneTerm?.reset({ input: false });
@@ -4252,7 +4422,7 @@ async function stopLaneFlow(lane, { confirm = false } = {}) {
   return true;
 }
 
-async function runGit(channel, laneIndex, okMsg, act, undo, extra) {
+async function runGit(channel, laneIndex, okMsg, act, undo, extra, detail = null) {
   const tabId = beginOp(act);
   if (!tabId) return;
   const root = state.board?.root;
@@ -4262,7 +4432,7 @@ async function runGit(channel, laneIndex, okMsg, act, undo, extra) {
     if (undo) pushUndo(undo.label, tabId, undo.run);
     if (settleBoard(tabId, root, board)) {
       state.flashMarks.add(laneIndex);
-      toast(okMsg, 'ok', { undo: Boolean(undo) });
+      toast(okMsg, 'ok', { undo: Boolean(undo), detail });
     }
   } finally {
     endOp(tabId, act);
@@ -4368,7 +4538,7 @@ function openPushChoice({ kind, lane, branch, reason = 'rejected' }) {
     try {
       if (kind === 'lane' && lane) {
         if (lane.dirty > 0) setOpProgress('pull', 'stash');
-        await runGit('lane.pull', lane.index, `Pulled ${lane.name} from origin`, 'pull');
+        await runGit('lane.pull', lane.index, `Pulled ${lane.name}`, 'pull', null, undefined, 'Fast-forward from origin');
       } else if (kind === 'branch' && branch) {
         // Call invoke directly so ff failures rethrow (updateBranchRow swallows).
         const tip = branch.short || branch.name;
@@ -4378,7 +4548,11 @@ function openPushChoice({ kind, lane, branch, reason = 'rejected' }) {
         try {
           const board = await invoke('branch.update', ...pin({ branch: branch.name }));
           if (settleBoard(tabId, root, board)) {
-            toast(branch.remote ? `Fetched ${branch.name}` : `Pulled ${tip} from origin`, 'ok');
+            toast(
+              branch.remote ? `Fetched ${branch.name}` : `Pulled ${tip}`,
+              'ok',
+              { detail: branch.remote ? 'Updated remote-tracking tip' : 'Fast-forward from origin' },
+            );
           }
         } finally {
           endOp(tabId, 'branch-update');
@@ -4411,11 +4585,18 @@ async function pushLaneTip(lane, { force } = {}) {
       closePushChoice();
       toast(
         force === 'force'
-          ? `Force-pushed ${lane.name} to origin`
+          ? `Force-pushed ${lane.name}`
           : force === 'lease'
-            ? `Force-pushed ${lane.name} (with lease)`
-            : `Pushed ${lane.name} to origin`,
+            ? `Force-pushed ${lane.name}`
+            : `Pushed ${lane.name}`,
         'ok',
+        {
+          detail: force === 'force'
+            ? `Overwrote origin/${lane.branch || lane.name}`
+            : force === 'lease'
+              ? `origin/${lane.branch || lane.name} · with lease`
+              : `to origin/${lane.branch || lane.name}`,
+        },
       );
     }
   } catch (e) {
@@ -4457,7 +4638,17 @@ async function handleSharedAction(act) {
       return;
     }
     if (settleBoard(tabId, root, res)) {
-      toast(act === 'down' ? 'Stopped infrastructure' : (act === 'restart' ? 'Restarted infrastructure' : 'Infrastructure ready'), 'ok');
+      toast(
+        act === 'down' ? 'Stopped infrastructure' : (act === 'restart' ? 'Restarted infrastructure' : 'Infrastructure ready'),
+        'ok',
+        {
+          detail: act === 'down'
+            ? 'Shared services shut down'
+            : act === 'restart'
+              ? 'Shared services recycled'
+              : 'Shared services are up',
+        },
+      );
     }
   } finally {
     endOp(tabId, `shared.${act}`);
@@ -5693,7 +5884,11 @@ async function updateBranchRow(name) {
   try {
     const board = await invoke('branch.update', ...pin({ branch: br.name }));
     if (settleBoard(tabId, root, board)) {
-      toast(br.remote ? `Fetched ${br.name}` : `Pulled ${br.short || br.name} from origin`, 'ok');
+      toast(
+        br.remote ? `Fetched ${br.name}` : `Pulled ${br.short || br.name}`,
+        'ok',
+        { detail: br.remote ? 'Updated remote-tracking tip' : 'Fast-forward from origin' },
+      );
     }
   } catch { /* toasted */ }
   finally { endOp(tabId, 'branch-update'); }
@@ -5713,10 +5908,17 @@ async function pushBranchRow(name, { force } = {}) {
       const tip = br.short || br.name;
       closePushChoice();
       toast(
-        force === 'force' ? `Force-pushed ${tip} to origin`
-          : force === 'lease' ? `Force-pushed ${tip} (with lease) to origin`
-            : `Pushed ${tip} to origin`,
+        force === 'force' ? `Force-pushed ${tip}`
+          : force === 'lease' ? `Force-pushed ${tip}`
+            : `Pushed ${tip}`,
         'ok',
+        {
+          detail: force === 'force'
+            ? `Overwrote origin/${tip}`
+            : force === 'lease'
+              ? `origin/${tip} · with lease`
+              : `to origin/${tip}`,
+        },
       );
     }
   } catch (e) {
@@ -7445,7 +7647,10 @@ async function commitLaneMessage(lane, message, paths) {
       return back;
     });
   }
-  toast(`Committed on ${lane.name}`, 'ok', { undo: Boolean(tip) });
+  toast(`Committed on ${lane.name}`, 'ok', {
+    undo: Boolean(tip),
+    detail: tip ? String(msg).split('\n')[0].slice(0, 72) : null,
+  });
   return true;
 }
 
@@ -13008,7 +13213,7 @@ function nudgeBusy() {
   const a = document.activeElement;
   return !document.hasFocus() || document.hidden || !state.board || state.loading || state.settings.open
     || state.branchOverview.open || state.cleanup.open
-    || el.sheetLayer.classList.contains('open') || !el.paletteLayer.hidden || !el.toast.hidden
+    || el.sheetLayer.classList.contains('open') || !el.paletteLayer.hidden || toastStackBusy()
     || !!document.querySelector('.tour-layer, #nudge, #push-choice')
     || !!a?.matches?.('input, textarea, select, [contenteditable]');
 }
