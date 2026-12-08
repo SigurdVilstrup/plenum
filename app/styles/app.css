@@ -1734,6 +1734,14 @@ button.env-link {
   .lane-row .mark { transition: none; }
 }
 
+/* Hidden / minimized: freeze CSS motion so live dots, WIP marks, spinners, etc.
+   stop forcing ProMotion frames while the window isn't shown. */
+html.is-hidden *,
+html.is-hidden *::before,
+html.is-hidden *::after {
+  animation-play-state: paused !important;
+}
+
 .window.app .body.settings-open {
   grid-template-columns: 1fr;
   grid-template-rows: minmax(0, 1fr);

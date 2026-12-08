@@ -10410,7 +10410,13 @@ function syncResourcesPolling({ refresh = false } = {}) {
 }
 
 if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => syncResourcesPolling({ refresh: true }));
+  const syncHiddenChrome = () => {
+    document.documentElement.classList.toggle('is-hidden', document.hidden);
+    syncResourcesPolling({ refresh: true });
+    laneTerm?.syncCursorBlink?.();
+  };
+  document.addEventListener('visibilitychange', syncHiddenChrome);
+  syncHiddenChrome();
 }
 
 async function loadBoardUsage(root) {

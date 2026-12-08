@@ -134,11 +134,22 @@ export function createLaneTerm(host, { onInput, onResize, onOpenLink }) {
   const mo = new MutationObserver(retheme);
   // applyTheme / applyPrefs set these on <html>; system dark-mode flips land here too.
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-chroma', 'data-font'] });
-  reduced.addEventListener('change', () => { term.options.cursorBlink = !reduced.matches; });
+  const syncCursorBlink = () => {
+    // Blinking cursor schedules paints forever; stop when the window is hidden or
+    // the user asked for reduced motion.
+    const hide = typeof document !== 'undefined' && document.hidden;
+    term.options.cursorBlink = !reduced.matches && !hide;
+  };
+  reduced.addEventListener('change', syncCursorBlink);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', syncCursorBlink);
+  }
+  syncCursorBlink();
 
   return {
     term,
     refit,
+    syncCursorBlink,
     /** Wipe screen + scrollback and set input mode for the lane being shown. */
     reset({ input }) {
       term.reset();

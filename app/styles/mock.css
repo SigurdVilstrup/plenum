@@ -1869,7 +1869,7 @@ a.iconbtn,
 .panel-foot .foot-update-dot,
 .btn.update-act .foot-update-dot {
   position: absolute;
-  /* Keep the pulse inside the foot chrome — old -3/-3 + 1.15 scale kissed the hairline. */
+  /* Keep the badge inside the foot chrome — old -3/-3 + 1.15 scale kissed the hairline. */
   top: -1px;
   right: -1px;
   width: 8px;
@@ -1878,13 +1878,8 @@ a.iconbtn,
   background: var(--danger);
   border: 2px solid var(--surface-1);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent);
-  transform-origin: 50% 50%;
-  animation: update-dot-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes update-dot-pulse {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.06); opacity: 0.85; }
+  /* Static on purpose: an infinite pulse kept the compositor hot for days while an
+     update sat ready (ProMotion + opacity/transform). A red badge is enough. */
 }
 
 /* Settings text twin of the foot icon — same states, label carries the %. */
