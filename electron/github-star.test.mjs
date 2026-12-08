@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ghCandidates, resolveGhBin, starPlenumRepo, PLENUM_GITHUB } from './github-star.mjs';
+import { ghCandidates, resolveGhBin, starPlenumRepo, hasStarredPlenumRepo, PLENUM_GITHUB } from './github-star.mjs';
 
 test('ghCandidates prefers PATH then Homebrew locations', () => {
   const c = ghCandidates('/Users/me', 'darwin');
@@ -112,4 +112,37 @@ test('starPlenumRepo opens the browser when no gh binary is available', async ()
   });
   assert.deepEqual(out, { via: 'browser' });
   assert.deepEqual(opened, [PLENUM_GITHUB.url]);
+});
+
+test('hasStarredPlenumRepo is true on a successful GET', async () => {
+  const calls = [];
+  const out = await hasStarredPlenumRepo({
+    bins: ['/fake/gh'],
+    execFileImpl: async (bin, args) => { calls.push({ bin, args }); },
+  });
+  assert.deepEqual(out, { starred: true });
+  assert.deepEqual(calls[0].args, ['api', `/user/starred/${PLENUM_GITHUB.owner}/${PLENUM_GITHUB.repo}`]);
+});
+
+test('hasStarredPlenumRepo is false on HTTP 404', async () => {
+  const out = await hasStarredPlenumRepo({
+    bins: ['/fake/gh'],
+    execFileImpl: async () => {
+      const err = new Error('gh api failed');
+      err.stderr = 'HTTP 404: Not Found';
+      throw err;
+    },
+  });
+  assert.deepEqual(out, { starred: false });
+});
+
+test('hasStarredPlenumRepo is unknown with no gh or other errors', async () => {
+  assert.deepEqual(await hasStarredPlenumRepo({
+    bins: [],
+    execFileImpl: async () => { throw new Error('should not run'); },
+  }), { starred: null });
+  assert.deepEqual(await hasStarredPlenumRepo({
+    bins: ['/fake/gh'],
+    execFileImpl: async () => { throw new Error('HTTP 401'); },
+  }), { starred: null });
 });

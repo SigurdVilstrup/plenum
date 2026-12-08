@@ -53,7 +53,7 @@ import { createUpdater } from './updates.mjs';
 import { ensureLauncher, ensureManPage, launcherPath, pathStatus, linkOnPath } from './agents/launcher.mjs';
 import { agentsHome, getAgentSettings, setAgentSettings } from './agents/settings.mjs';
 import { listClients, previewAdd, addClient, removeClient } from './agents/clients.mjs';
-import { starPlenumRepo } from './github-star.mjs';
+import { starPlenumRepo, hasStarredPlenumRepo } from './github-star.mjs';
 import {
   listDiffMergeTools,
   listEditors,
@@ -712,6 +712,9 @@ ipcMain.handle('os.openExternal', (_e, url) => {
 ipcMain.handle('github.star', () => starPlenumRepo({
   openExternal: (url) => shell.openExternal(url),
 }));
+
+/** `{ starred: true|false|null }` — null means unknown (no gh / auth); UI fails open. */
+ipcMain.handle('github.hasStarred', () => hasStarredPlenumRepo());
 
 ipcMain.handle('os.openEditor', (_e, target) => {
   const abs = assertPath(target);

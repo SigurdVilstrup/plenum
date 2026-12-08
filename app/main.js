@@ -601,13 +601,16 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', app
 
 const TOAST_STACK_MAX = 3;
 
+/** Prompt stickies (feedback / star / path) block new nudges; update stickies do not. */
 function toastStackBusy() {
-  return Boolean(el.toast?.querySelector('.toast-note'));
+  return Boolean(el.toast?.querySelector('.toast-note[data-prompt]'));
 }
 
-function dismissToastNote(note) {
+function dismissToastNote(note, reason = 'dismiss') {
   if (!note?.isConnected) return;
   clearTimeout(note._ttl);
+  const onDismiss = note._onDismiss;
+  note._onDismiss = null;
   note.classList.add('is-leaving');
   const done = () => {
     note.removeEventListener('animationend', onEnd);
@@ -619,26 +622,148 @@ function dismissToastNote(note) {
   };
   note.addEventListener('animationend', onEnd);
   setTimeout(done, 280);
+  try { onDismiss?.(reason); } catch { /* best effort */ }
 }
 
-function toast(msg, kind = '', { undo = false, link = null, action = null, duration = null, detail = null } = {}) {
+function dismissToastById(id) {
+  if (!id || !el.toast) return;
+  const note = el.toast.querySelector(`.toast-note[data-toast-id="${CSS.escape(String(id))}"]`);
+  if (note) dismissToastNote(note, 'replace');
+}
+
+/** Height-ease morph after mutating a sticky note’s body (Not great → compose). */
+function growToastNote(note, mutate) {
+  if (!note?.isConnected) return;
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const from = note.offsetHeight;
+  mutate();
+  const to = note.scrollHeight;
+  if (reduce || from === to) {
+    note.style.height = '';
+    return;
+  }
+  note.classList.add('is-growing');
+  note.style.height = `${from}px`;
+  note.getBoundingClientRect();
+  requestAnimationFrame(() => {
+    note.style.height = `${to}px`;
+  });
+  const done = () => {
+    note.classList.remove('is-growing');
+    note.style.height = '';
+    note.removeEventListener('transitionend', onEnd);
+  };
+  const onEnd = (e) => {
+    if (e.target === note && e.propertyName === 'height') done();
+  };
+  note.addEventListener('transitionend', onEnd);
+  setTimeout(done, 400);
+}
+
+function setToastCopy(note, title, detail) {
+  const titleEl = note.querySelector('.toast-title');
+  if (titleEl) titleEl.textContent = title;
+  let detailEl = note.querySelector('.toast-detail');
+  if (detail) {
+    if (!detailEl) {
+      detailEl = document.createElement('div');
+      detailEl.className = 'toast-detail';
+      note.querySelector('.toast-top > div')?.append(detailEl);
+    }
+    detailEl.textContent = detail;
+  } else if (detailEl) {
+    detailEl.remove();
+  }
+}
+
+function clearToastActs(note) {
+  note.querySelectorAll('.toast-acts, .toast-compose').forEach((n) => n.remove());
+}
+
+function appendToastActions(note, actions, { kind = '' } = {}) {
+  if (!actions?.length) return;
+  const body = note.querySelector('.toast-body');
+  if (!body) return;
+  const acts = document.createElement('div');
+  acts.className = 'toast-acts';
+  for (const act of actions) {
+    const a = document.createElement('button');
+    a.type = 'button';
+    a.className = act.className
+      || (act.danger || kind === 'bad' ? 'btn danger' : act.primary ? 'btn primary' : act.ghost ? 'btn ghost' : 'btn');
+    if (act.html) a.innerHTML = act.html;
+    else a.textContent = act.label;
+    if (act.title) a.title = act.title;
+    if (act.ariaLabel) a.setAttribute('aria-label', act.ariaLabel);
+    a.addEventListener('click', () => {
+      if (a.disabled || a.classList.contains('busy')) return;
+      if (!act.keep) dismissToastNote(note, 'action');
+      try { act.run?.(note, a); } catch { /* action owns errors */ }
+    });
+    acts.append(a);
+  }
+  body.append(acts);
+}
+
+function trimToastStack() {
   const stack = el.toast;
   if (!stack) return;
+  // Ignore notes already leaving — dismiss is async (animation) and must not busy-loop.
+  const notes = [...stack.querySelectorAll('.toast-note:not(.is-leaving)')];
+  if (notes.length <= TOAST_STACK_MAX) return;
+  const overflow = notes.length - TOAST_STACK_MAX;
+  const oldestFirst = [...notes].reverse();
+  const drop = [];
+  for (const n of oldestFirst) {
+    if (n.dataset.sticky !== '1') drop.push(n);
+  }
+  for (const n of oldestFirst) {
+    if (n.dataset.sticky === '1' && n.dataset.prompt !== '1' && !drop.includes(n)) drop.push(n);
+  }
+  for (const n of oldestFirst) {
+    if (!drop.includes(n)) drop.push(n);
+  }
+  drop.slice(0, overflow).forEach((n) => dismissToastNote(n, 'overflow'));
+}
+
+/**
+ * Bottom-right outcome / prompt stack.
+ * `sticky` / `prompt` stay until dismiss or action. `actions` is the custom button row
+ * (`keep: true` leaves the note up so a flow can morph it). Returns the note element.
+ */
+function toast(msg, kind = '', {
+  undo = false, link = null, action = null, actions = null, duration = null, detail = null,
+  sticky: stickyOpt = null, prompt = false, id = null, onDismiss = null,
+} = {}) {
+  const stack = el.toast;
+  if (!stack) return null;
+  if (id) dismissToastById(id);
   const k = String(kind || '').trim();
-  const sticky = k === 'bad';
+  const sticky = stickyOpt === true || prompt || k === 'bad';
   const raw = String(msg).replace(/^Error:\s*/i, '');
   const rawLines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
   const title = rawLines[0] || '';
   const explainParts = [];
-  if (detail) explainParts.push(String(detail).split('\n')[0].trim());
-  else if (rawLines.length > 1) explainParts.push(rawLines.slice(1).join(' '));
+  if (detail != null && detail !== false) {
+    const d = String(detail).split('\n')[0].trim();
+    if (d) explainParts.push(d);
+  } else if (rawLines.length > 1) {
+    explainParts.push(rawLines.slice(1).join(' '));
+  }
   if (undo) explainParts.push(`${MOD}Z to undo`);
   if (!explainParts.length && sticky) explainParts.push('Stays until you dismiss');
   const explain = explainParts.filter(Boolean).join(' · ');
 
   const note = document.createElement('div');
   note.className = `toast-note ${k}`.trim();
-  note.setAttribute('role', 'status');
+  note.setAttribute('role', prompt ? 'group' : 'status');
+  if (sticky) note.dataset.sticky = '1';
+  if (prompt) {
+    note.dataset.prompt = '1';
+    note.setAttribute('data-feedback-ignore', '');
+  }
+  if (id) note.dataset.toastId = String(id);
+  note._onDismiss = onDismiss;
 
   const body = document.createElement('div');
   body.className = 'toast-body';
@@ -661,38 +786,34 @@ function toast(msg, kind = '', { undo = false, link = null, action = null, durat
   x.className = 'toast-x';
   x.setAttribute('aria-label', 'Dismiss');
   x.textContent = '×';
-  x.addEventListener('click', () => dismissToastNote(note));
+  x.addEventListener('click', () => dismissToastNote(note, 'dismiss'));
   top.append(copy, x);
   body.append(top);
 
-  const acts = document.createElement('div');
-  acts.className = 'toast-acts';
-  let hasActs = false;
+  note.append(body);
+
+  const actList = [];
   if (link?.url && link?.label) {
-    hasActs = true;
-    const a = document.createElement('button');
-    a.type = 'button';
-    a.className = 'btn';
-    a.textContent = link.label;
-    a.addEventListener('click', () => {
-      dismissToastNote(note);
-      invoke('os.openExternal', link.url).catch(() => {});
+    actList.push({
+      label: link.label,
+      run: () => { invoke('os.openExternal', link.url).catch(() => {}); },
     });
-    acts.append(a);
   }
   if (action) {
-    hasActs = true;
-    const a = document.createElement('button');
-    a.type = 'button';
-    a.className = k === 'bad' ? 'btn danger' : 'btn primary';
-    a.textContent = action.label;
-    a.addEventListener('click', () => {
-      dismissToastNote(note);
-      action.run();
+    actList.push({
+      label: action.label,
+      primary: k !== 'bad',
+      danger: k === 'bad',
+      className: action.className,
+      html: action.html,
+      title: action.title,
+      ariaLabel: action.ariaLabel,
+      keep: action.keep,
+      run: action.run,
     });
-    acts.append(a);
   }
-  if (hasActs) body.append(acts);
+  if (Array.isArray(actions)) actList.push(...actions);
+  appendToastActions(note, actList, { kind: k });
 
   const timer = document.createElement('div');
   timer.className = 'toast-timer';
@@ -701,7 +822,7 @@ function toast(msg, kind = '', { undo = false, link = null, action = null, durat
   timer.append(bar);
 
   // Hover/focus pauses the same CSS animation in place (no restart) and the dismiss timeout.
-  const ms = duration ?? (action ? 10000 : sticky ? null : k === 'warn' ? 7500 : undo || link ? 9000 : 5500);
+  const ms = duration ?? (actList.length && !sticky ? 10000 : sticky ? null : k === 'warn' ? 7500 : undo || link ? 9000 : 5500);
   if (ms != null) {
     note._remain = ms;
     note._paused = false;
@@ -711,11 +832,11 @@ function toast(msg, kind = '', { undo = false, link = null, action = null, durat
       clearTimeout(note._ttl);
       note._ttl = null;
       if (note._remain <= 0) {
-        dismissToastNote(note);
+        dismissToastNote(note, 'timeout');
         return;
       }
       note._startedAt = Date.now();
-      note._ttl = setTimeout(() => dismissToastNote(note), note._remain);
+      note._ttl = setTimeout(() => dismissToastNote(note, 'timeout'), note._remain);
     };
     const pause = () => {
       if (note._paused) return;
@@ -727,7 +848,7 @@ function toast(msg, kind = '', { undo = false, link = null, action = null, durat
         note._startedAt = null;
       }
       bar.style.animationPlayState = 'paused';
-      if (note._remain <= 0) dismissToastNote(note);
+      if (note._remain <= 0) dismissToastNote(note, 'timeout');
     };
     const resume = () => {
       if (!note._paused) return;
@@ -745,20 +866,13 @@ function toast(msg, kind = '', { undo = false, link = null, action = null, durat
     bar.classList.add('is-sticky');
   }
 
-  note.append(body, timer);
+  note.append(timer);
   stack.hidden = false;
   stack.prepend(note);
-  // Prefer dropping oldest non-errors when over cap so sticky bad stays.
-  const notes = [...stack.querySelectorAll('.toast-note')];
-  if (notes.length > TOAST_STACK_MAX) {
-    const overflow = notes.length - TOAST_STACK_MAX;
-    const drop = notes.slice(TOAST_STACK_MAX).concat(notes.filter((n) => !n.classList.contains('bad')).reverse())
-      .filter((n, i, arr) => arr.indexOf(n) === i)
-      .slice(0, overflow);
-    drop.forEach((n) => dismissToastNote(n));
-  }
+  trimToastStack();
   // Arm after mount so the CSS drain and dismiss timeout start together.
   note._armTimeout?.();
+  return note;
 }
 
 let loadingTimer = null;
@@ -938,6 +1052,59 @@ function updateControlHTML() {
   return `<button class="btn update-act ${esc(status)}" type="button" data-update-act title="${esc(tip)}">${icon}<span class="update-act-label">${esc(label)}</span>${updateNotifyDot(u)}</button>`;
 }
 
+/** Session-only: dismissing available must not suppress a later downloaded/ready prompt. */
+const updateToastDismissed = { available: null, downloaded: null };
+
+function showUpdateSticky(next, prev) {
+  if (!next?.enabled) {
+    dismissToastById('update-available');
+    dismissToastById('update-ready');
+    return;
+  }
+  if (next.status === 'available' && prev?.status !== 'available') {
+    const ver = next.availableVersion || '';
+    if (updateToastDismissed.available === ver) return;
+    const label = ver ? `Download ${ver}` : 'Download update';
+    const acts = [
+      { label, primary: true, run: () => { runUpdateAct(); } },
+    ];
+    if (updateNotes(next).length) {
+      acts.push({ label: 'What’s new', keep: true, run: () => openSettings('general') });
+    }
+    toast(ver ? `Update ${ver} available` : 'Update available', '', {
+      id: 'update-available',
+      sticky: true,
+      detail: 'Download when you’re ready — stays until you dismiss',
+      actions: acts,
+      onDismiss: (reason) => {
+        // Only × suppresses re-show; Download dismissal follows status changes.
+        if (reason === 'dismiss') updateToastDismissed.available = ver;
+      },
+    });
+  } else if (next.status !== 'available') {
+    dismissToastById('update-available');
+  }
+
+  if (next.status === 'downloaded' && prev?.status !== 'downloaded') {
+    const ver = next.downloadedVersion || next.availableVersion || '';
+    if (updateToastDismissed.downloaded === ver) return;
+    toast(ver ? `Update ${ver} ready` : 'Update ready', '', {
+      id: 'update-ready',
+      sticky: true,
+      detail: 'Close Plenum to finish — it reopens on its own',
+      actions: [
+        // keep: confirm sheet may cancel — only × marks session-dismissed
+        { label: 'Close & update', primary: true, keep: true, run: () => { runUpdateAct(); } },
+      ],
+      onDismiss: (reason) => {
+        if (reason === 'dismiss') updateToastDismissed.downloaded = ver;
+      },
+    });
+  } else if (next.status !== 'downloaded') {
+    dismissToastById('update-ready');
+  }
+}
+
 function applyUpdateState(next) {
   if (!next || typeof next !== 'object') return;
   const prev = state.update;
@@ -950,6 +1117,7 @@ function applyUpdateState(next) {
     || Boolean(prev?.enabled) !== Boolean(next.enabled);
   const progressChanged = prev?.downloadPercent !== next.downloadPercent;
   if (!statusChanged && !progressChanged) return;
+  if (statusChanged) showUpdateSticky(next, prev);
   if (state.settings.open) {
     renderSettings();
     return;
@@ -5563,16 +5731,12 @@ async function runUpdateAct(confirmed = false) {
     if (prev?.status === 'downloaded') toast('Closing Plenum to finish the update — it will reopen on its own.', 'ok');
     const next = await invoke('app.update.act');
     if (next) applyUpdateState(next);
-    // Surface mock / install failures — the foot label often stays “Close & update”.
+    // Sticky available/ready come from applyUpdateState; only surface errors / odd messages here.
     if (next?.message && next.message !== prev?.message) {
       const kind = next.status === 'downloaded' || next.status === 'available' || next.status === 'error'
         ? 'bad'
         : '';
       toast(next.message, kind);
-    } else if (next?.status === 'downloaded' && prev?.status === 'downloading') {
-      toast(`Update${next.downloadedVersion ? ` ${next.downloadedVersion}` : ''} downloaded. Click “Close & update” to finish.`, 'ok');
-    } else if (next?.status === 'available' && prev?.status === 'checking') {
-      toast(next.availableVersion ? `Update ${next.availableVersion} available` : 'Update available', 'ok');
     }
   } catch { /* toasted */ }
 }
@@ -9005,7 +9169,7 @@ const SETTINGS_PAGES = {
       </div>
       <div class="group-head">Feedback</div>
       <div class="list">
-        ${settingsRow('pencil-simple', 'Feedback prompts', '', 'A rare check-in, and Report on errors', switchHTML('feedbackPrompts', p.feedbackPrompts !== false, 'Feedback prompts'), 'After about a week, then roughly monthly and once after an update, a small card asks how Plenum is going. Good may ask for a GitHub star once; Not great asks what is off. It waits until you have been idle, never covers your work, and fades by itself. Off also hides the Report link on errors. Feedback in the palette always works.')}
+        ${settingsRow('pencil-simple', 'Feedback prompts', '', 'A rare check-in, and Report on errors', switchHTML('feedbackPrompts', p.feedbackPrompts !== false, 'Feedback prompts'), 'After about a week, then roughly monthly and once after an update, a sticky notification asks how Plenum is going. Good does not file a check-in; it may ask for a GitHub star once. Not great opens a short note that sends to GitHub. It waits until you have been idle and stays until you answer or dismiss. Off also hides the Report link on errors. Feedback in the palette always works.')}
         <div data-feedback-queue style="display: contents"></div>
       </div>
 `;
@@ -13422,12 +13586,10 @@ async function loadOlderHistory({ force = false } = {}) {
 
 window.addEventListener('focus', () => { refresh(); });
 
-// ── Feedback nudges ─────────────────────────────────────────────────────────
-// Rules live in lib/nudge.js. Here: a small non-modal card, never focused on its own,
-// shown only when the user has gone quiet, and gone for good once it has been shown.
+// ── Feedback / PATH prompts (sticky toasts) ─────────────────────────────────
+// Timing rules live in lib/nudge.js. UI is the bottom-right toast stack (sticky + actions).
 const nudgeBootAt = Date.now();
 let nudgeLastInputAt = Date.now();
-let nudgeFade = null;
 let nudgePathMissing = false;
 for (const t of ['keydown', 'pointerdown', 'wheel']) {
   window.addEventListener(t, () => { nudgeLastInputAt = Date.now(); }, { capture: true, passive: true });
@@ -13443,34 +13605,8 @@ function nudgeBusy() {
   return !document.hasFocus() || document.hidden || !state.board || state.loading || state.settings.open
     || state.branchOverview.open || state.cleanup.open
     || el.sheetLayer.classList.contains('open') || !el.paletteLayer.hidden || toastStackBusy()
-    || !!document.querySelector('.tour-layer, #nudge, #push-choice')
+    || !!document.querySelector('.tour-layer, #push-choice')
     || !!a?.matches?.('input, textarea, select, [contenteditable]');
-}
-
-function hideNudge() {
-  clearTimeout(nudgeFade);
-  document.getElementById('nudge')?.remove();
-}
-
-function showPathNudge() {
-  const card = document.createElement('div');
-  card.id = 'nudge';
-  card.className = 'nudge';
-  card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', 'Set up the plenum command');
-  card.setAttribute('data-feedback-ignore', '');
-  card.innerHTML = `
-    <div class="nudge-head"><strong>Use <span class="mono">plenum</span> from your terminal?</strong>
-      <button class="iconbtn" type="button" data-nudge-x aria-label="Dismiss" title="Dismiss">${iconHTML('x', 'sm')}</button></div>
-    <div class="nudge-body">
-      <button class="btn primary" type="button" data-path-go>Set up</button>
-      <button class="btn" type="button" data-nudge-x>Not now</button>
-      <span class="nudge-off">Settings → Agents any time</span>
-    </div>`;
-  (document.querySelector('.window.app') || document.body).appendChild(card);
-  card.querySelectorAll('[data-nudge-x]').forEach((b) => b.addEventListener('click', hideNudge));
-  card.querySelector('[data-path-go]').addEventListener('click', () => { hideNudge(); openSettings('agents'); });
-  nudgeFade = setTimeout(hideNudge, 30_000);
 }
 
 async function markStarAsked() {
@@ -13478,122 +13614,163 @@ async function markStarAsked() {
   await saveQuietPrefs({ nudge: { ...(state.prefs.nudge || {}), starAskedAt: now } });
 }
 
-function armNudgeFade(card, onFade) {
-  clearTimeout(nudgeFade);
-  nudgeFade = setTimeout(() => {
-    hideNudge();
-    onFade?.();
-  }, 30_000);
-  card.querySelector('[data-nudge-x]')?.addEventListener('click', () => {
-    hideNudge();
-    onFade?.();
-  }, { once: true });
-}
-
-function showStarAsk(card, title = 'Glad it’s working.') {
-  card.setAttribute('aria-label', 'Star Plenum on GitHub');
-  const head = card.querySelector('.nudge-head');
-  head.innerHTML = `<div class="nudge-copy"><strong>${esc(title)}</strong>
-      <p class="nudge-sub">A star on GitHub helps a lot.</p></div>
-      <button class="iconbtn" type="button" data-nudge-x aria-label="Dismiss" title="Dismiss">${iconHTML('x', 'sm')}</button>`;
-  const body = card.querySelector('.nudge-body');
-  body.innerHTML = `<button class="btn gh-star" type="button" data-nudge-star title="Star Plenum on GitHub" aria-label="Star Plenum on GitHub">${iconHTML('star', 'sm')} Star</button>
-      <button class="nudge-off" type="button" data-nudge-later>Not now</button>`;
-  const done = () => { markStarAsked().catch(() => {}); };
-  armNudgeFade(card, done);
-  card.querySelector('[data-nudge-later]').addEventListener('click', () => { hideNudge(); done(); });
-  card.querySelector('[data-nudge-star]').addEventListener('click', async () => {
-    const btn = card.querySelector('[data-nudge-star]');
-    if (btn.classList.contains('busy')) return;
-    btn.classList.add('busy');
-    btn.disabled = true;
-    clearTimeout(nudgeFade);
-    try {
-      const res = await invoke('github.star');
-      await markStarAsked();
-      hideNudge();
-      toast(res?.via === 'gh' ? 'Starred. Thanks.' : 'Opened GitHub. Thanks if you star it.', 'ok');
-    } catch {
-      btn.classList.remove('busy');
-      btn.disabled = false;
-      armNudgeFade(card, done);
-    }
+function showPathNudge() {
+  toast('Use plenum from your terminal?', '', {
+    id: 'prompt-path',
+    sticky: true,
+    prompt: true,
+    detail: 'Adds the command to your PATH — Settings → Agents any time',
+    actions: [
+      { label: 'Set up', primary: true, run: () => openSettings('agents') },
+      { label: 'Not now' },
+    ],
   });
 }
 
-function showDownAsk(card, kind) {
-  const head = card.querySelector('.nudge-head');
-  head.innerHTML = `<strong>Sorry about that. What’s off?</strong>
-      <button class="iconbtn" type="button" data-nudge-x aria-label="Dismiss" title="Dismiss">${iconHTML('x', 'sm')}</button>`;
-  const body = card.querySelector('.nudge-body');
-  body.innerHTML = `<input class="input" type="text" maxlength="500" placeholder="What’s not working?" aria-label="What’s not working" />
-      <button class="btn primary" type="button" data-nudge-send>Send</button>`;
-  armNudgeFade(card);
-  const input = body.querySelector('input');
-  const send = async (comment) => {
-    const btn = body.querySelector('[data-nudge-send]');
-    btn.disabled = true;
+function morphToStarAsk(note) {
+  if (!note?.isConnected) return;
+  const done = () => { markStarAsked().catch(() => {}); };
+  note._onDismiss = () => { done(); };
+  note.querySelectorAll('.toast-x').forEach((b) => { b.disabled = false; });
+  setToastCopy(note, 'Glad it’s working.', 'A star on GitHub helps a lot');
+  clearToastActs(note);
+  appendToastActions(note, [
+    {
+      label: 'Star',
+      className: 'btn gh-star',
+      html: `${iconHTML('star', 'sm')} Star`,
+      title: 'Star Plenum on GitHub',
+      ariaLabel: 'Star Plenum on GitHub',
+      keep: true,
+      run: async (_n, btn) => {
+        if (btn.classList.contains('busy')) return;
+        btn.classList.add('busy');
+        btn.disabled = true;
+        try {
+          const res = await invoke('github.star');
+          await markStarAsked();
+          note._onDismiss = null;
+          dismissToastNote(note, 'action');
+          toast(
+            res?.via === 'gh' ? 'Starred. Thanks.' : 'Opened GitHub. Thanks if you star it.',
+            'ok',
+          );
+        } catch {
+          btn.classList.remove('busy');
+          btn.disabled = false;
+        }
+      },
+    },
+    {
+      label: 'Not now',
+      ghost: true,
+      keep: true,
+      run: (n) => {
+        n._onDismiss = null;
+        done();
+        dismissToastNote(n, 'action');
+      },
+    },
+  ]);
+}
+
+function morphToDownAsk(note, kind) {
+  if (!note?.isConnected) return;
+  note.querySelectorAll('.toast-x').forEach((b) => { b.disabled = false; });
+  growToastNote(note, () => {
+    setToastCopy(note, 'Sorry about that. What’s off?', 'Sends to GitHub — stays until you send or dismiss');
+    clearToastActs(note);
+    const body = note.querySelector('.toast-body');
+    const compose = document.createElement('div');
+    compose.className = 'toast-compose';
+    compose.innerHTML = `<textarea maxlength="500" rows="3" placeholder="What’s not working?" aria-label="What’s not working" data-comment></textarea>
+      <div class="toast-compose-foot"><span class="toast-compose-hint">${esc(MOD)}↩</span><button class="btn primary" type="button" data-send>Send</button></div>`;
+    body.append(compose);
+  });
+  const input = note.querySelector('[data-comment]');
+  const sendBtn = note.querySelector('[data-send]');
+  const send = async () => {
+    if (!sendBtn || sendBtn.disabled) return;
+    sendBtn.disabled = true;
     try {
-      await invoke('feedback.checkin', { rating: 'down', context: kind, comment });
-      hideNudge();
-      toast('Thanks.', 'ok');
-    } catch { btn.disabled = false; /* invoke already toasted */ }
+      await invoke('feedback.checkin', { rating: 'down', context: kind, comment: input?.value || '' });
+      dismissToastNote(note, 'action');
+      toast('Thanks.', 'ok', { detail: 'Sent to GitHub' });
+    } catch {
+      sendBtn.disabled = false; /* invoke already toasted */
+    }
   };
-  body.querySelector('[data-nudge-send]').addEventListener('click', () => send(input.value));
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(input.value); } });
-  input.focus();
+  sendBtn?.addEventListener('click', send);
+  input?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      send();
+    }
+  });
+  input?.focus();
+}
+
+async function onFeedbackGood(note) {
+  if (!note?.isConnected) return;
+  // Leave × usable while we check star status (can take a few seconds).
+  note.querySelectorAll('.toast-acts .btn').forEach((b) => { b.disabled = true; });
+  setToastCopy(note, note.querySelector('.toast-title')?.textContent || 'How’s Plenum treating you?', 'One moment…');
+  if (state.prefs.nudge?.starAskedAt) {
+    dismissToastNote(note, 'action');
+    toast('Thanks.', 'ok', { detail: 'Glad it’s working' });
+    return;
+  }
+  let starred = null;
+  try {
+    const res = await invoke('github.hasStarred');
+    starred = res?.starred;
+  } catch { starred = null; }
+  if (!note.isConnected) return;
+  if (starred === true) {
+    await markStarAsked();
+    dismissToastNote(note, 'action');
+    toast('Thanks.', 'ok', { detail: 'Glad it’s working' });
+    return;
+  }
+  // false or unknown → ask (fail open)
+  morphToStarAsk(note);
+}
+
+function showFeedbackPrompt(kind) {
+  const v = state.appInfo?.version;
+  const title = kind === 'update' && v ? `You’re on ${v}. How is it so far?` : 'How’s Plenum treating you?';
+  toast(title, '', {
+    id: 'prompt-feedback',
+    sticky: true,
+    prompt: true,
+    detail: 'Stays until you answer or dismiss',
+    actions: [
+      {
+        label: 'Good',
+        primary: true,
+        keep: true,
+        run: (note) => { onFeedbackGood(note); },
+      },
+      {
+        label: 'Not great',
+        keep: true,
+        run: (note) => { morphToDownAsk(note, kind); },
+      },
+      {
+        label: 'Stop asking',
+        ghost: true,
+        run: async () => {
+          await saveQuietPrefs({ feedbackPrompts: false });
+          toast('Prompts off. Settings → General turns them back on.');
+        },
+      },
+    ],
+  });
 }
 
 function showNudge(kind) {
   if (kind === 'path') return showPathNudge();
-  const v = state.appInfo?.version;
-  const title = kind === 'update' && v ? `You’re on ${v}. How is it so far?` : 'How’s Plenum treating you?';
-  const card = document.createElement('div');
-  card.id = 'nudge';
-  card.className = 'nudge';
-  card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', 'Quick feedback');
-  card.setAttribute('data-feedback-ignore', '');
-  card.innerHTML = `
-    <div class="nudge-head"><div class="nudge-copy"><strong>${esc(title)}</strong>
-      <p class="nudge-sub" aria-hidden="true">&nbsp;</p></div>
-      <button class="iconbtn" type="button" data-nudge-x aria-label="Dismiss" title="Dismiss">${iconHTML('x', 'sm')}</button></div>
-    <div class="nudge-body">
-      <button class="btn" type="button" data-rate="up">Good</button>
-      <button class="btn" type="button" data-rate="down">Not great</button>
-      <button class="nudge-off" type="button" data-nudge-off title="Settings → General turns them back on">Stop asking</button>
-    </div>`;
-  (document.querySelector('.window.app') || document.body).appendChild(card);
-  // Always rate first; Good → showStarAsk when starAskedAt is still unset.
-  armNudgeFade(card);
-  card.querySelector('[data-nudge-off]').addEventListener('click', async () => {
-    hideNudge();
-    await saveQuietPrefs({ feedbackPrompts: false });
-    toast('Prompts off. Settings → General turns them back on.');
-  });
-  card.querySelectorAll('[data-rate]').forEach((b) => b.addEventListener('click', async () => {
-    clearTimeout(nudgeFade);
-    const rating = b.dataset.rate;
-    card.querySelectorAll('[data-rate], [data-nudge-off], [data-nudge-x]').forEach((el) => { el.disabled = true; });
-    if (rating === 'up') {
-      try {
-        await invoke('feedback.checkin', { rating: 'up', context: kind, comment: '' });
-      } catch {
-        card.querySelectorAll('[data-rate], [data-nudge-off], [data-nudge-x]').forEach((el) => { el.disabled = false; });
-        armNudgeFade(card);
-        return;
-      }
-      if (!document.getElementById('nudge')) return;
-      if (state.prefs.nudge?.starAskedAt) {
-        hideNudge();
-        toast('Thanks.', 'ok');
-        return;
-      }
-      showStarAsk(card);
-      return;
-    }
-    showDownAsk(card, kind);
-  }));
+  return showFeedbackPrompt(kind);
 }
 
 function nudgeTick() {

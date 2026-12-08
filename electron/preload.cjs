@@ -32,7 +32,7 @@ const ALLOWED = new Set([
   'prefs.get', 'prefs.set', 'git.identity.get', 'git.identity.set',
   'feedback.capture', 'feedback.save', 'feedback.send', 'feedback.sendViaGh', 'feedback.ghAvailable',
   'feedback.checkin', 'feedback.queue', 'feedback.retry',
-  'github.star',
+  'github.star', 'github.hasStarred',
   'app.version', 'app.update.state', 'app.update.check', 'app.update.download',
   'app.update.install', 'app.update.act',
   'os.editors', 'os.diffMergeTools', 'os.shells',

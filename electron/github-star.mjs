@@ -69,12 +69,41 @@ export function resolveGhBin({
   return null;
 }
 
+const STARRED_PATH = `/user/starred/${PLENUM_GITHUB.owner}/${PLENUM_GITHUB.repo}`;
+
 async function starWithGh(bin, execFileImpl) {
   await execFileImpl(bin, [
     'api',
     '-X', 'PUT',
-    `/user/starred/${PLENUM_GITHUB.owner}/${PLENUM_GITHUB.repo}`,
+    STARRED_PATH,
   ], { timeout: 12_000, maxBuffer: 256 * 1024 });
+}
+
+/**
+ * Whether the signed-in `gh` user has starred Plenum.
+ * Returns `{ starred: true|false }` when gh answers; `{ starred: null }` when
+ * unknown (no binary / auth / network) so the UI can fail open and still ask.
+ */
+export async function hasStarredPlenumRepo({
+  home = process.env.HOME || process.env.USERPROFILE || '',
+  existsSync = fs.existsSync,
+  execFileImpl = execFileAsync,
+  bins = null,
+} = {}) {
+  const list = bins || [resolveGhBin({ home, existsSync })].filter(Boolean);
+  for (const bin of list) {
+    try {
+      await execFileImpl(bin, ['api', STARRED_PATH], { timeout: 12_000, maxBuffer: 256 * 1024 });
+      return { starred: true }; // 204 with empty body
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      const msg = String(err?.stderr || err?.message || err);
+      // gh prints "HTTP 404" (and often the JSON body) when not starred.
+      if (/\b404\b/.test(msg)) return { starred: false };
+      return { starred: null };
+    }
+  }
+  return { starred: null };
 }
 
 /**
