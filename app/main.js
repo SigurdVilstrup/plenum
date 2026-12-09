@@ -10715,6 +10715,18 @@ const SETUP_STEPS = [
   'Review & write',
 ];
 
+function setupAgentPromptHTML(prompt) {
+  const body = prompt
+    ? `<pre class="setup-agent-prompt mono" data-agent-prompt tabindex="0">${esc(prompt)}</pre>`
+    : `<p class="muted">No prompt from doctor yet.</p>`;
+  return `<section class="setup-agent-alt" aria-label="Agent setup"><div class="col-head">Or ask your agent to set it up</div>
+      <p class="muted">Carries the proposed recipe, every hard-coded port the scan found, and the wiring rules. The agent writes <span class="mono">.plenum/lane.yaml</span> and wires the app to read the lane ports, so you can skip these steps.</p>
+      <div class="bo-prompt-top"><span class="bo-prompt-label">Agent prompt</span>
+        <button class="btn primary" type="button" data-copy-agent-prompt${prompt ? '' : ' disabled'}>Copy</button>
+      </div>
+      <details class="setup-advanced"><summary>Show prompt</summary>${body}</details></section>`;
+}
+
 function setupWizardHTML() {
   const s = state.setup;
   const tab = state.store.tabs.find((t) => t.path === s?.root);
@@ -10768,10 +10780,6 @@ function setupWizardHTML() {
     const wires = Object.entries(d.envSet || {}).map(([k, v]) =>
       `<div class="setup-port-row"><input class="input mono" data-wire-key value="${esc(k)}" /><input class="input mono" data-wire-val value="${esc(v)}" /></div>`).join('');
     const proposed = s.wiring?.proposedWires || {};
-    const prompt = s.agentPrompt || '';
-    const promptBody = prompt
-      ? `<pre class="setup-agent-prompt mono" data-agent-prompt tabindex="0">${esc(prompt)}</pre>`
-      : `<p class="muted">No wiring prompt from doctor yet.</p>`;
     body = `<h1>Port hits & wires</h1>
       <p class="lede">Hard-coded localhost ports break per-lane listeners. Wire them with <span class="mono">env.set</span> and <span class="mono">{port.*}</span>, or allowlist intentional ones. Writing the recipe alone does not change how the app binds ports.</p>
       <div class="col-head">Open hits</div>
@@ -10782,15 +10790,7 @@ function setupWizardHTML() {
       <div class="row-end">
         ${Object.keys(proposed).length ? `<button class="btn" type="button" data-apply-wires>Apply proposed wires</button>` : ''}
         <button class="btn" type="button" data-add-wire>${iconHTML('plus', 'sm')}Add wire</button>
-      </div>
-      <details class="setup-advanced" open>
-        <summary>Wiring prompt for an agent</summary>
-        <p class="muted">From the last doctor scan. Paste into an agent to teach the app to read those env vars (with today’s ports as defaults so starts without Plenum still work).</p>
-        <div class="bo-prompt-top"><span class="bo-prompt-label">Agent prompt</span>
-          <button class="btn primary" type="button" data-copy-agent-prompt${prompt ? '' : ' disabled'}>Copy</button>
-        </div>
-        ${promptBody}
-      </details>`;
+      </div>`;
   } else if (step === 4) {
     body = `<h1>Prepare</h1>
       <p class="lede">Runs once when a lane is created or repaired. Copy untracked config files from Protected (put secrets in Settings → Secrets + <span class="mono">env.from</span>).</p>
@@ -10801,7 +10801,7 @@ function setupWizardHTML() {
   } else {
     const yaml = s.proposedYaml || draftToYaml(d);
     body = `<h1>Review & write</h1>
-      <p class="lede">Shared data is the default. Confirm you understand, then write the recipe — Plenum also ensures <span class="mono">.plenum/prepared</span> and <span class="mono">.plenum/applied-migrations</span> are in <span class="mono">.gitignore</span>. The recipe does not wire the app — use Port hits & wires → Copy if an agent still needs to teach the stack to read those ports.</p>
+      <p class="lede">Shared data is the default. Confirm you understand, then write the recipe — Plenum also ensures <span class="mono">.plenum/prepared</span> and <span class="mono">.plenum/applied-migrations</span> are in <span class="mono">.gitignore</span>. The recipe does not wire the app — copy the agent prompt below if an agent still needs to teach the stack to read those ports.</p>
       <label class="check"><input type="checkbox" data-shared-ack${s.sharedAck ? ' checked' : ''} /> I understand lanes share one local throwaway database by default — not staging or production.</label>
       <details class="setup-advanced"${s.showYaml ? ' open' : ''}>
         <summary>Advanced YAML</summary>
@@ -10813,7 +10813,7 @@ function setupWizardHTML() {
   const next = step < SETUP_STEPS.length - 1
     ? `<button class="btn primary" type="button" data-setup-next>Continue</button>`
     : `<button class="btn primary" type="button" data-write${s.sharedAck && setupYamlHasRun(s.proposedYaml || draftToYaml(d)) ? '' : ' disabled'}>${iconHTML('files', 'sm')}Write <span class="mono">.plenum/lane.yaml</span></button>`;
-  return `${crumbs}${bar}${body}<div class="foot"><div class="row-end">${back}${next}</div></div>`;
+  return `${crumbs}${bar}${body}<div class="foot"><div class="row-end">${back}${next}</div></div>${setupAgentPromptHTML(s.agentPrompt)}`;
 }
 
 function syncSetupDraft(root) {

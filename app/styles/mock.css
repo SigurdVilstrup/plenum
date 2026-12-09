@@ -3934,7 +3934,12 @@ a.navitem {
   color: var(--ink-muted);
   margin-bottom: 8px;
 }
-.settings-body.setup .cols {
+.settings-body.setup .setup-agent-alt {
+  margin-top: 28px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+.setup .cols {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
   gap: 28px;
 }
@@ -4035,7 +4040,7 @@ a.navitem {
   color: var(--ink);
   overflow: auto;
   width: 100%;
-  max-height: none;
+  max-height: 320px;
   min-height: 0;
   white-space: pre-wrap;
   user-select: text;
