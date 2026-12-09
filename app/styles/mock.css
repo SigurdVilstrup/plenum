@@ -968,6 +968,7 @@ a.iconbtn,
 
 .changes-tree .changes-split-resize {
   flex: 0 0 5px;
+  margin: 0 -6px; /* bleed through .changes-tree padding */
   cursor: row-resize;
   background: linear-gradient(var(--hairline), var(--hairline)) center / 100% 1px no-repeat;
 }
