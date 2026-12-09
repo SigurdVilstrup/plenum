@@ -56,8 +56,10 @@ In-app notes come from `releaseNotes` inside `latest-mac.yml` (not from GitHub�
 `generate_release_notes` body). On each tag, CI runs `git log` subjects through
 [`electron/release-notes.mjs`](../electron/release-notes.mjs): keep only
 `feat` / `fix` / `perf` (prefixes kept in the feed), drop version-only and
-other commits. The desktop app’s `notesText` filters and strips the type/scope
-so Settings / Close & update show plain descriptions.
+other commits. The desktop app’s `notesText` keeps those prefixes in updater
+state; Settings / Close & update strip to plain descriptions at display time.
+After a real Close & update, a one-shot sticky toast lists **feat** items only
+(“New features in …”) so people can try what shipped — not fixes or perf.
 
 ## App config
 

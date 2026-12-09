@@ -24,12 +24,12 @@ import {
   notesText,
 } from './updates.mjs';
 
-test('notesText keeps feat/fix/perf descriptions and drops the rest', () => {
+test('notesText keeps feat/fix/perf with prefixes and drops the rest', () => {
   assert.equal(
     notesText('- feat: one\n- chore: no\n- fix(ui): two\n- plain'),
-    '- one\n- two',
+    '- feat: one\n- fix(ui): two',
   );
-  assert.equal(notesText([{ note: 'perf: zippy' }, { note: 'docs: skip' }]), '- zippy');
+  assert.equal(notesText([{ note: 'perf: zippy' }, { note: 'docs: skip' }]), '- perf: zippy');
 });
 
 test('resolveUpdateFeed defaults to public plenum.sh generic URL', () => {
@@ -141,7 +141,7 @@ test('createUpdater enables mock updates in unpackaged (dev) builds', async () =
   await u.check();
   assert.equal(u.getState().status, 'available');
   assert.equal(u.getState().availableVersion, bumpPatchVersion('0.2.5'));
-  assert.equal(u.getState().releaseNotes, '- Mock release note one\n- Mock release note two');
+  assert.equal(u.getState().releaseNotes, '- feat: Mock release note one\n- fix: Mock release note two');
 });
 
 test('check holds checking status for at least CHECK_MIN_MS', async () => {
@@ -217,6 +217,114 @@ test('createUpdater configures no-auto download/install and runs check', async (
 
   await u.act();
   assert.equal(fake._installed, true);
+});
+
+test('install stashes feat-only what’s new after the mock gate', async () => {
+  const listeners = new Map();
+  const stashed = [];
+  const fake = {
+    removeAllListeners(ev) { listeners.delete(ev); },
+    on(ev, fn) { listeners.set(ev, fn); },
+    setFeedURL() {},
+    async checkForUpdates() {
+      listeners.get('update-available')?.({
+        version: '0.3.0',
+        releaseNotes: '- feat: try this\n- fix: quieter remove\n- perf: snappier\n- chore: no',
+      });
+    },
+    async downloadUpdate() {
+      listeners.get('update-downloaded')?.({ version: '0.3.0' });
+    },
+    quitAndInstall() { fake._installed = true; },
+  };
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-upd-stash-'));
+  const u = createUpdater({
+    getVersion: () => '0.2.5',
+    isPackaged: true,
+    platform: 'darwin',
+    send: () => {},
+    updater: fake,
+    envGet: () => undefined,
+    runHome: emptyHome,
+    checkMinMs: 0,
+    mockDownloadMs: 0,
+    stashWhatsNew: (p) => stashed.push(p),
+  });
+  u.configure();
+  await u.check('manual');
+  await u.download();
+  await u.install();
+  assert.equal(fake._installed, true);
+  assert.deepEqual(stashed, [{ version: '0.3.0', items: ['try this'] }]);
+});
+
+test('install with only fix/perf does not stash what’s new', async () => {
+  const listeners = new Map();
+  const stashed = [];
+  const fake = {
+    removeAllListeners(ev) { listeners.delete(ev); },
+    on(ev, fn) { listeners.set(ev, fn); },
+    setFeedURL() {},
+    async checkForUpdates() {
+      listeners.get('update-available')?.({
+        version: '0.3.0',
+        releaseNotes: '- fix: quieter remove\n- perf: snappier',
+      });
+    },
+    async downloadUpdate() {
+      listeners.get('update-downloaded')?.({ version: '0.3.0' });
+    },
+    quitAndInstall() { fake._installed = true; },
+  };
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-upd-nofeat-'));
+  const u = createUpdater({
+    getVersion: () => '0.2.5',
+    isPackaged: true,
+    platform: 'darwin',
+    send: () => {},
+    updater: fake,
+    envGet: () => undefined,
+    runHome: emptyHome,
+    checkMinMs: 0,
+    mockDownloadMs: 0,
+    stashWhatsNew: (p) => stashed.push(p),
+  });
+  u.configure();
+  await u.check('manual');
+  await u.download();
+  await u.install();
+  assert.equal(fake._installed, true);
+  assert.deepEqual(stashed, []);
+});
+
+test('mock install does not stash what’s new', async () => {
+  const stashed = [];
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-upd-mock-stash-'));
+  fs.writeFileSync(path.join(emptyHome, 'mock-update'), '0.3.0\n');
+  const u = createUpdater({
+    getVersion: () => '0.2.5',
+    isPackaged: true,
+    platform: 'darwin',
+    send: () => {},
+    updater: {
+      removeAllListeners() {},
+      on() {},
+      setFeedURL() {},
+      quitAndInstall() { throw new Error('should not install'); },
+    },
+    envGet: () => undefined,
+    runHome: emptyHome,
+    checkMinMs: 0,
+    mockDownloadMs: 0,
+    stashWhatsNew: (p) => stashed.push(p),
+  });
+  u.configure();
+  await u.check('manual');
+  await u.download();
+  await u.install();
+  assert.equal(u.getState().status, 'downloaded');
+  assert.ok(u.getState().message);
+  assert.deepEqual(stashed, []);
 });
 
 test('mock-update file forces available without calling GitHub', async () => {
@@ -320,7 +428,7 @@ test('download refreshes feed before downloading so a newer release replaces a s
   assert.deepEqual(downloadedVersions, ['0.4.0']);
   assert.equal(u.getState().status, 'downloaded');
   assert.equal(u.getState().downloadedVersion, '0.4.0');
-  assert.equal(u.getState().releaseNotes, '- Notes for 0.4.0');
+  assert.equal(u.getState().releaseNotes, '- feat: Notes for 0.4.0');
   // Error emitted once per failed download attempt, not duplicated across event + catch.
   assert.equal(sent.filter((s) => s.message === '404 Not Found').length, 1);
 });

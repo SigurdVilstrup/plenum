@@ -132,6 +132,22 @@ test('feedback prompts default on; nudge state keeps only known fields', () => {
   assert.deepEqual(p.nudge, { firstSeenAt: 5, seenVersion: '1.0.0', starAskedAt: 9 });
 });
 
+test('pendingWhatsNew stores capped feat items and clears with null', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  assert.equal(getPrefs(dir).pendingWhatsNew, null);
+  const long = 'x'.repeat(300);
+  const many = Array.from({ length: 30 }, (_, i) => `feat ${i}`);
+  const p = setPrefs({
+    pendingWhatsNew: { version: '1.2.3', items: [long, '', 'ok', ...many], evil: 1 },
+  }, dir);
+  assert.equal(p.pendingWhatsNew.version, '1.2.3');
+  assert.equal(p.pendingWhatsNew.items[0].length, 200);
+  assert.equal(p.pendingWhatsNew.items[1], 'ok');
+  assert.equal(p.pendingWhatsNew.items.length, 20);
+  assert.equal(setPrefs({ pendingWhatsNew: null }, dir).pendingWhatsNew, null);
+  assert.equal(setPrefs({ pendingWhatsNew: { version: '1.0.0', items: [] } }, dir).pendingWhatsNew, null);
+});
+
 test('graphColumns default hides sha only; sanitize order, junk, and last-on', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   const d = getPrefs(dir).graphColumns;

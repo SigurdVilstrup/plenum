@@ -182,9 +182,9 @@ const state = {
   branchesOpen: true,
   /** Remotes fold-out - collapsed by default; locals are the active work. */
   remotesOpen: false,
-  /** Lanes / Worktrees accordion - open by default so the board reads full. */
+  /** Lanes open by default; Worktrees stay collapsed until needed. */
   lanesOpen: true,
-  worktreesOpen: true,
+  worktreesOpen: false,
   /** Session expand/collapse for branch path folders (#21). */
   collapsedBranchFolders: new Set(),
   /** Remote path folders start collapsed (#62); keys here are the ones the user opened. */
@@ -614,9 +614,9 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', app
 
 const TOAST_STACK_MAX = 3;
 
-/** Prompt stickies (feedback / star / path) block new nudges; update stickies do not. */
+/** Prompt stickies (and the post-update what’s-new note) block new nudges; download stickies do not. */
 function toastStackBusy() {
-  return Boolean(el.toast?.querySelector('.toast-note[data-prompt]'));
+  return Boolean(el.toast?.querySelector('.toast-note[data-prompt], .toast-note[data-toast-id="whats-new"]'));
 }
 
 function dismissToastNote(note, reason = 'dismiss') {
@@ -747,6 +747,7 @@ function trimToastStack() {
 function toast(msg, kind = '', {
   undo = false, link = null, action = null, actions = null, duration = null, detail = null,
   sticky: stickyOpt = null, prompt = false, id = null, onDismiss = null,
+  items = null,
 } = {}) {
   const stack = el.toast;
   if (!stack) return null;
@@ -802,6 +803,17 @@ function toast(msg, kind = '', {
   x.addEventListener('click', () => dismissToastNote(note, 'dismiss'));
   top.append(copy, x);
   body.append(top);
+
+  if (Array.isArray(items) && items.length) {
+    const ul = document.createElement('ul');
+    ul.className = 'toast-items';
+    for (const it of items) {
+      const li = document.createElement('li');
+      li.textContent = String(it);
+      ul.append(li);
+    }
+    body.append(ul);
+  }
 
   note.append(body);
 
@@ -960,9 +972,20 @@ function versionDetailHTML() {
   return `<span class="mono version-line">${ver}${beta} · ${rest}</span>`;
 }
 
-/** Release notes are one commit header per line ("- subject"). */
+/**
+ * Release notes are one conventional subject per line ("- feat: …").
+ * Updater keeps the type prefix; strip to the description for display.
+ * Already-stripped lines (legacy) pass through unchanged.
+ */
+function displayNoteLine(line) {
+  const raw = String(line || '').replace(/^\s*[-*•]\s*/, '').trim();
+  if (!raw) return '';
+  const m = raw.match(/^(feat|fix|perf)(\([^)]*\))?!?:\s+(.+)$/i);
+  return (m ? m[3] : raw).trim();
+}
+
 function updateNotes(u = state.update) {
-  return String(u?.releaseNotes || '').split('\n').map((l) => l.replace(/^\s*[-*•]\s*/, '').trim()).filter(Boolean);
+  return String(u?.releaseNotes || '').split('\n').map(displayNoteLine).filter(Boolean);
 }
 
 function updateNotesHTML(u = state.update) {
@@ -1300,7 +1323,13 @@ function setSelectedLane(index, { reveal = false, clearResourceFocus = true } = 
     state.infraFor = null;
     state.baselineFor = null;
   }
-  if (reveal) revealSelectedLane = true;
+  if (reveal) {
+    revealSelectedLane = true;
+    const lane = laneByIndex(next);
+    // Unprepared worktrees live under Worktrees — open that section so reveal isn’t a dead end.
+    if (lane && !lane.isPrimary && state.board?.hasManifest && !lane.prepared) state.worktreesOpen = true;
+    else state.lanesOpen = true;
+  }
   return changed;
 }
 
@@ -3909,7 +3938,7 @@ function paintPanel() {
   if (lanesEl && reconcileHTML && !panelShowedReconcile) lanesEl.scrollTop = 0;
   panelShowedReconcile = Boolean(reconcileHTML);
   if (revealSelectedLane || reconcileHTML || lanesEl?.querySelector('.lane-notice')) {
-    lanesEl?.querySelector('.lane-block.selected')?.scrollIntoView({ block: 'nearest' });
+    el.panel.querySelector('.lane-block.selected')?.scrollIntoView({ block: 'nearest' });
   }
   revealSelectedLane = false;
   el.panel.querySelectorAll('[data-section-resize]').forEach(bindSectionResize);
@@ -14684,6 +14713,22 @@ function nudgeTick({ fromAction = false } = {}) {
   showNudge(kind);
 }
 
+/** Post-update feat toast: consume pending on show so it never replays every launch. */
+async function showPendingWhatsNew() {
+  const pending = state.prefs?.pendingWhatsNew;
+  const version = state.appInfo?.version;
+  if (!api || !pending) return;
+  await saveQuietPrefs({ pendingWhatsNew: null });
+  if (!version || pending.version !== version) return;
+  const all = Array.isArray(pending.items) ? pending.items.map((s) => String(s || '').trim()).filter(Boolean) : [];
+  if (!all.length) return;
+  toast(`New features in ${version}`, '', {
+    id: 'whats-new',
+    sticky: true,
+    items: all.slice(0, 5),
+  });
+}
+
 async function startNudges() {
   const version = state.appInfo?.version;
   if (!version || !api) return; // Electron-only; Vite preview has no nudge bridge
@@ -14774,7 +14819,10 @@ async function boot() {
       state.appInfo = { version: '0.2.14', commit: '', committedAt: '' };
     });
   versionPromise.then(() => { paintVersion(); });
-  Promise.all([prefsPromise, versionPromise]).then(() => startNudges()).catch(() => {});
+  Promise.all([prefsPromise, versionPromise]).then(async () => {
+    await showPendingWhatsNew();
+    await startNudges();
+  }).catch(() => {});
 
   if (api) {
     invoke('app.update.state').then((u) => { if (u) applyUpdateState(u); }).catch(() => {});

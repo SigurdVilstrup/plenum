@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  featureNoteItems,
   filterReleaseNotes,
   parseUserFacingSubject,
   stripListMarker,
@@ -94,5 +95,26 @@ test('CI keep-prefix then app strip round-trips (no double-filter wipe)', () => 
   assert.equal(
     filterReleaseNotes(feed),
     ['- one feature', '- two fix', '- three perf'].join('\n'),
+  );
+});
+
+test('filterReleaseNotes types option keeps only named types', () => {
+  const raw = '- feat: one\n- fix: two\n- perf: three';
+  assert.equal(filterReleaseNotes(raw, { types: ['feat'] }), '- one');
+  assert.equal(
+    filterReleaseNotes(raw, { types: ['feat'], stripPrefix: false }),
+    '- feat: one',
+  );
+});
+
+test('featureNoteItems returns capped feat descriptions', () => {
+  assert.deepEqual(
+    featureNoteItems('- feat: one\n- fix: no\n- feat: two\n- chore: x\n- feat: three'),
+    ['one', 'two', 'three'],
+  );
+  assert.deepEqual(featureNoteItems('- fix: only\n- perf: zip'), []);
+  assert.deepEqual(
+    featureNoteItems('- feat: a\n- feat: b\n- feat: c', { max: 2 }),
+    ['a', 'b'],
   );
 });

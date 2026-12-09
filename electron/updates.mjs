@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { env, RUN_HOME } from './paths.mjs';
-import { filterReleaseNotes } from './release-notes.mjs';
+import { featureNoteItems, filterReleaseNotes } from './release-notes.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -170,9 +170,13 @@ export function reduceOnCheckFailure(state, message, checkedAt) {
   };
 }
 
-/** electron-updater gives a string (generic feed) or [{version, note}] (GitHub). */
+/**
+ * electron-updater gives a string (generic feed) or [{version, note}] (GitHub).
+ * Keep conventional prefixes in state so install can stash feat-only items;
+ * the renderer strips for Settings / Close & update display.
+ */
 export function notesText(raw) {
-  return filterReleaseNotes(raw);
+  return filterReleaseNotes(raw, { stripPrefix: false });
 }
 
 export function reduceOnUpdateAvailable(state, version, checkedAt, releaseNotes = '') {
@@ -329,12 +333,14 @@ function errMessage(err) {
  *   mockDownloadMs?: number,
  *   startupDelayMs?: number,
  *   pollIntervalMs?: number,
+ *   stashWhatsNew?: (pending: { version: string, items: string[] }) => void,
  * }} opts
  */
 export function createUpdater(opts) {
   const updater = opts.updater || defaultAutoUpdater();
   const envGet = opts.envGet || env;
   const runHome = opts.runHome || RUN_HOME;
+  const stashWhatsNew = typeof opts.stashWhatsNew === 'function' ? opts.stashWhatsNew : null;
   const checkMinMs = opts.checkMinMs == null ? CHECK_MIN_MS : Math.max(0, Number(opts.checkMinMs) || 0);
   const mockDownloadMs = opts.mockDownloadMs == null
     ? MOCK_DOWNLOAD_MS
@@ -607,6 +613,12 @@ export function createUpdater(opts) {
         ));
         busy = null;
         return snapshot();
+      }
+      // Stash feat-only notes after the mock gate so a failed dogfood install never leaves a toast.
+      const version = String(state.downloadedVersion || state.availableVersion || '').trim();
+      const items = featureNoteItems(state.releaseNotes);
+      if (stashWhatsNew && version && items.length) {
+        try { stashWhatsNew({ version, items }); } catch { /* best effort */ }
       }
       // isSilent=false, isForceRunAfter=true — same as T3 quitAndInstall options.
       // Requires Developer ID–signed (+ notarized) releases for Squirrel.Mac on macOS.

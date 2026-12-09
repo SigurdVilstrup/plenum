@@ -247,6 +247,9 @@ app.whenReady().then(async () => {
         w.webContents.send('update', state);
       }
     },
+    stashWhatsNew: (pending) => {
+      try { setPrefs({ pendingWhatsNew: pending }, prefsDir()); } catch { /* best effort */ }
+    },
   });
   updates.configure();
   updates.startBackground();

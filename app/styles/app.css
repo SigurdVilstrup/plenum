@@ -1030,6 +1030,17 @@ button.env-link {
   color: var(--ink-tertiary);
   line-height: 1.4;
 }
+.toast-items {
+  margin: 6px 0 0;
+  padding: 0 0 0 14px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-tertiary);
+  line-height: 1.4;
+  list-style: disc;
+}
+.toast-items li + li { margin-top: 2px; }
+.toast-items li::marker { color: var(--ink-tertiary); }
 .toast-x {
   appearance: none;
   border: 0;

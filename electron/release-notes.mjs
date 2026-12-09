@@ -5,8 +5,9 @@
  * Drop: chore, ci, docs, unprefixed, version-only subjects.
  *
  * Release CI keeps the conventional prefix in latest-mac.yml so a second
- * filter in the app can still recognize lines. The app strips to
- * "- <description>" for display via filterReleaseNotes (default).
+ * filter in the app can still recognize lines. Updater state keeps prefixes;
+ * Settings / Close & update strip to "- <description>" at display time.
+ * Post-update toast uses feat descriptions only (featureNoteItems).
  *
  * CLI (release CI): git log … | node electron/release-notes.mjs > build/release-notes.md
  */
@@ -47,11 +48,15 @@ export function parseUserFacingSubject(subject) {
 /**
  * Normalize electron-updater / git-log blobs into release-note lines.
  * @param {string | Array | null | undefined} raw
- * @param {{ stripPrefix?: boolean }} [opts] — default strip for in-app display;
- *   CI passes `{ stripPrefix: false }` so the feed still carries feat/fix/perf.
+ * @param {{ stripPrefix?: boolean, types?: Iterable<string> }} [opts]
+ *   — default strip for display helpers; updater / CI pass `{ stripPrefix: false }`
+ *   so type stays recognizable. `types` limits to a subset (e.g. `['feat']`).
  */
 export function filterReleaseNotes(raw, opts = {}) {
   const stripPrefix = opts.stripPrefix !== false;
+  const types = opts.types
+    ? new Set([...opts.types].map((t) => String(t).toLowerCase()))
+    : null;
   const text = Array.isArray(raw)
     ? raw.map((r) => (typeof r === 'string' ? r : r?.note || '')).filter(Boolean).join('\n')
     : typeof raw === 'string'
@@ -61,9 +66,23 @@ export function filterReleaseNotes(raw, opts = {}) {
   for (const line of text.split(/\r?\n/)) {
     const parsed = parseUserFacingSubject(line);
     if (!parsed) continue;
+    if (types && !types.has(parsed.type)) continue;
     out.push(stripPrefix ? `- ${parsed.description}` : `- ${parsed.subject}`);
   }
   return out.join('\n');
+}
+
+/** Feat descriptions only (no bullets), capped for prefs / toast. */
+export function featureNoteItems(raw, { max = 20 } = {}) {
+  const text = filterReleaseNotes(raw, { types: ['feat'], stripPrefix: true });
+  const items = [];
+  for (const line of text.split(/\r?\n/)) {
+    const d = stripListMarker(line);
+    if (!d) continue;
+    items.push(d.slice(0, 200));
+    if (items.length >= max) break;
+  }
+  return items;
 }
 
 function main() {

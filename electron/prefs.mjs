@@ -46,6 +46,8 @@ export function defaultPrefs() {
     statsFame: 'mine',
     statsFameCategories: [...DEFAULT_FAME_CATEGORIES],
     nudge: {},
+    /** Stashed before quitAndInstall; consumed once on the next matching boot. */
+    pendingWhatsNew: null,
     warmTabTtlMs: 120_000,
     credentialHosts: [],
     repoOverrides: {},
@@ -173,6 +175,19 @@ function sanitize(partial) {
       }
       if (typeof v.seenVersion === 'string') o.seenVersion = v.seenVersion.slice(0, 40);
       out[k] = o;
+    } else if (k === 'pendingWhatsNew') {
+      if (v === null) { out[k] = null; continue; }
+      if (!v || typeof v !== 'object') continue;
+      const version = typeof v.version === 'string' ? v.version.trim().slice(0, 40) : '';
+      const items = [];
+      if (Array.isArray(v.items)) {
+        for (const it of v.items) {
+          if (items.length >= 20) break;
+          const s = String(it || '').trim().slice(0, 200);
+          if (s) items.push(s);
+        }
+      }
+      out[k] = version && items.length ? { version, items } : null;
     } else if (k === 'credentialHosts') { if (Array.isArray(v)) out[k] = v; }
     else if (k === 'repoOverrides') {
       if (!v || typeof v !== 'object') continue;
