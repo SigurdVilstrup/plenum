@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { doctor, acceptManifest } from './doctor.mjs';
+import { doctor, acceptManifest, appendEnvFromKey } from './doctor.mjs';
 import { loadManifest } from './manifest.mjs';
 
 function sh(args, cwd) {
@@ -568,6 +568,57 @@ test('doctor reports missing env.from secret names only and never reads .env con
     setDefaultKeyProviderForTests(null);
     process.env.HOME = prevHome;
     fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('appendEnvFromKey appends names only, is idempotent, and refuses missing or invalid keys', async () => {
+  const root = fixtureRepo({ compose: false, makefile: false, apphost: false });
+  try {
+    await assert.rejects(() => appendEnvFromKey(root, 'DEMO_PASSWORD'), /No \.plenum\/lane\.yaml/);
+
+    fs.mkdirSync(path.join(root, '.plenum'));
+    const yaml = [
+      '# keep me',
+      'version: 1',
+      'run: npm run dev',
+      'env:',
+      '  # secret keys',
+      '  from:',
+      '    - DATABASE_URL',
+      'ports:',
+      '  offset: 100',
+      '  expose: {}',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), yaml);
+
+    await assert.rejects(() => appendEnvFromKey(root, '1BAD'), /Invalid secret key/);
+
+    const first = await appendEnvFromKey(root, 'DEMO_PASSWORD');
+    assert.equal(first.appended, true);
+    assert.deepEqual(first.from, ['DATABASE_URL', 'DEMO_PASSWORD']);
+    const text = fs.readFileSync(path.join(root, '.plenum', 'lane.yaml'), 'utf8');
+    assert.match(text, /^# keep me\n/);
+    assert.match(text, /# secret keys\n {2}from:\n {4}- DATABASE_URL\n {4}- DEMO_PASSWORD\n/);
+    assert.equal(text.includes('secret-value'), false);
+
+    const again = await appendEnvFromKey(root, 'DEMO_PASSWORD');
+    assert.equal(again.appended, false);
+    assert.deepEqual(again.from, ['DATABASE_URL', 'DEMO_PASSWORD']);
+    assert.deepEqual((await loadManifest(path.join(root, '.plenum', 'lane.yaml'))).env.from, ['DATABASE_URL', 'DEMO_PASSWORD']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('appendEnvFromKey refuses unreadable lane.yaml', async () => {
+  const root = fixtureRepo({ compose: false, makefile: false, apphost: false });
+  try {
+    fs.mkdirSync(path.join(root, '.plenum'));
+    fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), 'version: 2\nrun: npm run dev\n');
+    await assert.rejects(() => appendEnvFromKey(root, 'OK_KEY'), /Can’t parse lane\.yaml/);
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

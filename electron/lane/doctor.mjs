@@ -14,7 +14,7 @@ import {
   wiringChecks,
 } from './port-scour.mjs';
 import { buildAgentPrompt } from './agent-prompt.mjs';
-import { listKeys as listSecretKeys } from './secrets.mjs';
+import { listKeys as listSecretKeys, validateSecretKey } from './secrets.mjs';
 
 /** Per-worktree / local marker files under `.plenum/` that belong in `.gitignore` (never ignore all of `.plenum/`). */
 export const LOCAL_GITIGNORE_ENTRIES = [
@@ -432,6 +432,45 @@ export async function writeManifest(repoPath, obj) {
   } catch { /* no existing file */ }
   const yaml = existingText ? patchManifestYaml(existingText, m) : dumpManifest(m);
   return acceptManifest(root, yaml);
+}
+
+/**
+ * Append a secret key name to `env.from` in an existing `.plenum/lane.yaml`.
+ * Values are never written — only the name. Idempotent when already listed.
+ * @param {string} repoPath
+ * @param {string} key
+ * @returns {Promise<{ appended: boolean, key: string, from: string[] }>}
+ */
+export async function appendEnvFromKey(repoPath, key) {
+  const k = validateSecretKey(key);
+  const root = path.resolve(repoPath);
+  const file = manifestPath(root);
+  try {
+    await fs.access(file);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      throw new Error('No .plenum/lane.yaml — open Lane settings to create a recipe first.');
+    }
+    throw err;
+  }
+  let manifest;
+  try {
+    manifest = await loadManifest(file);
+  } catch (err) {
+    throw new Error(`Can’t parse lane.yaml: ${String(err?.message || err)}`);
+  }
+  const from = [...(manifest.env?.from || [])];
+  if (from.includes(k)) return { appended: false, key: k, from };
+  from.push(k);
+  await writeManifest(root, {
+    ...manifest,
+    env: {
+      from,
+      copy: manifest.env?.copy || [],
+      set: manifest.env?.set || {},
+    },
+  });
+  return { appended: true, key: k, from };
 }
 
 function pmCmd(pm, script) {

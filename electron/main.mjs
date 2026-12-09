@@ -29,7 +29,7 @@ import { listGhRepos } from './git/gh-repos.mjs';
 import * as supervisor from './lane/supervisor.mjs';
 import { sampleUsage } from './lane/usage.mjs';
 import * as terminal from './lane/terminal.mjs';
-import { doctor, acceptManifest, writeManifest } from './lane/doctor.mjs';
+import { doctor, acceptManifest, writeManifest, appendEnvFromKey } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
 import * as secrets from './lane/secrets.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
@@ -880,7 +880,21 @@ ipcMain.handle('secrets.set', async (_e, payload) => {
   const root = tabRoot(payload?.root);
   if (!root) throw new Error('No repository open.');
   await secrets.set(root, payload?.key, payload?.value);
+  if (payload?.declare) {
+    return boardCoord.withMutation(root, async () => {
+      await writeRecipe(root, () => appendEnvFromKey(root, payload.key));
+      return secretsState(root);
+    });
+  }
   return secretsState(root);
+});
+ipcMain.handle('secrets.declare', async (_e, payload) => {
+  const root = tabRoot(payload?.root);
+  if (!root) throw new Error('No repository open.');
+  return boardCoord.withMutation(root, async () => {
+    await writeRecipe(root, () => appendEnvFromKey(root, payload?.key));
+    return secretsState(root);
+  });
 });
 ipcMain.handle('secrets.remove', async (_e, payload) => {
   const root = tabRoot(payload?.root);

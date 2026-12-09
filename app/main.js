@@ -12095,24 +12095,38 @@ function secretsPageHTML() {
       return `<form class="list-row secrets secrets-edit" data-secret-edit-form="${esc(item.key)}">${iconHTML('lock-key')}<div class="name"><span class="mono">${esc(item.key)}</span><small>${sub}</small></div><div class="acct-fields"><input class="input mono" name="value" type="password" placeholder="Enter value" aria-label="Value for ${esc(item.key)}" data-secret-edit-val autocomplete="off" required /></div>${status}<span class="row-actions"><button class="btn" type="button" data-secret-cancel>Cancel</button><button class="btn primary" type="submit">Save</button></span></form>`;
     }
     const detail = item.hasValue
-      ? (item.inRecipe ? 'Encrypted on this machine' : 'Not in env.from — won’t be injected on Start or Test')
+      ? (item.inRecipe ? 'Encrypted on this machine' : 'Won’t inject until listed in env.from')
       : 'Start / Test will refuse until set';
     const actions = item.hasValue
-      ? `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`
+      ? (item.inRecipe
+        ? `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`
+        : `<span class="row-actions"><button class="btn primary" type="button" data-secret-declare="${esc(item.key)}">Use on Start / Test</button><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`)
       : `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Set…</button></span>`;
     return `<div class="list-row secrets">${iconHTML('lock-key')}<div class="name"><span class="mono">${esc(item.key)}</span><small>${sub}</small></div><div class="detail">${detail}</div>${status}${actions}</div>`;
   };
   const listBody = items.length
     ? items.map(rowHTML).join('')
     : (!storeErrRow && !manifestErrRow
-      ? settingsRow('lock-key', 'No secrets declared for this repo', '', 'Add key names under env.from in Lane settings so Start and Test inject them.', '<button class="btn" type="button" data-open-lane>Open Lane</button>')
+      ? settingsRow('lock-key', 'No secrets for this repo yet', '', 'Add a secret below — Save lists it in env.from and injects it on Start and Test.', '')
       : '');
   return `${head}${repoHead(summaryPill)}
     <div class="list">${storeErrRow}${manifestErrRow}${listBody}</div>
-    <div class="group-head">Add secret<small>Only keys listed in <span class="mono">env.from</span> are injected at Start and Test.</small></div>
+    <div class="group-head">Add secret<small>Saved keys are listed in <span class="mono">env.from</span> and injected on Start and Test.</small></div>
     <div class="list">
       <form class="list-row acct secrets-add" data-secret-add-form>${iconHTML('plus')}<div class="name">New secret<small>Stored with OS encryption</small></div><div class="acct-fields"><input class="input mono" name="key" placeholder="KEY_NAME" aria-label="Secret key name" autocomplete="off" required /><input class="input mono" name="value" type="password" placeholder="Value" aria-label="Secret value" autocomplete="off" required /></div><button class="btn primary" type="submit">Save</button><span></span></form>
     </div>`;
+}
+
+function mergeEnvFromIntoLaneDraft(key) {
+  const lane = state.lane;
+  if (!lane?.draft?.env || !key) return;
+  const push = (arr) => {
+    if (!Array.isArray(arr)) return;
+    if (!arr.includes(key)) arr.push(key);
+  };
+  push(lane.draft.env.from);
+  if (lane.lastLoadedDraft?.env) push(lane.lastLoadedDraft.env.from);
+  rememberLaneDraft(lane);
 }
 
 function bindSecrets(root) {
@@ -12165,14 +12179,31 @@ function bindSecrets(root) {
     const btn = f.querySelector('button[type="submit"]');
     if (btn) btn.disabled = true;
     try {
-      const next = await invoke('secrets.set', { key, value, root: repoRoot });
+      const next = await invoke('secrets.set', { key, value, root: repoRoot, declare: true });
+      mergeEnvFromIntoLaneDraft(key);
       state.secrets = { root: repoRoot, loading: false, data: next, error: null, editingKey: null };
-      toast(`Saved ${key}`, 'ok');
+      toast(`Saved ${key} · will inject on Start / Test`, 'ok');
       renderSettings();
     } catch {
+      await loadSecrets();
       if (btn) btn.disabled = false;
     }
   });
+  root.querySelectorAll('[data-secret-declare]').forEach((b) => b.addEventListener('click', async () => {
+    const key = b.dataset.secretDeclare;
+    const repoRoot = activeLaneRoot();
+    if (!repoRoot || !key) return;
+    b.disabled = true;
+    try {
+      const next = await invoke('secrets.declare', { key, root: repoRoot });
+      mergeEnvFromIntoLaneDraft(key);
+      state.secrets = { root: repoRoot, loading: false, data: next, error: null, editingKey: null };
+      toast(`${key} will inject on Start / Test`, 'ok');
+      renderSettings();
+    } catch {
+      b.disabled = false;
+    }
+  }));
   root.querySelectorAll('[data-secret-remove]').forEach((b) => b.addEventListener('click', async () => {
     const key = b.dataset.secretRemove;
     const repoRoot = activeLaneRoot();
