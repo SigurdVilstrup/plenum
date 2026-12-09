@@ -125,8 +125,12 @@ class Session {
     this.idlePollTimer = null;
     this.lineBuf = '';
     this.logEnded = false;
-    this.log = fs.createWriteStream(logFile, { flags: 'a' });
-    this.log.on('error', () => { /* log file gone; the terminal keeps working */ });
+    // Plain shells (mode 'shell') keep no log: the lane's run log is for run output only.
+    this.log = logFile ? fs.createWriteStream(logFile, { flags: 'a' }) : null;
+    this.log?.on('error', () => { /* log file gone; the terminal keeps working */ });
+    this.startedAt = Date.now();
+    /** Set once the user types; an untouched shell can be replaced without asking. */
+    this.typed = false;
     this.exit = null;
     this.stopping = false;
     this.destroyed = false;
@@ -135,7 +139,7 @@ class Session {
   endLog() {
     if (this.logEnded) return;
     this.logEnded = true;
-    try { this.log.end(); } catch { /* log gone */ }
+    try { this.log?.end(); } catch { /* log gone */ }
   }
 
   push(data) {
@@ -166,6 +170,7 @@ class Session {
   }
 
   tee(data) {
+    if (!this.log) return;
     this.lineBuf += data;
     let nl;
     while ((nl = this.lineBuf.indexOf('\n')) >= 0) {
@@ -181,7 +186,7 @@ class Session {
   get idle() {
     try {
       const fg = String(this.pty.process || '');
-      return !!fg && path.basename(fg).replace(/^-/, '') === this.shellName;
+      return !!fg && path.basename(fg).replace(/^-/, '').replace(/\.exe$/i, '') === this.shellName;
     } catch {
       return false;
     }
@@ -200,12 +205,22 @@ export async function start(root, laneOrPath, opts = {}) {
 
   const { key, root: canonRoot, lanePath } = keyFor(root, laneOrPath);
   if (starting.has(key)) return starting.get(key);
+  // Checked before prepareUp so a refusal doesn't start shared services or claim ports first.
+  const open = sessions.get(key);
+  if (open && !open.exit && open.mode === 'shell') assertShellFree(open);
   const run = startSession(canonRoot, laneOrPath, lanePath, key, pty, opts);
   starting.set(key, run);
   try {
     return await run;
   } finally {
     starting.delete(key);
+  }
+}
+
+/** Never kill something the user is running in their shell; an idle or untouched one is fine. */
+function assertShellFree(s) {
+  if (s.typed && !s.idle) {
+    throw Object.assign(new Error('The lane’s terminal is busy. Finish or Ctrl-C what’s running there, then Start again.'), { code: 'TERM_BUSY' });
   }
 }
 
@@ -221,7 +236,15 @@ async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
   }
   const { top, cwd, laneIndex, portSlot, urls, env, command, displayCommand, readyEntries } = prep;
   const old = sessions.get(key);
-  if (old && !old.exit) old.pty.kill('SIGHUP');
+  if (old && !old.exit) {
+    if (old.mode === 'shell') {
+      assertShellFree(old);
+      old.flush();
+      old.destroyed = true;
+    }
+    // node-pty on Windows throws when given a signal.
+    try { if (process.platform === 'win32') old.pty.kill(); else old.pty.kill('SIGHUP'); } catch { /* gone */ }
+  }
 
   const picked = opts.shellPath && fs.existsSync(opts.shellPath) ? opts.shellPath : systemShell();
   const shell = opts.shell || shellSpec(picked);
@@ -244,6 +267,7 @@ async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
     mode: 'run',
     onCommandExit: (code) => reg?.commandExited?.(code),
   });
+  carryScrollback(key, old, session);
   session.command = displayCommand || command;
   sessions.set(key, session);
 
@@ -423,6 +447,73 @@ export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, 
   });
 }
 
+/** Scrollback left by sessions that were stopped, so the shell that follows keeps the history on screen. */
+const leftovers = new Map();
+
+/** Seed a new session with what the previous one (or a stopped one) printed. */
+function carryScrollback(key, old, next) {
+  const ring = old?.ring ?? leftovers.get(key);
+  leftovers.delete(key);
+  // Offsets only grow, even after Clear emptied the ring, or the drawer drops the new output as already seen.
+  if (old) next.offset = old.offset;
+  if (!ring) return;
+  next.ring = ring;
+  if (!old) next.offset = ring.length;
+}
+
+/**
+ * A plain interactive shell in the worktree, for any lane or worktree, running or not.
+ * No run command, no log, not registered: the lane stays stopped. Start replaces it.
+ * Returns `attach()` for the live session (an existing one is reused).
+ */
+export function openShell(root, laneOrPath, opts = {}) {
+  const { key, root: canonRoot, lanePath } = keyFor(root, laneOrPath);
+  const cur = sessions.get(key);
+  if (cur && !cur.exit) return attach(root, laneOrPath);
+  // A shell that died right away (bad shell, broken rc): don't respawn it in a loop.
+  if (cur?.mode === 'shell' && cur.exit && Date.now() - cur.startedAt < 1500) return attach(root, laneOrPath);
+  if (lanePath === 'shared' || lanePath.startsWith('index:') || !fs.existsSync(lanePath)) {
+    throw Object.assign(new Error('No worktree folder to open a terminal in.'), { code: 'NO_WORKTREE' });
+  }
+  const pty = loadPty();
+  if (!pty) throw Object.assign(new Error(`Terminal unavailable: ${ptyError?.message || 'node-pty failed to load'}`), { code: 'NO_PTY' });
+  if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
+
+  const picked = opts.shellPath && fs.existsSync(opts.shellPath) ? opts.shellPath : systemShell();
+  const shell = opts.shell || shellSpec(picked);
+  const p = pty.spawn(shell.file, shell.args, {
+    name: 'xterm-256color',
+    cwd: lanePath,
+    cols: 120,
+    rows: 24,
+    env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+  });
+  const idx = Number(opts.laneIndex);
+  const session = new Session({
+    top: canonRoot,
+    lanePath,
+    laneIndex: Number.isInteger(idx) ? idx : null,
+    pty: p,
+    logFile: null,
+    shellName: path.basename(shell.file).replace(/\.exe$/i, ''),
+    mode: 'shell',
+  });
+  carryScrollback(key, cur, session);
+  sessions.set(key, session);
+  p.onData((d) => {
+    if (!session.destroyed) session.push(d);
+  });
+  p.onExit(({ exitCode, signal }) => {
+    session.exit = { code: exitCode, signal: signal || null };
+    if (session.destroyed) return;
+    session.push(`\r\n\u001b[2m[exited ${exitCode}]\u001b[0m\r\n`);
+    session.flush();
+    if (sessions.get(key) !== session) return;
+    emit('term.exit', { root: session.top, lanePath, laneIndex: session.laneIndex, ...session.exit, mode: 'shell' });
+  });
+  return attach(root, laneOrPath);
+}
+
 function sessionFor(root, laneOrPath) {
   const { key } = keyFor(root, laneOrPath);
   return sessions.get(key) || null;
@@ -451,6 +542,7 @@ export function attach(top, laneOrPath) {
 export function write(top, laneOrPath, data) {
   const s = sessionFor(top, laneOrPath);
   if (!s || s.exit || typeof data !== 'string') return false;
+  s.typed = true;
   s.pty.write(String(data));
   return true;
 }
@@ -470,8 +562,10 @@ export function markStopping(root, laneOrPath) {
   if (s) s.stopping = true;
 }
 
-function destroySession(key, s) {
+function destroySession(key, s, { keepScrollback = false } = {}) {
   if (!s) return false;
+  // An exited session already printed its own [stopped] / [exited n] line.
+  if (keepScrollback) leftovers.set(key, s.exit ? s.ring : `${s.ring}\r\n\u001b[2m[stopped]\u001b[0m\r\n`);
   s.stopping = true;
   s.destroyed = true;
   clearTimeout(s.quietTimer);
@@ -500,14 +594,21 @@ function destroySession(key, s) {
     code: s.exit?.code ?? null,
     signal: s.exit?.signal ?? null,
     destroyed: true,
+    ...(keepScrollback ? { stopped: true } : {}),
   });
   return true;
 }
 
-/** Destroy a lane's terminal session by index or canonical path. */
-export function destroy(root, laneOrPath) {
+/**
+ * Destroy a lane's terminal session by index or canonical path.
+ * `keepScrollback` (Stop): the next shell opened there starts with this output on screen.
+ */
+export function destroy(root, laneOrPath, opts = {}) {
   const { key } = keyFor(root, laneOrPath);
-  return destroySession(key, sessions.get(key));
+  const s = sessions.get(key);
+  // Stop ends a run, never a plain shell (one may already have replaced the run that just exited).
+  if (opts.keepScrollback && s?.mode === 'shell') return false;
+  return destroySession(key, s, opts);
 }
 
 /** Destroy every active terminal session on app quit (by key, never stale index). */

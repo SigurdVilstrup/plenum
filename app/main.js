@@ -4491,7 +4491,7 @@ function laneRunHTML(l) {
   }
   const startBlocked = boardBisecting() || laneDetached(l);
   const runToggle = l.running
-    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop · ends the lane's terminal" aria-label="Stop">${iconHTML('stop')}</button>`
+    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop" aria-label="Stop">${iconHTML('stop')}</button>`
     : startBlocked
       ? `<button class="iconbtn" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}">${iconHTML('play')}</button>`
       : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
@@ -4881,12 +4881,7 @@ async function stopLaneFlow(lane, { confirm = false } = {}) {
     state.flashMarks.add(lane.index);
     toast(`Stopped ${lane.name}`, 'ok', { detail: 'Runner and ports shut down' });
   }
-  if (state.runLog?.laneIndex === lane.index) {
-    laneTerm?.reset({ input: false });
-    termView = null;
-    closeRunLog();
-    paint();
-  }
+  // An open drawer stays open: the stopped terminal's exit event swaps in a plain shell.
   return true;
 }
 
@@ -6619,12 +6614,12 @@ function openLaneCtxMenu(x, y, lane) {
   if (!lane.isPrimary) {
     add('Force push', () => pushLaneTip(lane, { force: forcePushModePref() }), { icon: 'warning-circle' });
   }
+  addSep();
+  add('Terminal', () => handleAction('logs', lane), { icon: 'terminal-window' });
   // run
   if (lane.runnable && (lane.prepared !== false || lane.isPrimary)) {
-    addSep();
     if (lane.running) add('Stop', () => handleAction('down', lane), { icon: 'stop' });
     else add('Start', () => handleAction('up', lane), { icon: 'play' });
-    add('Terminal', () => handleAction('logs', lane), { icon: 'terminal-window' });
     if (laneHasResources(lane)) add('Resources…', () => handleAction('resources', lane), { icon: 'sliders-horizontal' });
   }
   if (!lane.isPrimary) {
@@ -7443,6 +7438,8 @@ function persistRunLogHeight(px) {
 let laneTerm = null;
 /** { root, laneIndex, owned, live, offset, pending: [] | null, logText } — what the xterm currently shows. */
 let termView = null;
+/** `root#lane` where opening a shell failed; skipped until the drawer is opened again. */
+const shellFailed = new Set();
 
 function ensureRunLogShell() {
   if (el.runLog.querySelector('.run-term')) return;
@@ -7511,12 +7508,25 @@ async function attachTerm(target) {
     att = null;
   }
   if (termView !== view) return;
+  if (!(att?.owned && att.live)) {
+    // No live terminal here. Running from elsewhere (`plenum up`, MCP): show that run's log.
+    // Otherwise open a plain shell in the worktree, so the terminal works whether or not the lane runs.
+    const running = !!(await api.invoke('lane.status', view.laneIndex, { __root: root }).catch(() => null))?.running;
+    if (termView !== view) return;
+    const failKey = `${root}#${view.laneIndex}`;
+    if (running) {
+      att = null;
+    } else if (!shellFailed.has(failKey)) {
+      try {
+        att = await invoke('term.shell', view.laneIndex, { __root: root });
+      } catch {
+        shellFailed.add(failKey); // toasted once; reopening the drawer tries again
+      }
+      if (termView !== view) return;
+    }
+  }
   if (att?.lanePath) view.lanePath = att.lanePath;
-  // Our terminal ended but the lane runs again from elsewhere (`plenum up`, MCP): show that run's log.
-  const ranElsewhere = att?.owned && !att.live
-    && !!(await invoke('lane.status', view.laneIndex, { __root: root }).catch(() => null))?.running;
-  if (termView !== view) return;
-  if (att?.owned && !ranElsewhere) {
+  if (att?.owned) {
     view.owned = true;
     view.live = att.live;
     view.offset = att.offset;
@@ -7612,6 +7622,13 @@ api?.onTerm?.((kind, p) => {
       state.runLog
       && ((p?.lanePath && v?.lanePath) ? p.lanePath === v.lanePath : String(state.runLog.laneIndex) === String(p?.laneIndex)),
     );
+    // Stopped, or the shell / run command ended: fall back to a fresh shell in the same drawer.
+    if (matchesDrawer && !el.runLog?.hidden && p?.mode !== 'setup' && (!p?.destroyed || p?.stopped)) {
+      v.live = false;
+      attachTerm(v.laneIndex).catch(() => {});
+      refresh().catch(() => {});
+      return;
+    }
     if (p?.destroyed) {
       if (v) {
         laneTerm?.reset({ input: false });
@@ -7654,6 +7671,7 @@ function closeRunLog() {
 
 function openRunLog(laneIndex, opts = {}) {
   const idx = normalizeTermTarget(laneIndex);
+  shellFailed.delete(`${state.board?.root}#${idx}`);
   if (opts.setupActive && state.runLog?.setupActive && state.runLog.laneIndex === idx && !el.runLog?.hidden) {
     if (opts.setupLabel) state.runLog.setupLabel = opts.setupLabel;
     paintRunLog().catch(() => {});
@@ -7703,8 +7721,7 @@ function toggleRunLog(laneIndex) {
 }
 
 function runLogLaneOptions(cur) {
-  const lanes = (state.board?.lanes || []).filter((l) => l.runnable && (l.prepared !== false || l.isPrimary));
-  const list = lanes.length ? lanes : (state.board?.lanes || []);
+  const list = state.board?.lanes || [];
   const hasShared = Boolean(state.board?.shared?.configured);
   const hasCur = (cur === 'shared' && hasShared) || list.some((l) => Number(l.index) === Number(cur));
   const opts = list.map((l) =>
@@ -7748,7 +7765,7 @@ function runLogActsHTML(l) {
   if (!l.runnable) return '';
   const startBlocked = boardBisecting() || laneDetached(l);
   const runToggle = l.running
-    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop · ends the lane's terminal" aria-label="Stop">${iconHTML('stop')}</button>`
+    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop" aria-label="Stop">${iconHTML('stop')}</button>`
     : startBlocked
       ? `<button class="iconbtn" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}">${iconHTML('play')}</button>`
       : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
@@ -7918,7 +7935,8 @@ async function paintRunLog() {
     || (!!tstat?.live !== (view.owned && view.live) || (elsewhere && view.owned)))) {
     if (otherRepo || view.laneIndex !== laneIndex || tstat?.live || view.owned) await attachTerm(laneIndex);
   } else if (view && !view.pending && !view.owned && view.laneIndex === laneIndex) {
-    await tailLogIntoTerm(view);
+    if (!running && !resLane && !shellFailed.has(`${view.root}#${laneIndex}`)) await attachTerm(laneIndex);
+    else await tailLogIntoTerm(view);
   }
   if (gen !== runLogPaintGen || !state.runLog) return;
 
@@ -7941,6 +7959,8 @@ async function paintRunLog() {
           : (isStarting ? 'starting outside Plenum…' : 'started outside Plenum · output only'))
         : (owned && tstat?.mode === 'setup')
           ? 'setup complete'
+          : (owned && tstat?.mode === 'shell' && !boardLane?.runnable)
+            ? ''
           : (owned || termView?.logText ? 'stopped' : '');
   const dotOn = !isStarting && (setupLive || (running && !(owned && tstat?.idle)));
   const dotWarn = isStarting && !(owned && tstat?.idle);

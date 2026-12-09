@@ -222,3 +222,89 @@ test('Session emits canonical lanePath and destroys safely by path after worktre
     cleanup(fx);
   }
 });
+
+// `idle` compares the foreground process to the shell's name; macOS /bin/sh reports itself as bash.
+const BASH = { file: '/bin/bash', args: ['--norc', '--noprofile', '-i'] };
+
+test('openShell gives a stopped lane an interactive shell in its worktree; Start takes it over', { skip }, async () => {
+  const fx = fixture('echo RUN-$((1+1)); sleep 60');
+  terminal.setEmitter(null);
+  try {
+    const att = terminal.openShell(fx.root, 1, { shell: BASH, laneIndex: 1 });
+    assert.equal(att.owned, true);
+    assert.equal(att.live, true);
+    assert.equal(att.mode, 'shell');
+    assert.equal(supervisor.getProc(fx.root, 1), null, 'a shell does not start the lane');
+    // Same session on a second open.
+    assert.equal(terminal.openShell(fx.root, 1, { shell: BASH }).offset >= att.offset, true);
+
+    terminal.write(fx.root, 1, 'echo "here=$PWD"\r');
+    await until(() => terminal.attach(fx.root, 1).buffer.replace(/\r/g, '').includes(`here=${fx.wt}`));
+    await until(() => terminal.status(fx.root, 1)?.idle);
+
+    const snap = await terminal.start(fx.root, 1, { shell: BASH });
+    assert.equal(terminal.status(fx.root, 1)?.mode, 'run');
+    await until(() => terminal.attach(fx.root, 1).buffer.includes('RUN-2'));
+    assert.ok(terminal.attach(fx.root, 1).buffer.includes(`here=${fx.wt}`), 'shell scrollback carries into the run');
+    assert.equal(supervisor.getProc(fx.root, 1)?.pid, snap.pid);
+  } finally {
+    await supervisor.down(fx.root, 1).catch(() => {});
+    terminal.destroy(fx.root, 1);
+    cleanup(fx);
+  }
+});
+
+test('Start refuses to kill a shell that is busy with something the user typed', { skip }, async () => {
+  const fx = fixture('sleep 60');
+  terminal.setEmitter(null);
+  try {
+    terminal.openShell(fx.root, 1, { shell: BASH });
+    terminal.write(fx.root, 1, 'sleep 30\r');
+    await until(() => terminal.status(fx.root, 1) && !terminal.status(fx.root, 1).idle);
+    await assert.rejects(terminal.start(fx.root, 1, { shell: BASH }), { code: 'TERM_BUSY' });
+    assert.equal(terminal.status(fx.root, 1)?.mode, 'shell');
+    assert.equal(supervisor.getProc(fx.root, 1), null);
+  } finally {
+    terminal.destroy(fx.root, 1);
+    cleanup(fx);
+  }
+});
+
+test('Stop keeps scrollback for the shell that follows', { skip }, async () => {
+  const fx = fixture('echo BEFORE-STOP; sleep 60');
+  terminal.setEmitter(null);
+  try {
+    await terminal.start(fx.root, 1, { shell: BASH });
+    await until(() => terminal.attach(fx.root, 1).buffer.includes('BEFORE-STOP'));
+    await supervisor.down(fx.root, 1);
+    terminal.destroy(fx.root, 1, { keepScrollback: true });
+    const att = terminal.openShell(fx.root, 1, { shell: BASH });
+    assert.equal(att.mode, 'shell');
+    assert.ok(att.buffer.includes('BEFORE-STOP'));
+    assert.ok(att.buffer.includes('[stopped]'));
+    assert.equal(att.buffer.split('[stopped]').length, 2, 'one [stopped] line');
+    // A second Stop-style destroy must not kill the shell that replaced the run.
+    assert.equal(terminal.destroy(fx.root, 1, { keepScrollback: true }), false);
+    assert.equal(terminal.status(fx.root, 1)?.live, true);
+  } finally {
+    terminal.destroy(fx.root, 1);
+    cleanup(fx);
+  }
+});
+
+test('Start after Clear keeps offsets growing so the drawer does not drop the run output', { skip }, async () => {
+  const fx = fixture('echo RUN-OUT; sleep 60');
+  terminal.setEmitter(null);
+  try {
+    terminal.openShell(fx.root, 1, { shell: BASH });
+    await until(() => terminal.attach(fx.root, 1).offset > 0);
+    const before = terminal.attach(fx.root, 1).offset;
+    terminal.clear(fx.root, 1);
+    await terminal.start(fx.root, 1, { shell: BASH });
+    assert.ok(terminal.attach(fx.root, 1).offset >= before);
+  } finally {
+    await supervisor.down(fx.root, 1).catch(() => {});
+    terminal.destroy(fx.root, 1);
+    cleanup(fx);
+  }
+});

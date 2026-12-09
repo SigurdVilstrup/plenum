@@ -20,7 +20,7 @@ const ALLOWED = new Set([
   'lane.applyMigrations', 'lane.reassignSlot', 'lane.setResources', 'lane.plan',
   'lane.logSources', 'lane.instanceLogs', 'baseline.stop', 'reconcile.state', 'resources.usage',
   'shared.up', 'shared.down', 'shared.restart', 'shared.status', 'shared.logs', 'shared.clearLogs',
-  'term.attach', 'term.status', 'term.write', 'term.resize',
+  'term.attach', 'term.shell', 'term.status', 'term.write', 'term.resize',
   'tag.create', 'tag.delete', 'tag.push', 'tag.signingAvailable',
   'remote.list', 'remote.add', 'remote.rename', 'remote.setUrl', 'remote.remove',
   'reflog.list', 'reflog.recover',

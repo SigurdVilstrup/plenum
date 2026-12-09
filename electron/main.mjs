@@ -1227,7 +1227,7 @@ ipcMain.handle('lane.down', (_e, ...args) => withRoot(async (root, idx, opts) =>
     };
   }
   terminal.markStopping(root, target);
-  terminal.destroy(root, target);
+  terminal.destroy(root, target, { keepScrollback: true });
   return boardCoord.load(root, { tier: 'light' });
 }, ...args));
 ipcMain.handle('lane.status', (_e, ...args) => withRoot(async (root, idx) => {
@@ -1246,6 +1246,11 @@ ipcMain.handle('lane.clearLogs', (_e, ...args) => withRoot(async (root, idx) => 
 ipcMain.handle('term.attach', (_e, ...args) => withRoot(async (root, idx) => {
   const target = await supervisor.resolveTarget(root, idx);
   return terminal.attach(root, target);
+}, ...args));
+ipcMain.handle('term.shell', (_e, ...args) => withRoot(async (root, idx) => {
+  const target = await supervisor.resolveTarget(root, idx);
+  // The shell comes from prefs, never from the renderer.
+  return terminal.openShell(root, target, { laneIndex: idx, shellPath: getPrefs(prefsDir()).shellPath });
 }, ...args));
 ipcMain.handle('term.status', (_e, ...args) => withRoot(async (root, idx) => {
   const target = await supervisor.resolveTarget(root, idx);
