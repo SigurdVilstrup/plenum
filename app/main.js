@@ -4719,7 +4719,10 @@ async function handleAction(act, lane, url) {
       if (lane.isPrimary && Number(lane.ahead) > 0 && Number(lane.behind) > 0) {
         return openProtectedDivergeSheet(lane);
       }
-      if (!lane.isPrimary && Number(lane.behind) > 0 && Number(lane.ahead) > 0) {
+      // lane.ahead/behind are vs the team branch; a tip strictly behind its own upstream just fast-forwards (matches the Pull badge).
+      const tip = laneBranchTip(lane);
+      const ffUpstream = tip?.upstream && !tip.upstreamAhead && tip.upstreamBehind > 0;
+      if (!lane.isPrimary && !ffUpstream && Number(lane.behind) > 0 && Number(lane.ahead) > 0) {
         return openPullChoiceSheet(lane);
       }
       if (lane.dirty > 0) setOpProgress('pull', 'stash');
@@ -14870,7 +14873,7 @@ function openPullChoiceSheet(lane) {
     <form class="modal" role="dialog" aria-labelledby="pull-choice-title">
       <div class="eyebrow">${iconHTML('cloud-arrow-down', 'sm')}Pull</div>
       <h1 id="pull-choice-title">${esc(lane.name)} has diverged</h1>
-      <p>Ahead ${esc(String(lane.ahead || 0))} · behind ${esc(String(lane.behind || 0))}. Fast-forward only works when you’re strictly behind.</p>
+      <p>Ahead ${esc(String(lane.ahead || 0))} · behind ${esc(String(lane.behind || 0))} vs ${esc(state.board?.teamBranch || 'main')}. Fast-forward only works when you’re strictly behind.</p>
       ${ffBlocked ? '<p class="lede">Fast-forward isn’t available — you’re ahead and behind. <strong>Rebase</strong> restacks your local commits onto the latest team tip.</p>' : ''}
       <div class="row-end" style="flex-wrap:wrap">
         <button class="btn" type="button" data-close>Cancel</button>
