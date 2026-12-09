@@ -65,10 +65,20 @@ export function isHeavyLane(rssBytes, budgetBytes) {
     && Number.isFinite(rssBytes) && rssBytes > budgetBytes * HEAVY_LANE_RATIO;
 }
 
-/** Deterministic descending RSS comparator with resource, lane, and key tie-breakers. */
+/** Whether an instance has measured RSS/CPU metrics (external VM/detached services may be unmeasured). */
+export function isMeasuredInstance(inst) {
+  return inst?.measured !== false && inst?.rssBytes != null && Number.isFinite(Number(inst.rssBytes));
+}
+
+/** Deterministic descending RSS comparator (measured first) with resource, lane, and key tie-breakers. */
 export function compareInstances(a, b) {
-  const rssDiff = (Number(b?.rssBytes) || 0) - (Number(a?.rssBytes) || 0);
-  if (rssDiff !== 0) return rssDiff;
+  const aMeasured = isMeasuredInstance(a);
+  const bMeasured = isMeasuredInstance(b);
+  if (aMeasured !== bMeasured) return aMeasured ? -1 : 1;
+  if (aMeasured) {
+    const rssDiff = (Number(b?.rssBytes) || 0) - (Number(a?.rssBytes) || 0);
+    if (rssDiff !== 0) return rssDiff;
+  }
   const resDiff = String(a?.resource || '').localeCompare(String(b?.resource || ''));
   if (resDiff !== 0) return resDiff;
   const laneDiff = String(a?.lane || '').localeCompare(String(b?.lane || ''));
@@ -233,20 +243,23 @@ export function buildUsageViewModel(usage) {
 
   let totalCpuSum = 0;
   const instances = sorted.map((inst) => {
-    const rssBytes = Math.max(0, Number(inst.rssBytes) || 0);
-    const cpuPercent = Math.max(0, Number(inst.cpuPercent) || 0);
-    const uptimeMs = Math.max(0, Number(inst.uptimeMs) || 0);
-    totalCpuSum += cpuPercent;
+    const measured = isMeasuredInstance(inst);
+    const rssBytes = measured ? Math.max(0, Number(inst.rssBytes) || 0) : null;
+    const cpuPercent = measured ? Math.max(0, Number(inst.cpuPercent) || 0) : null;
+    const hasUptime = inst.uptimeMs != null && Number.isFinite(Number(inst.uptimeMs));
+    const uptimeMs = hasUptime ? Math.max(0, Number(inst.uptimeMs)) : null;
+    if (measured) totalCpuSum += cpuPercent;
 
     const ownerHeavy = Boolean(
-      !inst.shared
+      measured
+      && !inst.shared
       && inst.lane != null
       && (
         (inst.owner && heavyLanePaths.has(normPath(inst.owner)))
         || heavyLaneNames.has(inst.lane)
       ),
     );
-    const heavy = isHeavyLane(rssBytes, budgetBytes) || ownerHeavy;
+    const heavy = measured && (isHeavyLane(rssBytes, budgetBytes) || ownerHeavy);
     const ownerLabel = instanceOwnerLabel(inst);
     const startedByLabel = formatStartedBy(inst.startedBy);
     const groupKey = inst.shared ? '__shared__' : (inst.lane || '__plenum__');
@@ -254,6 +267,7 @@ export function buildUsageViewModel(usage) {
 
     return {
       ...inst,
+      measured,
       rssBytes,
       cpuPercent,
       uptimeMs,
@@ -261,18 +275,18 @@ export function buildUsageViewModel(usage) {
       ownerLabel,
       startedByLabel,
       subtitle: instanceSubtitle(inst, startedByLabel),
-      memoryFormatted: formatBytes(rssBytes),
-      cpuFormatted: formatCpu(cpuPercent),
-      uptimeFormatted: formatUptime(uptimeMs),
-      budgetPercent: budgetBytes > 0 ? Math.round((rssBytes / budgetBytes) * 1000) / 10 : 0,
-      barPercent: maxRss > 0 && rssBytes > 0 ? Math.max(2, Math.round((rssBytes / maxRss) * 100)) : 0,
+      memoryFormatted: measured ? formatBytes(rssBytes) : '—',
+      cpuFormatted: measured ? formatCpu(cpuPercent) : '—',
+      uptimeFormatted: hasUptime ? formatUptime(uptimeMs) : '—',
+      budgetPercent: measured && budgetBytes > 0 ? Math.round((rssBytes / budgetBytes) * 1000) / 10 : 0,
+      barPercent: measured && maxRss > 0 && rssBytes > 0 ? Math.max(2, Math.round((rssBytes / maxRss) * 100)) : 0,
       color,
     };
   });
 
   const barDenom = Math.max(budgetBytes, totalRssBytes);
   const segments = instances
-    .filter((i) => i.rssBytes > 0 && barDenom > 0)
+    .filter((i) => i.measured && i.rssBytes > 0 && barDenom > 0)
     .map((i) => ({
       key: i.key,
       resource: i.resource,

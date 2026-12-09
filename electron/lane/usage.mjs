@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { listWorktrees } from '../git/board.mjs';
+import { manifestPath } from '../paths.mjs';
+import { loadManifest, sharedConfig } from './manifest.mjs';
 import {
   baselineOwner,
   canonicalPath,
@@ -9,23 +12,80 @@ import {
   getInstances,
   getLanes,
   getProc,
+  sharedStatus,
 } from './supervisor.mjs';
 
-const PS_LINE_RE = /^\s*(\d+)\s+(\d+)\s+(\d+(?:\.\d+)?)\s+(\d+(?:[.,]\d+)?)\s*$/;
+const PS_LINE_RE = /^\s*(\d+)\s+(\d+)\s+(\d+(?:\.\d+)?)\s+(\d+(?:[.,]\d+)?)(?:\s+([0-9:-]+))?\s*$/;
 const PS_MAX_BUFFER = 16 * 1024 * 1024;
+const PROBE_TIMEOUT_MS = 1800;
+const COMPOSE_FILES = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'];
+const LOCAL_HOSTS = new Set(['', 'localhost', '127.0.0.1', '::1', '0.0.0.0', 'host.docker.internal']);
+// Container/VM hypervisor sockets own forwarded ports on macOS/Linux; never attribute VM RSS to one repo.
+const VM_PROXY_RE = /^(?:com\.docker\.|docker-proxy|orbstack|limactl|gvproxy|vfkit|qemu|vpnkit|colima|podman)/i;
+const COMPOSE_CMD_RE = /\bdocker(?:\s+|-)?compose\b/i;
+
+const DOCKER_SIZE_UNITS = {
+  b: 1,
+  k: 1024,
+  kib: 1024,
+  kb: 1000,
+  m: 1024 ** 2,
+  mib: 1024 ** 2,
+  mb: 1000 ** 2,
+  g: 1024 ** 3,
+  gib: 1024 ** 3,
+  gb: 1000 ** 3,
+  t: 1024 ** 4,
+  tib: 1024 ** 4,
+  tb: 1000 ** 4,
+};
 
 /** Default memory budget: 70% of physical system RAM. */
 export function defaultBudgetBytes() {
   return Math.round(os.totalmem() * 0.7);
 }
 
+/** Parse POSIX `ps -o etime=` (`[[dd-]hh:]mm:ss`) into elapsed milliseconds, or null. */
+export function parsePsEtime(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  let days = 0;
+  let rest = text;
+  const dash = text.indexOf('-');
+  if (dash !== -1) {
+    days = Number(text.slice(0, dash));
+    rest = text.slice(dash + 1);
+    if (!Number.isInteger(days) || days < 0) return null;
+  }
+  const parts = rest.split(':').map(Number);
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  let secs = 0;
+  if (parts.length === 3) secs = parts[0] * 3600 + parts[1] * 60 + parts[2];
+  else if (parts.length === 2) secs = parts[0] * 60 + parts[1];
+  else if (parts.length === 1) secs = parts[0];
+  else return null;
+  return Math.round((days * 86400 + secs) * 1000);
+}
+
+/** Parse Docker `stats` memory usage (`142.3MiB / 7.76GiB`) into bytes, or null. */
+export function parseDockerSizeBytes(raw) {
+  const usedPart = String(raw || '').split('/')[0].trim();
+  const m = /^([\d.]+)\s*([a-zA-Z]+)$/.exec(usedPart);
+  if (!m) return null;
+  const val = Number(m[1]);
+  const mult = DOCKER_SIZE_UNITS[m[2].toLowerCase()];
+  if (!Number.isFinite(val) || !mult) return null;
+  return Math.round(val * mult);
+}
+
 /**
- * Parse output of `ps -A -o pid=,ppid=,rss=,pcpu=` into process rows (RSS in bytes)
- * and a parent-to-children PID adjacency map. Ignores headers and malformed lines.
+ * Parse output of `ps -A -o pid=,ppid=,rss=,pcpu=[,etime=]` into process rows (RSS in bytes),
+ * a parent-to-children PID adjacency map, and optional elapsed times.
  */
 export function parsePsOutput(text) {
   const rows = new Map();
   const byParent = new Map();
+  const etimes = new Map();
   for (const line of String(text || '').split(/\r?\n/)) {
     const m = PS_LINE_RE.exec(line);
     if (!m) continue;
@@ -41,6 +101,10 @@ export function parsePsOutput(text) {
       rssBytes: Math.round(rssKb * 1024),
       cpuPercent,
     });
+    if (m[5]) {
+      const etimeMs = parsePsEtime(m[5]);
+      if (etimeMs != null) etimes.set(pid, etimeMs);
+    }
     let kids = byParent.get(ppid);
     if (!kids) {
       kids = [];
@@ -48,7 +112,7 @@ export function parsePsOutput(text) {
     }
     kids.push(pid);
   }
-  return { rows, byParent };
+  return { rows, byParent, etimes };
 }
 
 /** Walk `rootPid` and all descendants from a `byParent` map, guarding cycles and `pid <= 1`. */
@@ -58,15 +122,30 @@ export function collectTreeFromMap(rootPid, byParent) {
   });
 }
 
-function readPsOutput() {
+function execSafe(cmd, args, { cwd, timeout = PROBE_TIMEOUT_MS, allowNonZero = false } = {}) {
   return new Promise((resolve) => {
-    execFile('ps', ['-A', '-o', 'pid=,ppid=,rss=,pcpu='], {
+    execFile(cmd, args, {
+      cwd,
       encoding: 'utf8',
+      timeout,
       maxBuffer: PS_MAX_BUFFER,
     }, (err, stdout) => {
-      resolve(err ? '' : String(stdout || ''));
+      if (err) {
+        if (allowNonZero && err.code !== 'ENOENT' && !err.killed) {
+          resolve({ ok: true, stdout: String(stdout || '') });
+          return;
+        }
+        resolve({ ok: false, stdout: '' });
+        return;
+      }
+      resolve({ ok: true, stdout: String(stdout || '') });
     });
   });
+}
+
+async function readPsOutput() {
+  const res = await execSafe('ps', ['-A', '-o', 'pid=,ppid=,rss=,pcpu=,etime='], { timeout: 5000 });
+  return res.ok ? res.stdout : '';
 }
 
 function addPids(targetSet, pids, rows) {
@@ -75,10 +154,313 @@ function addPids(targetSet, pids, rows) {
   }
 }
 
+/** Extract local TCP port numbers from ready probes and port maps. */
+export function extractPortsFromProbes(readyProbes = [], portsObj = null) {
+  const ports = new Set();
+  const addPort = (n) => {
+    if (Number.isInteger(n) && n >= 1 && n <= 65535) ports.add(n);
+  };
+  if (portsObj && typeof portsObj === 'object') {
+    for (const v of Object.values(portsObj)) addPort(Number(v));
+  }
+  for (const entry of readyProbes || []) {
+    if (typeof entry === 'number') {
+      addPort(entry);
+      continue;
+    }
+    const text = String(entry || '').trim();
+    if (!text) continue;
+    if (/^\d+$/.test(text)) {
+      addPort(Number(text));
+      continue;
+    }
+    if (/^(?:https?|tcp):\/\//i.test(text)) {
+      try {
+        const u = new URL(text);
+        if (!LOCAL_HOSTS.has(u.hostname.toLowerCase())) continue;
+        if (u.port) addPort(Number(u.port));
+        else if (u.protocol === 'http:') addPort(80);
+        else if (u.protocol === 'https:') addPort(443);
+      } catch { /* ignore malformed URL */ }
+    }
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
+/** Parse `lsof -Fpc` output into `{ pid, comm }` records. */
+export function parseLsofOutput(text) {
+  const out = [];
+  let cur = null;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (!line) continue;
+    const tag = line[0];
+    const val = line.slice(1);
+    if (tag === 'p') {
+      const pid = Number(val);
+      cur = Number.isInteger(pid) && pid > 1 ? { pid, comm: '' } : null;
+      if (cur) out.push(cur);
+    } else if (tag === 'c' && cur) {
+      cur.comm = val;
+    }
+  }
+  return out;
+}
+
+async function probeListeningPids(ports, opts = {}) {
+  if (!ports.length) return { localPids: [], hasVmProxy: false };
+  let entries = [];
+  if (typeof opts.portPids === 'function') {
+    entries = await opts.portPids(ports) || [];
+  } else if (opts.portPids && typeof opts.portPids === 'object') {
+    for (const p of ports) {
+      for (const item of opts.portPids[p] || opts.portPids[String(p)] || []) entries.push(item);
+    }
+  } else if (typeof opts.psText === 'string') {
+    return { localPids: [], hasVmProxy: false };
+  } else {
+    const res = await execSafe('lsof', ['-nP', `-iTCP:${ports.join(',')}`, '-sTCP:LISTEN', '-Fpc'], {
+      allowNonZero: true,
+    });
+    if (res.ok && res.stdout) entries = parseLsofOutput(res.stdout);
+  }
+  const localPids = [];
+  const seen = new Set();
+  let hasVmProxy = false;
+  for (const item of entries) {
+    const pid = Number(item?.pid);
+    if (!Number.isInteger(pid) || pid <= 1) continue;
+    const comm = String(item?.comm || '');
+    if (VM_PROXY_RE.test(comm)) {
+      hasVmProxy = true;
+      continue;
+    }
+    if (!seen.has(pid)) {
+      seen.add(pid);
+      localPids.push(pid);
+    }
+  }
+  return { localPids, hasVmProxy };
+}
+
+function collectPortMatchedUsage(pids, { rows, byParent, etimes, allPids }) {
+  let rssBytes = 0;
+  let cpuSum = 0;
+  let maxEtimeMs = null;
+  const matchedRoots = [];
+  const collected = [];
+  for (const pid of pids) {
+    if (!rows.has(pid) || allPids.has(pid)) continue;
+    matchedRoots.push(pid);
+    const e = etimes.get(pid);
+    if (e != null && (maxEtimeMs == null || e > maxEtimeMs)) maxEtimeMs = e;
+    for (const p of collectTreeFromMap(pid, byParent)) {
+      if (allPids.has(p)) continue;
+      const proc = rows.get(p);
+      if (!proc) continue;
+      allPids.add(p);
+      collected.push(p);
+      rssBytes += proc.rssBytes;
+      cpuSum += proc.cpuPercent;
+    }
+  }
+  return { matchedRoots, collected, rssBytes, cpuSum, maxEtimeMs };
+}
+
+function hasComposeFile(top) {
+  return COMPOSE_FILES.some((f) => fs.existsSync(path.join(top, f)));
+}
+
+function tokenizeShell(text) {
+  const tokens = [];
+  const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(String(text || ''))) !== null) {
+    tokens.push(m[1] ?? m[2] ?? m[3]);
+  }
+  return tokens;
+}
+
+function parseComposeContext(top, ...commands) {
+  for (const raw of commands) {
+    const cmd = String(raw || '').trim();
+    if (!cmd || !COMPOSE_CMD_RE.test(cmd)) continue;
+    let cwd = top;
+    const segments = cmd.split(/\s*(?:&&|;|\|\|)\s*/);
+    for (const seg of segments) {
+      const toks = tokenizeShell(seg);
+      if (toks[0] === 'cd' && toks[1]) {
+        cwd = path.resolve(cwd, toks[1]);
+        continue;
+      }
+      const idx = toks.findIndex((t, i) => t === 'docker-compose' || (t === 'docker' && toks[i + 1] === 'compose'));
+      if (idx === -1) continue;
+      const legacyBinary = toks[idx] === 'docker-compose';
+      const args = [];
+      for (let i = idx + (legacyBinary ? 1 : 2); i < toks.length; i += 1) {
+        const t = toks[i];
+        if (t === '-f' || t === '--file' || t === '-p' || t === '--project-name' || t === '--project-directory' || t === '--env-file') {
+          if (toks[i + 1]) {
+            args.push(t, toks[i + 1]);
+            i += 1;
+          }
+        } else if (/^--(?:file|project-name|project-directory|env-file)=/.test(t)) {
+          args.push(t);
+        }
+      }
+      return { cwd, args, legacyBinary };
+    }
+  }
+  return { cwd: top, args: [], legacyBinary: false };
+}
+
+async function probeDockerCompose(top, { command = '', stopCommand = '', at = Date.now(), opts = {} } = {}) {
+  if (typeof opts.dockerStats === 'function') {
+    return opts.dockerStats({ top, command, stopCommand, at });
+  }
+  if (typeof opts.psText === 'string') return null;
+
+  const ctx = parseComposeContext(top, command, stopCommand);
+  let psRes = await execSafe(ctx.legacyBinary ? 'docker-compose' : 'docker', [
+    ...(ctx.legacyBinary ? [] : ['compose']),
+    ...ctx.args,
+    'ps',
+    '-q',
+  ], { cwd: ctx.cwd });
+  if (!psRes.ok && !ctx.legacyBinary) {
+    psRes = await execSafe('docker-compose', [...ctx.args, 'ps', '-q'], { cwd: ctx.cwd });
+  }
+  if (!psRes.ok) return null;
+
+  const ids = [...new Set(psRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))];
+  if (!ids.length) return null;
+
+  const [statsRes, inspectRes] = await Promise.all([
+    execSafe('docker', ['stats', '--no-stream', '--no-trunc', '--format', '{{.MemUsage}}\t{{.CPUPerc}}', ...ids], { cwd: ctx.cwd }),
+    execSafe('docker', ['inspect', '--format', '{{.State.StartedAt}}', ...ids], { cwd: ctx.cwd }),
+  ]);
+  if (!statsRes.ok) return null;
+
+  let rssBytes = 0;
+  let cpuSum = 0;
+  let parsedRows = 0;
+  for (const line of statsRes.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const [memStr, cpuStr] = trimmed.split('\t');
+    const mem = parseDockerSizeBytes(memStr);
+    if (mem == null) continue;
+    parsedRows += 1;
+    rssBytes += mem;
+    const cpu = parseFloat(String(cpuStr || '').replace('%', '').trim());
+    if (Number.isFinite(cpu)) cpuSum += cpu;
+  }
+  if (!parsedRows) return null;
+
+  let earliestMs = null;
+  if (inspectRes.ok) {
+    for (const line of inspectRes.stdout.split(/\r?\n/)) {
+      const ts = Date.parse(line.trim());
+      if (Number.isFinite(ts) && ts > 0 && (earliestMs == null || ts < earliestMs)) {
+        earliestMs = ts;
+      }
+    }
+  }
+  return {
+    rssBytes,
+    cpuPercent: Math.round(cpuSum * 10) / 10,
+    uptimeMs: earliestMs != null ? Math.max(0, at - earliestMs) : null,
+    containerCount: ids.length,
+  };
+}
+
 /**
- * Sample RSS, CPU%, and uptime across all running registered instances and legacy lanes for `root`.
- * Legacy `shared` and `run` process trees are included as instances (Infrastructure / run) so the
- * Resources page never shows a memory total with an empty service list.
+ * Measure an external or detached service by probing listening ports (local native daemons)
+ * and/or Docker Compose container stats. Never double-counts PIDs already in `allPids`.
+ */
+async function measureExternalService({
+  top,
+  command = '',
+  stopCommand = '',
+  readyProbes = [],
+  portsObj = null,
+  recordedUptime = null,
+  at,
+  rows,
+  byParent,
+  etimes,
+  allPids,
+  composeClaimed,
+  opts,
+}) {
+  const isCompose = COMPOSE_CMD_RE.test(command) || COMPOSE_CMD_RE.test(stopCommand);
+  const tryCompose = async () => {
+    if (composeClaimed) return null;
+    return probeDockerCompose(top, { command, stopCommand, at, opts });
+  };
+
+  if (isCompose) {
+    const compose = await tryCompose();
+    if (compose) {
+      return {
+        measured: true,
+        rssBytes: compose.rssBytes,
+        cpuPercent: compose.cpuPercent,
+        uptimeMs: compose.uptimeMs ?? recordedUptime,
+        pid: null,
+        collectedPids: [],
+        usedCompose: true,
+        composeRssBytes: compose.rssBytes,
+      };
+    }
+  }
+
+  const ports = extractPortsFromProbes(readyProbes, portsObj);
+  const { localPids, hasVmProxy } = await probeListeningPids(ports, opts);
+  const matched = collectPortMatchedUsage(localPids, { rows, byParent, etimes, allPids });
+  if (matched.collected.length > 0) {
+    return {
+      measured: true,
+      rssBytes: matched.rssBytes,
+      cpuPercent: Math.round(matched.cpuSum * 10) / 10,
+      uptimeMs: recordedUptime ?? matched.maxEtimeMs,
+      pid: matched.matchedRoots[0] ?? null,
+      collectedPids: matched.collected,
+      usedCompose: false,
+      composeRssBytes: 0,
+    };
+  }
+
+  if (!isCompose && hasVmProxy && hasComposeFile(top)) {
+    const compose = await tryCompose();
+    if (compose) {
+      return {
+        measured: true,
+        rssBytes: compose.rssBytes,
+        cpuPercent: compose.cpuPercent,
+        uptimeMs: compose.uptimeMs ?? recordedUptime,
+        pid: null,
+        collectedPids: [],
+        usedCompose: true,
+        composeRssBytes: compose.rssBytes,
+      };
+    }
+  }
+
+  return {
+    measured: false,
+    rssBytes: null,
+    cpuPercent: null,
+    uptimeMs: recordedUptime,
+    pid: null,
+    collectedPids: [],
+    usedCompose: false,
+    composeRssBytes: 0,
+  };
+}
+
+/**
+ * Sample RSS, CPU%, and uptime across all running registered instances, legacy lanes, and
+ * active Infrastructure (including external/detached services) for `root`.
  * Runs a single `ps` snapshot per call and deduplicates PIDs when computing `totalRssBytes`.
  */
 export async function sampleUsage(root, opts = {}) {
@@ -115,63 +497,136 @@ export async function sampleUsage(root, opts = {}) {
   }
   const treeByPath = new Map(trees.map((t) => [t.path, t]));
 
+  const manifest = opts.manifest !== undefined
+    ? opts.manifest
+    : await loadManifest(manifestPath(top)).catch(() => null);
+  const shCfg = sharedConfig(manifest);
+
   const psText = typeof opts.psText === 'string' ? opts.psText : await readPsOutput();
   const at = Date.now();
-  const { rows, byParent } = parsePsOutput(psText);
+  const { rows, byParent, etimes } = parsePsOutput(psText);
 
   const baseOwner = canonicalPath(baselineOwner(top));
   const allPids = new Set();
   const lanePids = new Map();
   const liveInstanceOwners = new Set();
   const instances = [];
+  let extraRssBytes = 0;
+  let composeClaimed = false;
+  let hasSharedInstance = false;
 
   const regInstances = getInstances(top);
   for (const key of Object.keys(regInstances).sort()) {
     const row = regInstances[key];
     const pid = Number(row?.pid);
-    if (!Number.isInteger(pid) || pid <= 1 || !rows.has(pid)) continue;
-
-    const treePids = collectTreeFromMap(pid, byParent);
-    let rssBytes = 0;
-    let cpuSum = 0;
-    for (const p of treePids) {
-      const proc = rows.get(p);
-      if (!proc) continue;
-      rssBytes += proc.rssBytes;
-      cpuSum += proc.cpuPercent;
-      allPids.add(p);
-    }
+    const hasLivePid = Number.isInteger(pid) && pid > 1 && rows.has(pid);
+    if (!hasLivePid && !row?.external) continue;
 
     const owner = row.owner ? canonicalPath(row.owner) : null;
     const shared = Boolean(row.shared);
+    if (shared) hasSharedInstance = true;
     const isBaseline = owner === baseOwner;
     const wt = !shared && !isBaseline && owner ? treeByPath.get(owner) : null;
     const lane = shared || isBaseline ? null : (wt ? wt.lane : (owner ? path.basename(owner) : null));
+    const resSpec = manifest?.resources?.[row.resource];
+    const startedAt = Number(row.startedAt);
+    const recordedUptime = Number.isFinite(startedAt) && startedAt > 0 ? Math.max(0, at - startedAt) : null;
 
-    if (!shared && !isBaseline && owner) {
-      liveInstanceOwners.add(owner);
+    if (hasLivePid) {
+      const treePids = collectTreeFromMap(pid, byParent);
+      let rssBytes = 0;
+      let cpuSum = 0;
+      for (const p of treePids) {
+        const proc = rows.get(p);
+        if (!proc) continue;
+        rssBytes += proc.rssBytes;
+        cpuSum += proc.cpuPercent;
+        allPids.add(p);
+      }
+
+      if (!composeClaimed && (COMPOSE_CMD_RE.test(resSpec?.run || '') || COMPOSE_CMD_RE.test(resSpec?.stop || ''))) {
+        const compose = await probeDockerCompose(top, {
+          command: resSpec?.run || '',
+          stopCommand: resSpec?.stop || '',
+          at,
+          opts,
+        });
+        if (compose) {
+          composeClaimed = true;
+          extraRssBytes += compose.rssBytes;
+          rssBytes += compose.rssBytes;
+          cpuSum += compose.cpuPercent;
+        }
+      }
+
+      if (!shared && !isBaseline && owner) {
+        liveInstanceOwners.add(owner);
+        let set = lanePids.get(owner);
+        if (!set) {
+          set = new Set();
+          lanePids.set(owner, set);
+        }
+        addPids(set, treePids, rows);
+      }
+
+      instances.push({
+        key,
+        resource: row.resource,
+        owner,
+        lane,
+        startedBy: row.startedBy ?? 'plenum',
+        shared,
+        pid,
+        rssBytes,
+        cpuPercent: Math.round(cpuSum * 10) / 10,
+        uptimeMs: recordedUptime ?? etimes.get(pid) ?? 0,
+      });
+      continue;
+    }
+
+    // External (adopted) resource instance with no Plenum-owned PID: probe listening ports / compose.
+    if (!shared && !isBaseline && owner) liveInstanceOwners.add(owner);
+    const ext = await measureExternalService({
+      top,
+      command: resSpec?.run || '',
+      stopCommand: resSpec?.stop || '',
+      readyProbes: resSpec?.ready,
+      portsObj: row.ports,
+      recordedUptime,
+      at,
+      rows,
+      byParent,
+      etimes,
+      allPids,
+      composeClaimed,
+      opts,
+    });
+    if (ext.usedCompose) {
+      composeClaimed = true;
+      extraRssBytes += ext.composeRssBytes;
+    }
+    if (ext.collectedPids.length && !shared && !isBaseline && owner) {
       let set = lanePids.get(owner);
       if (!set) {
         set = new Set();
         lanePids.set(owner, set);
       }
-      addPids(set, treePids, rows);
+      addPids(set, ext.collectedPids, rows);
     }
-
-    const startedAt = Number(row.startedAt);
-    const uptimeMs = Number.isFinite(startedAt) && startedAt > 0 ? Math.max(0, at - startedAt) : 0;
 
     instances.push({
       key,
       resource: row.resource,
       owner,
       lane,
-      startedBy: row.startedBy ?? 'plenum',
+      startedBy: 'external',
       shared,
-      pid,
-      rssBytes,
-      cpuPercent: Math.round(cpuSum * 10) / 10,
-      uptimeMs,
+      external: true,
+      measured: ext.measured,
+      pid: ext.pid,
+      rssBytes: ext.rssBytes,
+      cpuPercent: ext.cpuPercent,
+      uptimeMs: ext.uptimeMs,
     });
   }
 
@@ -217,7 +672,8 @@ export async function sampleUsage(root, opts = {}) {
 
   const sharedProc = getProc(top, 'shared');
   const sharedPid = Number(sharedProc?.pid);
-  if (Number.isInteger(sharedPid) && sharedPid > 1 && rows.has(sharedPid) && !allPids.has(sharedPid)) {
+  if (!hasSharedInstance && Number.isInteger(sharedPid) && sharedPid > 1 && rows.has(sharedPid) && !allPids.has(sharedPid)) {
+    hasSharedInstance = true;
     const treePids = collectTreeFromMap(sharedPid, byParent);
     let rssBytes = 0;
     let cpuSum = 0;
@@ -227,6 +683,20 @@ export async function sampleUsage(root, opts = {}) {
       rssBytes += proc.rssBytes;
       cpuSum += proc.cpuPercent;
       allPids.add(p);
+    }
+    if (!composeClaimed && (COMPOSE_CMD_RE.test(sharedProc.command || '') || COMPOSE_CMD_RE.test(shCfg?.stop || ''))) {
+      const compose = await probeDockerCompose(top, {
+        command: sharedProc.command || '',
+        stopCommand: shCfg?.stop || '',
+        at,
+        opts,
+      });
+      if (compose) {
+        composeClaimed = true;
+        extraRssBytes += compose.rssBytes;
+        rssBytes += compose.rssBytes;
+        cpuSum += compose.cpuPercent;
+      }
     }
     const startedAt = Number(sharedProc.startedAt);
     const uptimeMs = Number.isFinite(startedAt) && startedAt > 0 ? Math.max(0, at - startedAt) : 0;
@@ -244,7 +714,53 @@ export async function sampleUsage(root, opts = {}) {
     });
   }
 
-  let totalRssBytes = 0;
+  if (!hasSharedInstance) {
+    const shStatus = opts.sharedStatus !== undefined
+      ? opts.sharedStatus
+      : (shCfg ? await sharedStatus(top, manifest, { probeExternal: opts.probeExternal ?? (typeof opts.psText !== 'string') }) : null);
+    if (
+      shStatus?.configured
+      && (shStatus.running || shStatus.state === 'external' || shStatus.state === 'ready' || shStatus.state === 'starting')
+    ) {
+      const startedAt = Number(shStatus.startedAt);
+      const recordedUptime = Number.isFinite(startedAt) && startedAt > 0 ? Math.max(0, at - startedAt) : null;
+      const ext = await measureExternalService({
+        top,
+        command: shStatus.command || '',
+        stopCommand: shStatus.stopCommand || '',
+        readyProbes: shStatus.readyProbes,
+        recordedUptime,
+        at,
+        rows,
+        byParent,
+        etimes,
+        allPids,
+        composeClaimed,
+        opts,
+      });
+      if (ext.usedCompose) {
+        composeClaimed = true;
+        extraRssBytes += ext.composeRssBytes;
+      }
+
+      instances.push({
+        key: '__shared__',
+        resource: 'Infrastructure',
+        owner: top,
+        lane: null,
+        startedBy: shStatus.external ? 'external' : 'plenum',
+        shared: true,
+        external: Boolean(shStatus.external),
+        measured: ext.measured,
+        pid: ext.pid,
+        rssBytes: ext.rssBytes,
+        cpuPercent: ext.cpuPercent,
+        uptimeMs: ext.uptimeMs,
+      });
+    }
+  }
+
+  let totalRssBytes = extraRssBytes;
   for (const p of allPids) totalRssBytes += rows.get(p).rssBytes;
 
   const lanes = [];

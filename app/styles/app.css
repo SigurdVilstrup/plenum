@@ -3929,6 +3929,9 @@ body.is-row-resizing * {
   color: var(--ink);
   white-space: nowrap;
 }
+.settings-body.resources .usage-num.muted {
+  color: var(--ink-tertiary);
+}
 .settings-body.resources .usage-by {
   text-align: right;
   color: var(--ink-subtle);

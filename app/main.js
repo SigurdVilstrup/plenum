@@ -2991,13 +2991,25 @@ function laneMemBadgeHTML(lu) {
 
 function baselineMemHTML(usage) {
   if (!usage || usage.unsupported) return '';
-  const insts = (usage.instances || []).filter((i) => !i.shared && !i.lane);
+  const insts = (usage.instances || []).filter((i) => !i.shared && !i.lane && i.measured !== false && Number.isFinite(i.rssBytes));
   if (!insts.length) return '';
   const rssBytes = insts.reduce((n, i) => n + (Number(i.rssBytes) || 0), 0);
   return laneMemBadgeHTML({
     rssBytes,
     formatted: formatBytes(rssBytes),
     heavy: Number(usage.budgetBytes) > 0 && rssBytes > Number(usage.budgetBytes) * 0.25,
+  });
+}
+
+function sharedMemHTML(usage) {
+  if (!usage || usage.unsupported) return '';
+  const insts = (usage.instances || []).filter((i) => i.shared && i.measured !== false && Number.isFinite(i.rssBytes));
+  if (!insts.length) return '';
+  const rssBytes = insts.reduce((n, i) => n + (Number(i.rssBytes) || 0), 0);
+  return laneMemBadgeHTML({
+    rssBytes,
+    formatted: formatBytes(rssBytes),
+    heavy: false,
   });
 }
 
@@ -3087,10 +3099,13 @@ const TREE_META_CLS = { running: 'ok', starting: 'warn', failed: 'bad' };
 function resInfraRowHTML(infra, hasKids) {
   const rs = infra.state;
   const names = infra.resources.join(' · ');
+  const mem = state.prefs.showLaneResources && state.board?.root
+    ? sharedMemHTML(state.laneUsageByRoot.get(state.board.root))
+    : '';
   return `<div class="lane-block infra-root${hasKids ? ' has-kids' : ''}" data-res-infra>
     <div class="lane-row infra-row" title="${esc(`Infrastructure · ${TREE_STATE_LABEL[rs]}\nShared by every lane: ${names}`)}">
       <span class="mark infra ${rs}">${iconHTML('plugs-connected')}${runBadgeHTML(rs)}</span>
-      <span class="lane-main"><span class="name">Infrastructure</span><span class="meta ${TREE_META_CLS[rs] || ''}">${esc(names)}</span></span>
+      <span class="lane-main"><span class="name">Infrastructure</span><span class="meta ${TREE_META_CLS[rs] || ''}">${esc(names)}</span>${mem}</span>
     </div>
   </div>`;
 }
@@ -3397,10 +3412,13 @@ function infraTitle(sh) {
 /** Root of the Lanes tree: the repo's `shared:` infra. One line; its strip matches a lane strip. */
 function infraRowHTML(sh, on, hasKids) {
   const rs = infraRunState(sh);
+  const mem = state.prefs.showLaneResources && state.board?.root
+    ? sharedMemHTML(state.laneUsageByRoot.get(state.board.root))
+    : '';
   return `<div class="lane-block infra-root${hasKids ? ' has-kids' : ''}${on ? ' selected' : ''}" data-shared-row>
     <button class="lane-row infra-row${on ? ' selected' : ''}" type="button" data-infra aria-pressed="${on}" title="${esc(infraTitle(sh))}">
       <span class="mark infra ${rs}">${iconHTML('plugs-connected')}${runBadgeHTML(rs)}</span>
-      <span class="lane-main"><span class="name">Infrastructure</span><span class="meta ${{ running: 'ok', starting: 'warn', failed: 'bad' }[rs] || ''}">${esc(sharedStateLabel(sh))}</span></span>
+      <span class="lane-main"><span class="name">Infrastructure</span><span class="meta ${{ running: 'ok', starting: 'warn', failed: 'bad' }[rs] || ''}">${esc(sharedStateLabel(sh))}</span>${mem}</span>
     </button>
     ${on ? infraRunHTML(sh) : ''}
   </div>`;
@@ -11272,6 +11290,28 @@ function patchPanelUsage(root, data) {
       touched = true;
     }
   }
+  const patchExtraMem = (sel, html) => {
+    const row = el.panel.querySelector(sel);
+    const host = row?.querySelector('.lane-main');
+    if (!host) return;
+    const existing = host.querySelector('[data-lane-mem]');
+    if (html) {
+      if (existing) {
+        if (existing.outerHTML !== html) {
+          existing.outerHTML = html;
+          touched = true;
+        }
+      } else {
+        host.insertAdjacentHTML('beforeend', html);
+        touched = true;
+      }
+    } else if (existing) {
+      existing.remove();
+      touched = true;
+    }
+  };
+  patchExtraMem('[data-shared-row], [data-res-infra]', sharedMemHTML(data));
+  patchExtraMem('[data-baseline-row]', baselineMemHTML(data));
   const footWant = panelUsageFootHTML(b);
   const footHave = el.panel.querySelector('[data-panel-usage-total]');
   if (footWant) {
@@ -11429,6 +11469,7 @@ function resourcesContentHTML() {
     const heavyBadge = inst.heavy
       ? `<span class="usage-heavy-badge" data-heavy-badge title="${esc(heavyTip)}">Heavy</span>`
       : '';
+    const unmeasuredTip = !inst.measured ? 'Running outside Plenum’s process tree; memory and CPU could not be measured' : '';
     return `<div class="usage-row${inst.heavy ? ' hot' : ''}" data-usage-row data-resource="${esc(inst.resource)}" data-owner-label="${esc(inst.ownerLabel)}">
       <div class="usage-inst">
         <span class="usage-inst-icon">${iconHTML(ic)}</span>
@@ -11437,10 +11478,10 @@ function resourcesContentHTML() {
           <small title="${esc(inst.subtitle)}">${esc(inst.subtitle)}</small>
         </div>
       </div>
-      <div class="usage-row-bar" aria-hidden="true"><div class="usage-bar sm"><i style="width:${inst.barPercent}%;background:${inst.color}"></i></div></div>
-      <span class="mono usage-num" data-usage-mem>${esc(inst.memoryFormatted)}</span>
-      <span class="mono usage-num" data-usage-cpu>${esc(inst.cpuFormatted)}</span>
-      <span class="mono usage-num" data-usage-up>${esc(inst.uptimeFormatted)}</span>
+      <div class="usage-row-bar" aria-hidden="true">${inst.measured ? `<div class="usage-bar sm"><i style="width:${inst.barPercent}%;background:${inst.color}"></i></div>` : ''}</div>
+      <span class="mono usage-num${inst.measured ? '' : ' muted'}" data-usage-mem${unmeasuredTip ? ` title="${esc(unmeasuredTip)}"` : ''}>${esc(inst.memoryFormatted)}</span>
+      <span class="mono usage-num${inst.measured ? '' : ' muted'}" data-usage-cpu>${esc(inst.cpuFormatted)}</span>
+      <span class="mono usage-num${inst.uptimeMs == null ? ' muted' : ''}" data-usage-up>${esc(inst.uptimeFormatted)}</span>
       <span class="usage-by" data-usage-by>${esc(inst.startedByLabel)}</span>
     </div>`;
   }).join('');

@@ -12,6 +12,10 @@ process.env.HOME = HOME;
 const supervisor = await import('./supervisor.mjs');
 const {
   parsePsOutput,
+  parsePsEtime,
+  parseDockerSizeBytes,
+  extractPortsFromProbes,
+  parseLsofOutput,
   collectTreeFromMap,
   defaultBudgetBytes,
   sampleUsage,
@@ -380,4 +384,159 @@ test('sampleUsage lists legacy shared Infrastructure and run lanes as instances'
     res.instances.reduce((n, i) => n + i.rssBytes, 0),
     res.totalRssBytes,
   );
+});
+
+test('parsePsEtime, parseDockerSizeBytes, extractPortsFromProbes, and parseLsofOutput parse formats accurately', () => {
+  assert.equal(parsePsEtime('05:23'), (5 * 60 + 23) * 1000);
+  assert.equal(parsePsEtime('17:20:03'), (17 * 3600 + 20 * 60 + 3) * 1000);
+  assert.equal(parsePsEtime('2-03:15:40'), ((2 * 86400) + 3 * 3600 + 15 * 60 + 40) * 1000);
+  assert.equal(parsePsEtime('bad'), null);
+
+  assert.equal(parseDockerSizeBytes('512KiB / 8GiB'), 512 * 1024);
+  assert.equal(parseDockerSizeBytes('142.5MiB / 7.76GiB'), Math.round(142.5 * 1024 * 1024));
+  assert.equal(parseDockerSizeBytes('1.5GB / 16GB'), Math.round(1.5 * 1000 ** 3));
+
+  assert.deepEqual(
+    extractPortsFromProbes([5432, '6379', 'http://localhost:8080/health', 'https://127.0.0.1/ready', 'https://example.com:9000'], { api: 4000 }),
+    [443, 4000, 5432, 6379, 8080],
+  );
+
+  assert.deepEqual(
+    parseLsofOutput('p500\ncpostgres\nf12\np600\ncredis-server\n'),
+    [
+      { pid: 500, comm: 'postgres' },
+      { pid: 600, comm: 'redis-server' },
+    ],
+  );
+});
+
+test('sampleUsage surfaces external shared Infrastructure via listening port PIDs, docker compose, or unmeasured fallback', async () => {
+  const { root, worktrees } = makeTempGitRepo({ branches: ['feat/alpha'] });
+  const alpha = worktrees['feat/alpha'];
+  const now = Date.now();
+  writeRegistry(root, {
+    lanes: {
+      [alpha]: { pid: 200, startedAt: now - 3000, command: 'npm run dev' },
+    },
+  });
+
+  const psText = [
+    '  200     1  4000  1.0  00:05',
+    '  500     1  8000  0.4  02:00:00',
+    '  501   500  2000  0.2  02:00:00',
+  ].join('\n');
+
+  // 1) Native local daemon listening on shared.ready ports (measured via ps + etime).
+  const nativeRes = await sampleUsage(root, {
+    psText,
+    budgetBytes: 1024 * 1024 * 1024,
+    sharedStatus: {
+      configured: true,
+      running: false,
+      ready: true,
+      external: true,
+      state: 'external',
+      command: 'postgres -D db',
+      readyProbes: [5432],
+    },
+    portPids: { 5432: [{ pid: 500, comm: 'postgres' }] },
+  });
+  const nativeInfra = nativeRes.instances.find((i) => i.key === '__shared__');
+  assert.ok(nativeInfra);
+  assert.equal(nativeInfra.resource, 'Infrastructure');
+  assert.equal(nativeInfra.shared, true);
+  assert.equal(nativeInfra.external, true);
+  assert.equal(nativeInfra.measured, true);
+  assert.equal(nativeInfra.startedBy, 'external');
+  assert.equal(nativeInfra.rssBytes, 10000 * 1024);
+  assert.equal(nativeInfra.cpuPercent, 0.6);
+  assert.equal(nativeInfra.uptimeMs, 2 * 3600 * 1000);
+  assert.equal(nativeRes.totalRssBytes, 14000 * 1024);
+
+  // 2) Detached docker compose up -d (measured via dockerStats).
+  const composeRes = await sampleUsage(root, {
+    psText,
+    budgetBytes: 1024 * 1024 * 1024,
+    sharedStatus: {
+      configured: true,
+      running: false,
+      ready: true,
+      external: true,
+      state: 'external',
+      command: 'docker compose up -d',
+      stopCommand: 'docker compose down',
+      readyProbes: [5432, 6379],
+    },
+    dockerStats: async () => ({
+      rssBytes: 256 * 1024 * 1024,
+      cpuPercent: 1.4,
+      uptimeMs: 600_000,
+      containerCount: 2,
+    }),
+  });
+  const composeInfra = composeRes.instances.find((i) => i.key === '__shared__');
+  assert.ok(composeInfra);
+  assert.equal(composeInfra.measured, true);
+  assert.equal(composeInfra.rssBytes, 256 * 1024 * 1024);
+  assert.equal(composeInfra.cpuPercent, 1.4);
+  assert.equal(composeInfra.uptimeMs, 600_000);
+  assert.equal(composeRes.totalRssBytes, 4000 * 1024 + 256 * 1024 * 1024);
+
+  // 3) External VM proxy with no compose stats -> still surfaces Infrastructure as unmeasured.
+  const unmeasuredRes = await sampleUsage(root, {
+    psText,
+    budgetBytes: 1024 * 1024 * 1024,
+    sharedStatus: {
+      configured: true,
+      running: false,
+      ready: true,
+      external: true,
+      state: 'external',
+      command: '',
+      readyProbes: [5432],
+    },
+    portPids: { 5432: [{ pid: 999, comm: 'com.docker.backend' }] },
+  });
+  const unmeasuredInfra = unmeasuredRes.instances.find((i) => i.key === '__shared__');
+  assert.ok(unmeasuredInfra);
+  assert.equal(unmeasuredInfra.resource, 'Infrastructure');
+  assert.equal(unmeasuredInfra.shared, true);
+  assert.equal(unmeasuredInfra.external, true);
+  assert.equal(unmeasuredInfra.measured, false);
+  assert.equal(unmeasuredInfra.rssBytes, null);
+  assert.equal(unmeasuredInfra.cpuPercent, null);
+  assert.equal(unmeasuredRes.totalRssBytes, 4000 * 1024);
+});
+
+test('sampleUsage surfaces external:true resource instances in resources mode', async () => {
+  const { root } = makeTempGitRepo();
+  const now = Date.now();
+  writeRegistry(root, {
+    instances: {
+      [supervisor.instanceKey(root, 'infra')]: {
+        resource: 'infra',
+        owner: root,
+        shared: true,
+        external: true,
+        startedBy: 'user',
+        startedAt: now - 5000,
+        ports: { db: 5432 },
+        pid: null,
+      },
+    },
+  });
+
+  const res = await sampleUsage(root, {
+    psText: '  700     1  3000  0.5  01:00\n',
+    manifest: { resources: { infra: { shared: true, ready: [5432] } } },
+    portPids: { 5432: [{ pid: 700, comm: 'postgres' }] },
+  });
+  assert.equal(res.instances.length, 1);
+  assert.equal(res.instances[0].resource, 'infra');
+  assert.equal(res.instances[0].shared, true);
+  assert.equal(res.instances[0].external, true);
+  assert.equal(res.instances[0].startedBy, 'external');
+  assert.equal(res.instances[0].measured, true);
+  assert.equal(res.instances[0].rssBytes, 3000 * 1024);
+  assert.equal(res.totalRssBytes, 3000 * 1024);
 });

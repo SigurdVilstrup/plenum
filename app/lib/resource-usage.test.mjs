@@ -203,3 +203,29 @@ test('laneRssMap, laneUsageFor, and usageTotalSummary support lane list numbers'
   assert.equal(summary.budgetFormatted, '1 GB');
   assert.equal(summary.overBudget, false);
 });
+
+test('buildUsageViewModel renders unmeasured external Infrastructure after measured services with dashes', () => {
+  const vm = buildUsageViewModel({
+    totalRssBytes: 225 * MB,
+    budgetBytes: 8 * GB,
+    instances: [
+      { key: '__shared__', resource: 'Infrastructure', owner: '/repo', lane: null, startedBy: 'external', shared: true, external: true, measured: false, pid: null, rssBytes: null, cpuPercent: null, uptimeMs: null },
+      { key: '__run__:/wt', resource: 'run', owner: '/wt', lane: 'feat/alpha', startedBy: 'plenum', shared: false, pid: 100, rssBytes: 225 * MB, cpuPercent: 0.1, uptimeMs: 17 * 3600_000 },
+    ],
+    lanes: [{ lane: 'feat/alpha', path: '/wt', isPrimary: false, rssBytes: 225 * MB }],
+  });
+  assert.equal(vm.empty, false);
+  assert.equal(vm.instances.length, 2);
+  assert.equal(vm.instances[0].resource, 'run');
+  assert.equal(vm.instances[1].resource, 'Infrastructure');
+  assert.equal(vm.instances[1].measured, false);
+  assert.equal(vm.instances[1].memoryFormatted, '—');
+  assert.equal(vm.instances[1].cpuFormatted, '—');
+  assert.equal(vm.instances[1].uptimeFormatted, '—');
+  assert.equal(vm.instances[1].barPercent, 0);
+  assert.equal(vm.instances[1].heavy, false);
+  assert.equal(vm.instances[1].subtitle, 'shared · external');
+  assert.equal(vm.instances[1].startedByLabel, 'external');
+  assert.equal(vm.segments.length, 1);
+  assert.equal(vm.totalCpuFormatted, '0.1%');
+});
