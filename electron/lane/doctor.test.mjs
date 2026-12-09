@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { doctor, acceptManifest, appendEnvFromKey } from './doctor.mjs';
-import { loadManifest } from './manifest.mjs';
+import { doctor, acceptManifest, appendEnvFromKey, legacyResourcesMigration, migrateResources } from './doctor.mjs';
+import { loadManifest, validateResources } from './manifest.mjs';
 
 function sh(args, cwd) {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
@@ -618,6 +618,60 @@ test('appendEnvFromKey refuses unreadable lane.yaml', async () => {
     fs.mkdirSync(path.join(root, '.plenum'));
     fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), 'version: 2\nrun: npm run dev\n');
     await assert.rejects(() => appendEnvFromKey(root, 'OK_KEY'), /Can’t parse lane\.yaml/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('legacy shared + run migrates to infra → apps resources', async () => {
+  assert.equal(legacyResourcesMigration(null), null);
+  assert.equal(legacyResourcesMigration({ version: 1, run: 'x' }), null);
+  assert.equal(legacyResourcesMigration({ version: 1, shared: 'db', run: 'x', resources: { a: { run: 'a' } } }), null);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-migrate-'));
+  fs.mkdirSync(path.join(root, '.plenum'));
+  const file = path.join(root, '.plenum', 'lane.yaml');
+  fs.writeFileSync(file, [
+    '# keep me',
+    'version: 1',
+    'shared:',
+    '  run: docker compose up db --port {port.db}',
+    '  ready: [ "{port.db}" ]',
+    '  env:',
+    '    PGUSER: dev',
+    '    API_URL: from-shared',
+    'run: aspire run --port {port.web}',
+    'ready: [ "{port.web}" ]',
+    'env:',
+    '  set:',
+    '    API_URL: http://localhost:{port.web}',
+    'ports:',
+    '  offset: 100',
+    '  expose:',
+    '    web: 5173',
+    '    db: 5432',
+    '',
+  ].join('\n'));
+  try {
+    const res = await doctor(root);
+    assert.ok(res.migration);
+    assert.ok(res.findings.some((f) => /plenum doctor --migrate/.test(f)));
+
+    await migrateResources(root);
+    const text = fs.readFileSync(file, 'utf8');
+    assert.match(text, /# keep me/);
+    const m = await loadManifest(file);
+    assert.equal(m.shared, undefined);
+    assert.equal(m.run, 'aspire run --port {port.web}');
+    assert.deepEqual(m.resources.infra, {
+      run: 'docker compose up db --port {port.db}', ready: ['{port.db}'], expose: ['db'], shared: true, icon: 'plugs-connected',
+    });
+    assert.deepEqual(m.resources.apps, {
+      run: 'aspire run --port {port.web}', ready: ['{port.web}'], needs: ['infra'], expose: ['web'], icon: 'browser',
+    });
+    assert.deepEqual(m.env.set, { API_URL: 'http://localhost:{port.web}', PGUSER: 'dev' });
+    assert.deepEqual(validateResources(m), []);
+    await assert.rejects(migrateResources(root), /Nothing to migrate/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

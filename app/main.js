@@ -10124,6 +10124,8 @@ function lanePageHTML() {
       ${settingsRow('arrow-counter-clockwise', 'Teardown', 'Optional', '', `<input class="input mono" data-lane-svc-tear="${i}" value="${esc(svc.teardown || '')}" placeholder="dropdb …" aria-label="Teardown command" />`, 'Parsed today; not run automatically yet.')}`;
   }).join('');
   const resources = d.resources || [];
+  // Same rule as doctor's legacyResourcesMigration; only offered on a saved draft, since it rewrites the file.
+  const canSplit = !dirty && !resources.length && !!d.shared?.run?.trim() && !!d.run?.trim();
   const exposeNames = Object.keys(d.ports.expose || {});
   const chipField = (kind, i, chosen, label, options) => {
     const chips = chosen.map((n) => `<span class="chip"><span>${esc(n)}</span><button class="chip-x" type="button" data-chip-remove="${esc(n)}" title="Remove" aria-label="Remove ${esc(n)} from ${label}">${iconHTML('x', 'sm')}</button></span>`).join('');
@@ -10164,8 +10166,8 @@ function lanePageHTML() {
     <div class="group-head">Resources<small>When resources are declared, Start runs them instead of <span class="mono">run</span>. Lanes pick which ones they run themselves; the rest are borrowed.</small></div>
     ${problemRows ? `<div class="list res-problems">${problemRows}</div>` : ''}
     <div class="rg-box" data-lane-graph>${resourceGraphSvg(resources)}</div>
-    ${resRows ? `<div class="list res-list">${resRows}</div>` : '<div class="lane-empty">None yet — Start runs <span class="mono">run</span>. Add resources to let lanes borrow what they don’t change.</div>'}
-    <button class="btn" type="button" data-lane-add-res>${iconHTML('plus', 'sm')}Add resource</button>
+    ${resRows ? `<div class="list res-list">${resRows}</div>` : `<div class="lane-empty">None yet — Start runs <span class="mono">run</span>. Add resources to let lanes borrow what they don’t change.${canSplit ? ' Split into resources turns Infrastructure and <span class="mono">run</span> into <span class="mono">infra</span> → <span class="mono">apps</span>.' : ''}</div>`}
+    <button class="btn" type="button" data-lane-add-res>${iconHTML('plus', 'sm')}Add resource</button>${canSplit ? ` <button class="btn" type="button" data-lane-split-res title="Move shared.* into a shared infra resource and run into apps, which needs infra">${iconHTML('sliders-horizontal', 'sm')}Split into resources</button>` : ''}
     <div class="list res-protected">
       ${settingsRow('shield-check', 'Protected', 'Lends its resources?', '', protectedSel, 'Isolated: Protected runs its own stack and never lends. Shares: its running resources can serve lanes.')}
     </div>
@@ -10533,6 +10535,25 @@ function bindLane(root) {
     state.lane.draft.services.splice(Number(b.dataset.laneSvcRemove), 1);
     rerender();
   }));
+  root.querySelector('[data-lane-split-res]')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
+    if (laneDraftDirty()) {
+      toast('Save or revert your changes first', 'warn');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const board = await invoke('repo.migrateResources', state.lane.root);
+      state.repoBoards.delete(state.lane.root);
+      if (board.root === state.board?.root) applyBoard(board);
+      state.laneByRoot.delete(state.lane.root);
+      await loadLane({ force: true });
+      toast('Split into infra → apps', 'ok');
+    } catch {
+      btn.disabled = false;
+    }
+  });
   root.querySelector('[data-lane-add-res]')?.addEventListener('click', () => {
     syncLaneDraftFromDom(root);
     const list = state.lane.draft.resources;

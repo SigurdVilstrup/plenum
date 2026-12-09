@@ -29,7 +29,7 @@ import { listGhRepos } from './git/gh-repos.mjs';
 import * as supervisor from './lane/supervisor.mjs';
 import { sampleUsage } from './lane/usage.mjs';
 import * as terminal from './lane/terminal.mjs';
-import { doctor, acceptManifest, writeManifest, appendEnvFromKey } from './lane/doctor.mjs';
+import { doctor, acceptManifest, writeManifest, appendEnvFromKey, migrateResources } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
 import * as secrets from './lane/secrets.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
@@ -655,6 +655,14 @@ ipcMain.handle('repo.writeManifest', async (_e, obj, rootArg) => {
   if (!root) throw new Error('No repository open.');
   return boardCoord.withMutation(root, async () => {
     await writeRecipe(root, () => writeManifest(root, obj || {}));
+    return boardCoord.load(root);
+  });
+});
+ipcMain.handle('repo.migrateResources', async (_e, rootArg) => {
+  const root = tabRoot(rootArg);
+  if (!root) throw new Error('No repository open.');
+  return boardCoord.withMutation(root, async () => {
+    await writeRecipe(root, () => migrateResources(root));
     return boardCoord.load(root);
   });
 });

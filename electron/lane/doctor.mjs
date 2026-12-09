@@ -4,7 +4,7 @@ import path from 'node:path';
 import { git } from '../git/run.mjs';
 import { parseDirty } from '../git/board.mjs';
 import { writeManifestDir, manifestPath } from '../paths.mjs';
-import { loadManifest, dumpManifest, normalizeManifestInput, validateResources, readyProbeWarnings } from './manifest.mjs';
+import { loadManifest, dumpManifest, normalizeManifestInput, validateResources, readyProbeWarnings, sharedConfig } from './manifest.mjs';
 import { patchManifestYaml } from './manifest-patch.mjs';
 import {
   scourPortScan,
@@ -206,6 +206,12 @@ export async function doctor(repoPath) {
     existing = await loadManifest(manifestPath(root));
   } catch { /* ignore */ }
   for (const w of readyProbeWarnings(existing)) findings.push(`warning: ${w}`);
+  const migration = legacyResourcesMigration(existing);
+  if (migration) {
+    findings.push(
+      'legacy shared + run recipe → can become resources infra → apps (Settings → Lane → Split into resources, or plenum doctor --migrate)',
+    );
+  }
   let missingSecrets = [];
   const declaredSecrets = existing?.env?.from || [];
   if (declaredSecrets.length) {
@@ -282,6 +288,7 @@ export async function doctor(repoPath) {
     wiring,
     diff,
     missingSecrets,
+    migration,
     scanStats: {
       scannedFiles: scan.scannedFiles,
       totalFiles: scan.totalFiles,
@@ -340,6 +347,60 @@ function diffManifests(existing, proposed, wiring) {
     legacyLoopback,
     summary,
   };
+}
+
+/**
+ * Legacy `shared:` + `run` recipe → `resources: { infra (shared), apps needs infra }`, or null when
+ * the recipe already has resources or lacks either command. `shared:` is dropped (keeping it next to
+ * a shared resource would start infra twice); top-level `run` / `ready` stay as the fallback.
+ * Ports referenced by the shared commands go to infra's `expose`, the rest to apps'.
+ * @param {object|null} m loaded manifest
+ */
+export function legacyResourcesMigration(m) {
+  if (!m || (m.resources && Object.keys(m.resources).length)) return null;
+  const sh = sharedConfig(m);
+  const run = typeof m.run === 'string' ? m.run.trim() : '';
+  if (!sh?.run || !run) return null;
+  const portRefs = (...xs) => new Set(xs.flat().flatMap((x) => [...String(x ?? '').matchAll(/\{(?:port|url)\.([A-Za-z0-9_-]+)\}/g)].map((r) => r[1])));
+  const infraPorts = portRefs(sh.run, sh.ready, sh.stop, Object.values(sh.env));
+  const names = Object.keys(m.ports?.expose || {});
+  const infraExpose = names.filter((n) => infraPorts.has(n));
+  const appsExpose = names.filter((n) => !infraPorts.has(n));
+  const set = { ...(m.env?.set || {}) };
+  for (const [k, v] of Object.entries(sh.env)) if (!(k in set)) set[k] = v;
+  const { shared: _drop, ...rest } = m;
+  return {
+    ...rest,
+    env: { from: m.env?.from || [], copy: m.env?.copy || [], set },
+    resources: {
+      infra: {
+        run: sh.run,
+        ...(sh.ready.length ? { ready: sh.ready } : {}),
+        ...(sh.stop ? { stop: sh.stop } : {}),
+        ...(infraExpose.length ? { expose: infraExpose } : {}),
+        shared: true,
+        icon: 'plugs-connected',
+      },
+      apps: {
+        run,
+        ...(m.ready?.length ? { ready: m.ready } : {}),
+        needs: ['infra'],
+        ...(appsExpose.length ? { expose: appsExpose } : {}),
+        icon: 'browser',
+      },
+    },
+  };
+}
+
+/**
+ * Apply `legacyResourcesMigration` to `<repo>/.plenum/lane.yaml` in place (comments kept).
+ * @param {string} repoPath
+ */
+export async function migrateResources(repoPath) {
+  const root = path.resolve(repoPath);
+  const next = legacyResourcesMigration(await loadManifest(manifestPath(root)));
+  if (!next) throw new Error('Nothing to migrate: lane.yaml needs shared.run and run, and no resources yet.');
+  return writeManifest(root, next);
 }
 
 /**

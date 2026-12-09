@@ -3,7 +3,7 @@
 delete process.env.ELECTRON_RUN_AS_NODE;
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { doctor } from '../electron/lane/doctor.mjs';
+import { doctor, migrateResources } from '../electron/lane/doctor.mjs';
 import {
   up,
   down,
@@ -28,7 +28,7 @@ import { loadBoard } from '../electron/git/board.mjs';
 import { createLane, removeLane, repairLane } from '../electron/git/ops.mjs';
 
 export const USAGE = `Usage:
-  plenum doctor [path]
+  plenum doctor [--migrate] [path]
   plenum status [path]
   plenum up <lane> [--with a,b] [--force] [--wait] [path]
   plenum down <lane> [path]
@@ -91,6 +91,7 @@ export function parseArgs(argv) {
     else if (a === '--force') force = true;
     else if (a === '--wait') wait = true;
     else if (a === '--all') extras.all = true;
+    else if (a === '--migrate') extras.migrate = true;
     else if (a === '--help' || a === '-h') positional.push('help');
     else if (VALUE_FLAGS.has(a)) {
       const key = VALUE_FLAGS.get(a);
@@ -293,6 +294,7 @@ export async function main(argv = process.argv) {
   let out;
   switch (cmd) {
     case 'doctor':
+      if (parsed.migrate) await migrateResources(repoPath(rest[0]));
       out = await doctor(repoPath(rest[0]));
       break;
     case 'status': {
