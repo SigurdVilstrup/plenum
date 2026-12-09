@@ -8,6 +8,7 @@ import {
 } from './graph-columns-pref.mjs';
 import {
   defaultGraphRefPriority,
+  isLegacyDefaultGraphRefPriority,
   normalizeGraphRefPriority,
 } from './graph-ref-priority.mjs';
 import { DEFAULT_FAME_CATEGORIES, normalizeFameCategories } from './fame-categories.mjs';
@@ -15,7 +16,7 @@ import { defaultLaneRunStrip, normalizeLaneRunStrip } from './lane-run-strip-pre
 
 const TTL_MIN = 30_000;
 const TTL_MAX = 600_000;
-const PREFS_VERSION = 3;
+const PREFS_VERSION = 4;
 
 export function defaultPrefs() {
   return {
@@ -115,9 +116,13 @@ export function getPrefs(userDataDir) {
   merged.graphColumns = normalizeGraphColumns(
     legacyGraph ? defaultGraphColumns() : merged.graphColumns,
   );
-  merged.graphRefPriority = normalizeGraphRefPriority(merged.graphRefPriority);
+  // Migrate pre-v4 tags-first default pill order to the new shipping default.
+  const legacyRefPri = ver < 4 && isLegacyDefaultGraphRefPriority(raw.graphRefPriority);
+  merged.graphRefPriority = normalizeGraphRefPriority(
+    legacyRefPri ? defaultGraphRefPriority() : merged.graphRefPriority,
+  );
   merged.laneRunStrip = normalizeLaneRunStrip(merged.laneRunStrip);
-  if (legacyGraph || ver < PREFS_VERSION || !Array.isArray(raw.statsFameCategories)) {
+  if (legacyGraph || legacyRefPri || ver < PREFS_VERSION || !Array.isArray(raw.statsFameCategories)) {
     merged.version = PREFS_VERSION;
     write(merged, userDataDir);
   }

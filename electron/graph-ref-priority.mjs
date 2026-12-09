@@ -1,6 +1,16 @@
 /** Graph Branch/Tag pill priority kinds (Settings → Graph). */
 
 export const GRAPH_REF_PRIORITY_KINDS = Object.freeze([
+  'current',
+  'primary',
+  'worktree',
+  'driftedRemote',
+  'tag',
+  'local',
+  'remote',
+]);
+
+const LEGACY_DEFAULT_GRAPH_REF_PRIORITY = Object.freeze([
   'tag',
   'current',
   'driftedRemote',
@@ -20,9 +30,15 @@ export const GRAPH_REF_PRIORITY_LABELS = Object.freeze({
   remote: 'Other remotes',
 });
 
-/** Default: tags first; current is also force-pinned in visibleRefs. */
+/** Default: current, protected, other lanes, drifted remote, tags, then the rest. */
 export function defaultGraphRefPriority() {
   return [...GRAPH_REF_PRIORITY_KINDS];
+}
+
+/** True when prefs still match the pre-v4 tags-first shipping default. */
+export function isLegacyDefaultGraphRefPriority(raw) {
+  if (!Array.isArray(raw) || raw.length !== LEGACY_DEFAULT_GRAPH_REF_PRIORITY.length) return false;
+  return LEGACY_DEFAULT_GRAPH_REF_PRIORITY.every((id, i) => raw[i] === id);
 }
 
 /** Canonical ordered unique known kinds; missing appended in default order. */

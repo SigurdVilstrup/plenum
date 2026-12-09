@@ -17,18 +17,21 @@ test('maxRefsForWidth scales with column width', () => {
   assert.ok(maxRefsForWidth(900) <= 8);
 });
 
-test('normalizeGraphRefPriority fills defaults with tags first', () => {
-  assert.deepEqual(normalizeGraphRefPriority(null)[0], 'tag');
+test('normalizeGraphRefPriority fills defaults in shipping order', () => {
+  assert.deepEqual(
+    normalizeGraphRefPriority(null),
+    ['current', 'primary', 'worktree', 'driftedRemote', 'tag', 'local', 'remote'],
+  );
   assert.deepEqual(normalizeGraphRefPriority(['remote', 'tag'])[0], 'remote');
   assert.ok(normalizeGraphRefPriority(['remote', 'tag']).includes('current'));
 });
 
 test('moveGraphRefPriority swaps neighbors', () => {
   const cur = defaultGraphRefPriority();
-  const next = moveGraphRefPriority(cur, 'tag', 1);
-  assert.equal(next[0], 'current');
-  assert.equal(next[1], 'tag');
-  assert.deepEqual(moveGraphRefPriority(cur, 'tag', -1), cur);
+  const next = moveGraphRefPriority(cur, 'current', 1);
+  assert.equal(next[0], 'primary');
+  assert.equal(next[1], 'current');
+  assert.deepEqual(moveGraphRefPriority(cur, 'current', -1), cur);
 });
 
 test('pins current into visible set while honoring priority display order', () => {
@@ -40,7 +43,7 @@ test('pins current into visible set while honoring priority display order', () =
   const tagsFirst = visibleRefs(refs, {
     max: 2,
     currentBranch: 'c',
-    priority: defaultGraphRefPriority(),
+    priority: ['tag', 'current', 'driftedRemote', 'primary', 'worktree', 'local', 'remote'],
   });
   assert.deepEqual(tagsFirst.shown.map((r) => r.name), ['v1', 'c']);
   assert.equal(tagsFirst.overflow, 1);
@@ -48,7 +51,7 @@ test('pins current into visible set while honoring priority display order', () =
   const currentFirst = visibleRefs(refs, {
     max: 2,
     currentBranch: 'c',
-    priority: ['current', 'tag', 'driftedRemote', 'primary', 'worktree', 'local', 'remote'],
+    priority: defaultGraphRefPriority(),
   });
   assert.deepEqual(currentFirst.shown.map((r) => r.name), ['c', 'v1']);
   assert.equal(currentFirst.overflow, 1);
@@ -56,7 +59,7 @@ test('pins current into visible set while honoring priority display order', () =
   const tight = visibleRefs(refs, {
     max: 1,
     currentBranch: 'c',
-    priority: defaultGraphRefPriority(),
+    priority: ['tag', 'current', 'driftedRemote', 'primary', 'worktree', 'local', 'remote'],
   });
   assert.deepEqual(tight.shown.map((r) => r.name), ['c']);
   assert.equal(tight.overflow, 2);
@@ -74,10 +77,10 @@ test('does not confuse a tag or remote with the current branch of the same name'
     upstreamAhead: 1,
     priority: defaultGraphRefPriority(),
   });
-  assert.equal(shown[0].tag, true);
-  assert.equal(shown[0].driftAhead || 0, 0);
-  assert.equal(shown[1].tag, false);
-  assert.equal(shown[1].driftAhead, 1);
+  assert.equal(shown[0].tag, false);
+  assert.equal(shown[0].driftAhead, 1);
+  assert.equal(shown[1].tag, true);
+  assert.equal(shown[1].driftAhead || 0, 0);
 });
 
 test('puts drift on current tip and never invents a remote pill there', () => {
@@ -148,7 +151,7 @@ test('width-budgeted visibleRefs fits short pairs and avoids cramming long neigh
     { name: 'v0.4.15', tag: true },
   ];
   const fitBoth = visibleRefs(pair, { labelsWidth: 148, currentBranch: 'main' });
-  assert.deepEqual(fitBoth.shown.map((r) => r.name), ['v0.4.15', 'main']);
+  assert.deepEqual(fitBoth.shown.map((r) => r.name), ['main', 'v0.4.15']);
   assert.equal(fitBoth.overflow, 0);
 
   const crowded = [

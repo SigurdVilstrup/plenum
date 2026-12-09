@@ -165,16 +165,44 @@ test('graphColumns default hides sha only; sanitize order, junk, and last-on', (
   assert.equal(allOff.graphColumns.find((c) => c.id === 'commit').on, true);
 });
 
-test('graphRefPriority defaults tags-first and sanitizes junk', () => {
+test('graphRefPriority defaults current-first and sanitizes junk', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   const d = getPrefs(dir).graphRefPriority;
-  assert.equal(d[0], 'tag');
-  assert.ok(d.includes('current'));
+  assert.deepEqual(d, ['current', 'primary', 'worktree', 'driftedRemote', 'tag', 'local', 'remote']);
   const p = setPrefs({ graphRefPriority: ['remote', 'nope', 'tag', 'remote'] }, dir);
   assert.equal(p.graphRefPriority[0], 'remote');
   assert.equal(p.graphRefPriority[1], 'tag');
   assert.ok(p.graphRefPriority.includes('current'));
   assert.ok(!p.graphRefPriority.includes('nope'));
+});
+
+test('getPrefs migrates v3 default graphRefPriority to v4 while keeping custom orders', () => {
+  const legacyOrder = ['tag', 'current', 'driftedRemote', 'primary', 'worktree', 'local', 'remote'];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({
+    version: 3,
+    graphRefPriority: legacyOrder,
+  }));
+  const migrated = getPrefs(dir);
+  assert.equal(migrated.version, 4);
+  assert.deepEqual(migrated.graphRefPriority, [
+    'current', 'primary', 'worktree', 'driftedRemote', 'tag', 'local', 'remote',
+  ]);
+
+  // Explicit tags-first choice on v4 stays intact.
+  setPrefs({ graphRefPriority: legacyOrder }, dir);
+  assert.deepEqual(getPrefs(dir).graphRefPriority, legacyOrder);
+
+  // Custom pre-v4 order is preserved on migration.
+  const customOrder = ['remote', 'tag', 'current', 'driftedRemote', 'primary', 'worktree', 'local'];
+  const dirCustom = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  fs.writeFileSync(path.join(dirCustom, 'prefs.json'), JSON.stringify({
+    version: 3,
+    graphRefPriority: customOrder,
+  }));
+  const kept = getPrefs(dirCustom);
+  assert.equal(kept.version, 4);
+  assert.deepEqual(kept.graphRefPriority, customOrder);
 });
 
 test('getPrefs migrates legacy all-on and v2 no-author default graph columns once', () => {
@@ -186,7 +214,7 @@ test('getPrefs migrates legacy all-on and v2 no-author default graph columns onc
   const p = getPrefs(dir);
   assert.equal(p.graphColumns.find((c) => c.id === 'author').on, true);
   assert.equal(p.graphColumns.find((c) => c.id === 'sha').on, false);
-  assert.equal(p.version, 3);
+  assert.equal(p.version, 4);
   assert.deepEqual(p.statsFameCategories, ['ai', 'lines', 'biggest', 'fav', 'streak']);
 
   // v2 default (author+sha off) upgrades to author on; v3 explicit author-off stays off.
@@ -201,7 +229,7 @@ test('getPrefs migrates legacy all-on and v2 no-author default graph columns onc
   const p2 = getPrefs(dir2);
   assert.equal(p2.graphColumns.find((c) => c.id === 'author').on, true);
   assert.equal(p2.graphColumns.find((c) => c.id === 'sha').on, false);
-  assert.equal(p2.version, 3);
+  assert.equal(p2.version, 4);
 
   setPrefs({
     graphColumns: p2.graphColumns.map((c) => (c.id === 'author' ? { ...c, on: false } : c)),

@@ -9303,7 +9303,7 @@ const SETTINGS_PAGES = {
       <div class="group-head">Reset</div>
       <div class="list">
         ${settingsRow('arrow-counter-clockwise', 'Default columns', '', 'Branch / Tag, Graph, Author, Commit, When — SHA off', '<button class="btn" type="button" data-graph-cols-reset>Reset</button>', 'Restores the shipping column order and visibility.')}
-        ${settingsRow('arrow-counter-clockwise', 'Default Branch / Tag priority', '', 'Tags, current, drifted remote, then the rest', '<button class="btn" type="button" data-graph-ref-pri-reset>Reset</button>', 'Restores the shipping pill priority. Current still force-pins.')}
+        ${settingsRow('arrow-counter-clockwise', 'Default Branch / Tag priority', '', 'Current, protected, lane tips, drifted remote, then the rest', '<button class="btn" type="button" data-graph-ref-pri-reset>Reset</button>', 'Restores the shipping pill priority. Current still force-pins.')}
       </div>`;
   },
   accounts: () => {
