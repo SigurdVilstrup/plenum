@@ -328,14 +328,13 @@ ipcMain.handle('tabs.select', (_e, id) => {
   if (tab?.path) ensureRepoWatch(tab.path);
   return { store };
 });
-ipcMain.handle('tabs.close', async (_e, id) => {
+ipcMain.handle('tabs.close', (_e, id) => {
   const before = tabs.listTabs().tabs.find((t) => t.id === id);
   const store = tabs.closeTab(id);
   if (before?.path && !store.tabs.some((t) => t.path === before.path)) stopWatch(before.path);
   const tab = store.tabs.find((t) => t.id === store.activeId);
-  const board = tab ? await boardCoord.load(tab.path, { tier: 'local' }) : null;
   if (tab?.path) ensureRepoWatch(tab.path);
-  return { store, board };
+  return { store };
 });
 ipcMain.handle('tabs.rename', (_e, id, title, icon) => tabs.renameTab(id, title, icon));
 ipcMain.handle('tabs.setIcon', (_e, id, icon) => tabs.setIcon(id, icon));
@@ -531,7 +530,10 @@ const boardCoord = createBoardCoordinator({
   loader: loadBoard,
   onSuppress: suppressWatch,
   onRelease: releaseWatch,
-  onInvalidate: clearBoardRefCache,
+  onInvalidate: (root) => {
+    clearBoardRefCache(root);
+    supervisor.invalidateWorktreePathsCache(root);
+  },
 });
 
 ipcMain.handle('board.get', async (_e, root, opts) => {
@@ -1149,10 +1151,14 @@ ipcMain.handle('resources.usage', (_e, ...args) => withRoot((root) => sampleUsag
 ipcMain.handle('lane.plan', (_e, ...args) => withRoot((root, idx, opts) => supervisor.planLane(root, idx, {
   ...(Array.isArray(opts?.resources) ? { resources: opts.resources.map(String) } : {}),
 }), ...args));
-ipcMain.handle('lane.logSources', (_e, ...args) => withRoot((root, idx) => supervisor.laneLogSources(root, idx), ...args));
+ipcMain.handle('lane.logSources', (_e, ...args) => withRoot(async (root, idx) => {
+  const target = await supervisor.resolveTarget(root, idx);
+  return supervisor.laneLogSources(root, target);
+}, ...args));
 // Only an instance the lane uses right now can be read (the key comes from the renderer).
-ipcMain.handle('lane.instanceLogs', (_e, ...args) => withRoot((root, idx, key) => {
-  const src = supervisor.laneLogSources(root, idx);
+ipcMain.handle('lane.instanceLogs', (_e, ...args) => withRoot(async (root, idx, key) => {
+  const target = await supervisor.resolveTarget(root, idx);
+  const src = supervisor.laneLogSources(root, target);
   if (!src?.some((s) => s.key === key)) return null;
   return supervisor.readLogs(root, key);
 }, ...args));
@@ -1208,9 +1214,10 @@ ipcMain.handle('shared.logs', (_e, ...args) => withRoot((root) => supervisor.rea
 ipcMain.handle('shared.clearLogs', (_e, ...args) => withRoot((root) => supervisor.clearSharedLogs(root), ...args));
 ipcMain.handle('lane.down', (_e, ...args) => withRoot(async (root, idx, opts) => {
   const confirm = Boolean(opts?.confirm);
+  const target = await supervisor.resolveTarget(root, idx);
   const resRepo = await supervisor.startsWithResources(root);
-  if (!resRepo) terminal.markStopping(root, idx);
-  const res = await supervisor.down(root, idx, { confirm });
+  if (!resRepo) terminal.markStopping(root, target);
+  const res = await supervisor.down(root, target, { confirm });
   if (res?.needsConfirm) {
     const { trees } = await listWorktrees(root);
     const branchOf = new Map(trees.map((t) => [supervisor.canonicalPath(t.path), t.branch]));
@@ -1219,20 +1226,39 @@ ipcMain.handle('lane.down', (_e, ...args) => withRoot(async (root, idx, opts) =>
       dependents: res.dependents.map((p) => ({ path: p, name: branchOf.get(p) || path.basename(p) })),
     };
   }
-  terminal.markStopping(root, idx);
-  terminal.destroy(root, idx);
+  terminal.markStopping(root, target);
+  terminal.destroy(root, target);
   return boardCoord.load(root, { tier: 'light' });
 }, ...args));
-ipcMain.handle('lane.status', (_e, ...args) => withRoot((root, idx) => supervisor.getProc(root, idx), ...args));
-ipcMain.handle('lane.logs', (_e, ...args) => withRoot((root, idx) => supervisor.readLogs(root, idx), ...args));
-ipcMain.handle('lane.clearLogs', (_e, ...args) => withRoot((root, idx) => {
-  terminal.clear(root, idx);
-  return supervisor.clearLogs(root, idx);
+ipcMain.handle('lane.status', (_e, ...args) => withRoot(async (root, idx) => {
+  await supervisor.resolveTarget(root, idx);
+  return supervisor.getProc(root, idx);
 }, ...args));
-ipcMain.handle('term.attach', (_e, ...args) => withRoot((root, idx) => terminal.attach(root, idx), ...args));
-ipcMain.handle('term.status', (_e, ...args) => withRoot((root, idx) => terminal.status(root, idx), ...args));
-ipcMain.handle('term.write', (_e, ...args) => withRoot((root, idx, data) => terminal.write(root, idx, data), ...args));
-ipcMain.handle('term.resize', (_e, ...args) => withRoot((root, idx, cols, rows) => terminal.resize(root, idx, cols, rows), ...args));
+ipcMain.handle('lane.logs', (_e, ...args) => withRoot(async (root, idx) => {
+  const target = await supervisor.resolveTarget(root, idx);
+  return supervisor.readLogs(root, target);
+}, ...args));
+ipcMain.handle('lane.clearLogs', (_e, ...args) => withRoot(async (root, idx) => {
+  const target = await supervisor.resolveTarget(root, idx);
+  terminal.clear(root, target);
+  return supervisor.clearLogs(root, target);
+}, ...args));
+ipcMain.handle('term.attach', (_e, ...args) => withRoot(async (root, idx) => {
+  const target = await supervisor.resolveTarget(root, idx);
+  return terminal.attach(root, target);
+}, ...args));
+ipcMain.handle('term.status', (_e, ...args) => withRoot(async (root, idx) => {
+  const target = await supervisor.resolveTarget(root, idx);
+  return terminal.status(root, target);
+}, ...args));
+ipcMain.handle('term.write', (_e, ...args) => withRoot(async (root, idx, data) => {
+  const target = await supervisor.resolveTarget(root, idx);
+  return terminal.write(root, target, data);
+}, ...args));
+ipcMain.handle('term.resize', (_e, ...args) => withRoot(async (root, idx, cols, rows) => {
+  const target = await supervisor.resolveTarget(root, idx);
+  return terminal.resize(root, target, cols, rows);
+}, ...args));
 ipcMain.handle('lane.test', (_e, ...args) => withRoot(async (root, idx) => {
   try {
     await supervisor.test(root, idx);

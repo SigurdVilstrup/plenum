@@ -451,6 +451,23 @@ export function parseNumstat(text) {
   return out;
 }
 
+const UNTRACKED_LINE_CAP = 512 * 1024;
+
+async function countUntrackedLines(absPath) {
+  try {
+    const st = await fs.promises.stat(absPath);
+    if (!st.isFile() || st.size === 0 || st.size > UNTRACKED_LINE_CAP) {
+      return { added: 0, deleted: 0 };
+    }
+    const buf = await fs.promises.readFile(absPath);
+    if (buf.includes(0)) return { added: 0, deleted: 0 };
+    const raw = buf.toString('utf8');
+    return { added: raw.length ? raw.split(/\n/).length : 0, deleted: 0 };
+  } catch {
+    return { added: 0, deleted: 0 };
+  }
+}
+
 async function enrichDirtyFiles(cwd, files, { contentCounts = true } = {}) {
   if (!files.length) return files;
   let stats = new Map();
@@ -459,15 +476,10 @@ async function enrichDirtyFiles(cwd, files, { contentCounts = true } = {}) {
       stats = parseNumstat(await git(['diff', '--numstat', 'HEAD'], cwd));
     } catch { /* empty or no HEAD */ }
   }
-  return files.map((f) => {
+  return mapPool(files, 8, async (f) => {
     let s = stats.get(f.path);
     if (!s && f.code === '??' && contentCounts) {
-      try {
-        const raw = fs.readFileSync(path.join(cwd, f.path), 'utf8');
-        s = { added: raw.length ? raw.split(/\n/).length : 0, deleted: 0 };
-      } catch {
-        s = { added: 0, deleted: 0 };
-      }
+      s = await countUntrackedLines(path.join(cwd, f.path));
     }
     return { ...f, added: s?.added ?? 0, deleted: s?.deleted ?? 0 };
   });

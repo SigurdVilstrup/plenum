@@ -140,9 +140,20 @@ export function editorAvailable(e) {
   return Boolean(editorCli(e)) || e.apps.some((p) => fs.existsSync(p));
 }
 
+const OS_OPEN_CACHE_TTL_MS = 60_000;
+const editorsCache = new Map();
+const diffMergeCache = new Map();
+
+export function resetOsOpenCache() {
+  editorsCache.clear();
+  diffMergeCache.clear();
+}
+
 export function listEditors(platform = process.platform) {
+  const cached = editorsCache.get(platform);
+  if (cached && Date.now() - cached.at < OS_OPEN_CACHE_TTL_MS) return cached.value;
   const EDITORS = editorsForPlatform(platform);
-  return [
+  const out = [
     ...Object.entries(EDITORS).map(([id, e]) => ({
       id,
       label: e.label,
@@ -150,6 +161,8 @@ export function listEditors(platform = process.platform) {
     })),
     { id: 'custom', label: 'Other app…', available: true },
   ];
+  editorsCache.set(platform, { value: out, at: Date.now() });
+  return out;
 }
 
 export function fileMergeAvailable(platform = process.platform) {
@@ -168,14 +181,18 @@ export function fileMergeAvailable(platform = process.platform) {
 }
 
 export function listDiffMergeTools(platform = process.platform) {
+  const cached = diffMergeCache.get(platform);
+  if (cached && Date.now() - cached.at < OS_OPEN_CACHE_TTL_MS) return cached.value;
   const EDITORS = editorsForPlatform(platform);
-  return [
+  const out = [
     { id: 'internal', label: 'Built-in', available: true },
     { id: 'opendiff', label: 'FileMerge', available: fileMergeAvailable(platform) },
     { id: 'vscode', label: 'VS Code', available: editorAvailable(EDITORS.vscode) },
     { id: 'cursor', label: 'Cursor', available: editorAvailable(EDITORS.cursor) },
     { id: 'windsurf', label: 'Windsurf', available: editorAvailable(EDITORS.windsurf) },
   ];
+  diffMergeCache.set(platform, { value: out, at: Date.now() });
+  return out;
 }
 
 export function openCustom(tool, abs, platform = process.platform) {

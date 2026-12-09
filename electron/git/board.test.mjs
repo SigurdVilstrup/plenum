@@ -916,3 +916,30 @@ test('loadCommitChanges: merge commit diffs only against first parent', async ()
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('loadBoard: untracked binary and oversized (>512KB) files do not crash or inflate line counts', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-untracked-cap-'));
+  try {
+    git(['init', '-b', 'main'], root);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'init.txt'), 'ok\n');
+    git(['add', 'init.txt'], root);
+    git(['commit', '-m', 'init'], root);
+
+    fs.writeFileSync(path.join(root, 'small.txt'), 'one\ntwo');
+    fs.writeFileSync(path.join(root, 'binary.bin'), Buffer.from([0x61, 0x00, 0x0a, 0x62]));
+    fs.writeFileSync(path.join(root, 'huge.log'), 'x\n'.repeat(300 * 1024)); // > 512 KB
+
+    const board = await loadBoard(root, { tier: 'fast' });
+    const dirty = board.lanes[0].dirtyFiles;
+    assert.deepEqual(dirty.find((f) => f.path === 'small.txt'), {
+      path: 'small.txt', code: '??', added: 2, deleted: 0,
+    });
+    assert.equal(dirty.find((f) => f.path === 'binary.bin')?.added, 0);
+    assert.equal(dirty.find((f) => f.path === 'huge.log')?.added, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

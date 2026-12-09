@@ -357,3 +357,231 @@ test('renderLinearHistory marks only matching HEAD with target ring and keeps no
   assert.doesNotMatch(lOther.rowsEl.innerHTML, /tip-ring/);
   assert.doesNotMatch(lOther.rowsEl.innerHTML, /current-tip/);
 });
+
+test('patchGraphLaneSelection updates classes, labels, SVG, and WIP in place while preserving commit rows', async () => {
+  const { renderGraph, patchGraphLaneSelection } = await import('./graph-live.js');
+
+  function makeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+      toggle(cls, force) {
+        const on = force === undefined ? !set.has(cls) : Boolean(force);
+        if (on) set.add(cls);
+        else set.delete(cls);
+        return on;
+      },
+      contains(cls) { return set.has(cls); },
+      toString() { return [...set].join(' '); },
+    };
+  }
+
+  function makeStyle() {
+    const map = new Map();
+    return {
+      setProperty(k, v) { map.set(k, String(v)); },
+      removeProperty(k) { map.delete(k); },
+      getPropertyValue(k) { return map.get(k) || ''; },
+    };
+  }
+
+  function makeMockRows(commits) {
+    const svg = {
+      attrs: {},
+      children: [{ innerHTML: '' }, { innerHTML: '' }],
+      setAttribute(k, v) { this.attrs[k] = v; },
+      insertAdjacentHTML(pos, html) {
+        if (pos === 'afterend') rowsEl._insertedWipHTML = html;
+      },
+    };
+    let wipNode = null;
+    const commitNodes = commits.filter((c) => !c.isWIP).map((c) => {
+      const labelsEl = { innerHTML: '', dataset: {} };
+      const whenEl = {
+        textContent: String(c.when ?? ''),
+        attrs: {},
+        getAttribute(k) { return this.attrs[k] ?? null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+      };
+      return {
+        dataset: { commit: c.id, hasRefs: c.refs?.length ? '1' : '' },
+        classList: makeClassList(c.lane === 0 ? ['row', 'clickable', 'selected-lane'] : ['row', 'clickable', 'dim']),
+        style: makeStyle(),
+        querySelector(sel) {
+          if (sel === '[data-col="labels"]') return labelsEl;
+          if (sel === '[data-col="when"]') return whenEl;
+          return null;
+        },
+      };
+    });
+    const makeWipNode = (lane, count = 1) => {
+      const countEl = { textContent: String(count) };
+      const filesEl = { attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); } };
+      const node = {
+        dataset: { wipLane: String(lane) },
+        classList: makeClassList(['row', 'wip']),
+        style: makeStyle(),
+        querySelector(sel) {
+          if (sel === '.wip-count') return countEl;
+          if (sel === '.wip-files') return filesEl;
+          return null;
+        },
+        remove() { wipNode = null; },
+      };
+      return node;
+    };
+    const rowsEl = {
+      scrollTop: 42,
+      dataset: {
+        colsSig: 'labels,graph,author,commit,when',
+        labelsWidth: '220',
+        gravatar: '1',
+        historyHasMore: '0',
+      },
+      set _insertedWipHTML(html) {
+        const m = /data-wip-lane="(\d+)"/.exec(html);
+        const cnt = /class="wip-count mono">(\d+)</.exec(html);
+        wipNode = makeWipNode(m ? m[1] : '0', cnt ? Number(cnt[1]) : 0);
+      },
+      querySelector(sel) {
+        if (sel === ':scope > svg') return svg;
+        if (sel === '.row.wip') return wipNode;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '.row[data-commit]') return commitNodes;
+        return [];
+      },
+      insertAdjacentHTML(pos, html) {
+        if (pos === 'afterbegin') this._insertedWipHTML = html;
+      },
+    };
+    return {
+      rowsEl,
+      svg,
+      commitNodes,
+      getWip: () => wipNode,
+      root: {
+        clientWidth: 960,
+        querySelector(sel) { return sel === '.rows' ? rowsEl : null; },
+      },
+    };
+  }
+
+  const baseCommits = [
+    {
+      id: 'feat1',
+      parents: ['main0'],
+      lane: 1,
+      subject: 'Feature tip',
+      author: 'Ada',
+      email: 'ada@example.com',
+      when: '1m',
+      refs: [{ name: 'feat/snappy', worktree: true }],
+    },
+    {
+      id: 'main0',
+      parents: [],
+      lane: 0,
+      subject: 'Base',
+      author: 'Ada',
+      email: 'ada@example.com',
+      when: '2m',
+      refs: [{ name: 'main', primary: true }],
+    },
+  ];
+
+  // Confirm renderGraph records matching dataset keys cleanly on a simple root.
+  const seeded = { rowsEl: { innerHTML: '', scrollTop: 0, dataset: {}, querySelectorAll: () => [] } };
+  renderGraph(
+    { querySelector: () => seeded.rowsEl },
+    { commits: baseCommits, selectedLane: 0, currentBranch: 'main', currentHead: 'main0', labelsWidth: 220 },
+  );
+  assert.equal(seeded.rowsEl.dataset.colsSig, 'labels,graph,author,commit,when');
+  assert.equal(seeded.rowsEl.dataset.labelsWidth, '220');
+  assert.match(seeded.rowsEl.innerHTML, /data-commit="feat1" data-has-refs="1"/);
+
+  // Now exercise patchGraphLaneSelection across lane switches + WIP changes.
+  const dom = makeMockRows(baseCommits);
+  const featNodeBefore = dom.commitNodes[0];
+  const mainNodeBefore = dom.commitNodes[1];
+
+  const r1 = patchGraphLaneSelection(dom.root, {
+    commits: baseCommits,
+    selectedLane: 1,
+    selectedCommit: 'feat1',
+    currentBranch: 'feat/snappy',
+    currentHead: 'feat1',
+    labelsWidth: 220,
+  });
+  assert.deepEqual(r1, { patched: true, wipChanged: false });
+  assert.equal(dom.commitNodes[0], featNodeBefore);
+  assert.equal(dom.commitNodes[1], mainNodeBefore);
+  assert.ok(dom.commitNodes[0].classList.contains('selected-lane'));
+  assert.ok(dom.commitNodes[0].classList.contains('active-commit'));
+  assert.ok(dom.commitNodes[0].classList.contains('current-tip'));
+  assert.ok(dom.commitNodes[1].classList.contains('dim'));
+  assert.match(dom.commitNodes[0].querySelector('[data-col="labels"]').innerHTML, /class="ref worktree current"/);
+  assert.match(dom.svg.children[1].innerHTML, /tip-ring/);
+
+  // Insert a WIP row via fast-path patch while preserving existing commit nodes.
+  const wipCommit = {
+    id: 'wip-1',
+    isWIP: true,
+    lane: 1,
+    laneName: 'snappy',
+    dirtyCount: 3,
+    parents: ['feat1'],
+  };
+  const r2 = patchGraphLaneSelection(dom.root, {
+    commits: [wipCommit, ...baseCommits],
+    selectedLane: 1,
+    selectedCommit: 'wip-1',
+    currentBranch: 'feat/snappy',
+    currentHead: 'feat1',
+    labelsWidth: 220,
+  });
+  assert.deepEqual(r2, { patched: true, wipChanged: true });
+  assert.equal(dom.getWip()?.dataset.wipLane, '1');
+  assert.equal(dom.getWip()?.querySelector('.wip-count').textContent, '3');
+
+  // Updating WIP count in place does not recreate WIP node or report wipChanged, and refreshes title + when + cleared refs.
+  const wipBefore = dom.getWip();
+  const commitsClearedRefs = [
+    { ...wipCommit, dirtyCount: 1 },
+    { ...baseCommits[0], refs: [], when: '5m' },
+    { ...baseCommits[1], when: '6m' },
+  ];
+  const r3 = patchGraphLaneSelection(dom.root, {
+    commits: commitsClearedRefs,
+    selectedLane: 1,
+    selectedCommit: 'wip-1',
+    currentBranch: 'feat/snappy',
+    currentHead: 'feat1',
+    labelsWidth: 220,
+  });
+  assert.deepEqual(r3, { patched: true, wipChanged: false });
+  assert.equal(dom.getWip(), wipBefore);
+  assert.equal(dom.getWip()?.querySelector('.wip-count').textContent, '1');
+  assert.equal(dom.getWip()?.querySelector('.wip-files').attrs.title, '1 file');
+  assert.equal(dom.commitNodes[0].dataset.hasRefs, '');
+  assert.doesNotMatch(dom.commitNodes[0].querySelector('[data-col="labels"]').innerHTML, /class="ref/);
+  assert.equal(dom.commitNodes[0].querySelector('[data-col="when"]').textContent, '5m');
+
+  // Structural changes (columns, labelsWidth, or commit list mismatch) bail out cleanly.
+  assert.deepEqual(
+    patchGraphLaneSelection(dom.root, {
+      commits: baseCommits,
+      selectedLane: 0,
+      labelsWidth: 260,
+    }),
+    { patched: false, wipChanged: false },
+  );
+  assert.deepEqual(
+    patchGraphLaneSelection(dom.root, {
+      commits: [baseCommits[1]],
+      selectedLane: 0,
+      labelsWidth: 220,
+    }),
+    { patched: false, wipChanged: false },
+  );
+});

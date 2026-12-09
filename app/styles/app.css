@@ -333,7 +333,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 .window.app .body.is-tab-loading-soft > #changes {
   opacity: 0.52;
   pointer-events: none;
-  transition: opacity 140ms ease;
+  transition: opacity 90ms ease;
 }
 
 @keyframes changes-in {
@@ -343,6 +343,10 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 
 @media (prefers-reduced-motion: reduce) {
   .body.with-changes #changes { animation: none; }
+  .window.app .body.is-tab-loading-soft > #lane-head,
+  .window.app .body.is-tab-loading-soft > #panel,
+  .window.app .body.is-tab-loading-soft > #main,
+  .window.app .body.is-tab-loading-soft > #changes { transition: none; }
 }
 
 /* Shaped skeletons for changes/file panes (#168) — reuse #86 shimmer tokens */
@@ -839,6 +843,37 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .btn.busy::after,
+  .iconbtn.busy::after,
+  .btn-spin {
+    animation: none;
+    border-color: color-mix(in srgb, currentColor 55%, transparent);
+    border-top-color: currentColor;
+  }
+  .btn.busy::after,
+  .iconbtn.busy::after {
+    border-color: color-mix(in srgb, var(--spin) 55%, transparent);
+    border-top-color: var(--spin);
+  }
+}
+
+.sg-graph-skeleton {
+  display: flex;
+  flex-direction: column;
+  min-height: 120px;
+  justify-content: center;
+}
+
+.sheet-checking {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-subtle);
+  font-size: 12px;
 }
 
 .empty-screen {
@@ -1785,7 +1820,6 @@ button.env-link {
     transform: translateY(-100%);
     visibility: hidden;
   }
-  .spinner, .btn-spin { animation: spin 2s linear infinite !important; }
   .panel-foot .foot-update .icon.spin,
   .btn.update-act .icon.spin { animation: none !important; }
   .window.app .row.wip .who .wip-mark { animation: none !important; opacity: 0.75; }

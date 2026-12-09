@@ -1126,3 +1126,37 @@ test('resource mode injects env.from into shared:true resources and reconcile re
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('resolveTarget resolves asynchronously and invalidates cache when worktrees dir changes', async () => {
+  const { root, wt } = await fixture();
+  const wt2 = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-wt2-'));
+  fs.rmSync(wt2, { recursive: true, force: true });
+  try {
+    // Prime cache for slots 0 and 1.
+    const r0 = await supervisor.resolveTarget(root, 0);
+    const r1 = supervisor.resolveTargetSync(root, 1);
+    assert.equal(fs.realpathSync(r0), fs.realpathSync(root));
+    assert.equal(fs.realpathSync(r1), fs.realpathSync(wt));
+
+    // Add a second worktree; .git/worktrees mtime change must bust the worktree path cache automatically.
+    execFileSync('git', ['worktree', 'add', '-b', 'feat/second', wt2], { cwd: root });
+    const r2 = await supervisor.resolveTarget(root, 2);
+    assert.equal(fs.realpathSync(r2), fs.realpathSync(wt2));
+
+    // Also verify explicit invalidation after modifying worktrees stays clean.
+    supervisor.invalidateWorktreePathsCache(root);
+    const r2b = supervisor.resolveTargetSync(root, 2);
+    assert.equal(fs.realpathSync(r2b), fs.realpathSync(wt2));
+
+    // 'index:N' fallbacks must stay slot-aware and never resolve as a relative path.
+    assert.equal(fs.realpathSync(supervisor.resolveTargetSync(root, 'index:0')), fs.realpathSync(root));
+    assert.equal(supervisor.resolveTargetSync(root, 'index:99'), 'index:99');
+    assert.equal(await supervisor.resolveTarget(root, 99), 'index:99');
+    await assert.rejects(() => supervisor.down(root, 'index:99'), /lane 99 not found/);
+  } finally {
+    try { execFileSync('git', ['worktree', 'remove', '--force', wt2], { cwd: root }); } catch { /* ignore */ }
+    fs.rmSync(wt2, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+});

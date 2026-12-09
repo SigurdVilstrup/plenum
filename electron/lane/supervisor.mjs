@@ -112,10 +112,59 @@ function lockPathFor(root) {
   return `${registryPathFor(root)}.lock`;
 }
 
+const worktreePathsCache = new Map(); // absRoot -> { paths: string[], stamp: string, at: number }
+const WORKTREE_CACHE_TTL_MS = 2000;
+
+function worktreesDirStamp(root) {
+  const top = absRoot(root);
+  const dotGit = path.join(top, '.git');
+  try {
+    const st = fs.statSync(dotGit);
+    let gitDir = null;
+    if (st.isDirectory()) gitDir = dotGit;
+    else if (st.isFile()) {
+      const m = fs.readFileSync(dotGit, 'utf8').match(/gitdir:\s*(.+)/i);
+      if (m) gitDir = path.resolve(top, m[1].trim());
+    }
+    if (!gitDir) return 'unknown';
+    try {
+      return `wt:${fs.statSync(path.join(gitDir, 'worktrees')).mtimeMs}`;
+    } catch {
+      return 'wt:enoent';
+    }
+  } catch {
+    return 'unknown';
+  }
+}
+
+export function invalidateWorktreePathsCache(root) {
+  if (!root) {
+    worktreePathsCache.clear();
+    return;
+  }
+  worktreePathsCache.delete(absRoot(root));
+}
+
+function seedWorktreePathsCache(root, paths) {
+  if (!root || !Array.isArray(paths) || !paths.length) return;
+  const top = absRoot(root);
+  worktreePathsCache.set(top, {
+    paths: paths.map((p) => canonicalPath(p)),
+    stamp: worktreesDirStamp(top),
+    at: Date.now(),
+  });
+}
+
 function parseWorktreePathsSync(root) {
+  const top = absRoot(root);
+  const stamp = worktreesDirStamp(top);
+  const cached = worktreePathsCache.get(top);
+  if (cached && stamp !== 'unknown' && cached.stamp === stamp && Date.now() - cached.at < WORKTREE_CACHE_TTL_MS) {
+    return cached.paths;
+  }
   try {
     const out = execFileSync('git', ['worktree', 'list', '--porcelain'], {
-      cwd: absRoot(root),
+      cwd: top,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -132,6 +181,9 @@ function parseWorktreePathsSync(root) {
       else if ((line === 'prunable' || line.startsWith('prunable ')) && cur) cur.prunable = true;
     }
     flush();
+    if (trees.length) {
+      worktreePathsCache.set(top, { paths: trees, stamp, at: Date.now() });
+    }
     return trees;
   } catch {
     return [];
@@ -142,8 +194,16 @@ function parseWorktreePathsSync(root) {
 export function resolveTargetSync(root, target) {
   if (target === 'shared') return 'shared';
   if (isInstanceTarget(target)) return normInstanceKey(target);
-  if (typeof target === 'string' && !/^\d+$/.test(target.trim())) {
-    return canonicalPath(target);
+  if (typeof target === 'string') {
+    const idxMatch = /^index:(\d+)$/.exec(target.trim());
+    if (idxMatch) {
+      const idx = Number(idxMatch[1]);
+      const trees = parseWorktreePathsSync(root);
+      return trees[idx] || `index:${idx}`;
+    }
+    if (!/^\d+$/.test(target.trim())) {
+      return canonicalPath(target);
+    }
   }
   const idx = Number(target);
   if (!Number.isInteger(idx) || idx < 0) {
@@ -152,6 +212,39 @@ export function resolveTargetSync(root, target) {
   const trees = parseWorktreePathsSync(root);
   if (trees[idx]) return trees[idx];
   return `index:${idx}`;
+}
+
+/** Resolve numeric index, canonical path, or `'shared'` asynchronously without blocking the event loop. */
+export async function resolveTarget(root, target) {
+  if (target === 'shared') return 'shared';
+  if (isInstanceTarget(target)) return normInstanceKey(target);
+  if (typeof target === 'string') {
+    const idxMatch = /^index:(\d+)$/.exec(target.trim());
+    if (idxMatch) {
+      const idx = Number(idxMatch[1]);
+      const trees = parseWorktreePathsSync(root);
+      return trees[idx] || `index:${idx}`;
+    }
+    if (!/^\d+$/.test(target.trim())) {
+      return canonicalPath(target);
+    }
+  }
+  const idx = Number(target);
+  if (!Number.isInteger(idx) || idx < 0) {
+    throw new Error(`invalid lane target: ${target}`);
+  }
+  const top = absRoot(root);
+  const stamp = worktreesDirStamp(top);
+  const cached = worktreePathsCache.get(top);
+  if (cached && stamp !== 'unknown' && cached.stamp === stamp && Date.now() - cached.at < WORKTREE_CACHE_TTL_MS) {
+    return cached.paths[idx] ?? `index:${idx}`;
+  }
+  try {
+    const { paths } = await resolveLanes(top);
+    return paths[idx] ?? `index:${idx}`;
+  } catch {
+    return `index:${idx}`;
+  }
 }
 
 /** Per-lane or shared run log path (keyed by canonical worktree path hash). */
@@ -565,10 +658,19 @@ async function resolveLaneTarget(root, laneOrPath) {
   if (laneOrPath === 'shared') {
     return { top, trees, paths, laneIndex: 'shared', cwd: top, isPrimary: false };
   }
-  if (typeof laneOrPath === 'string' && !/^\d+$/.test(laneOrPath.trim())) {
-    const wt = canonicalPath(laneOrPath);
-    const idx = trees.findIndex((t) => canonicalPath(t.path) === wt);
-    return { top, trees, paths, laneIndex: idx >= 0 ? idx : null, cwd: wt, isPrimary: idx === 0 };
+  if (typeof laneOrPath === 'string') {
+    const idxMatch = /^index:(\d+)$/.exec(laneOrPath.trim());
+    if (idxMatch) {
+      const idx = Number(idxMatch[1]);
+      const cwd = paths[idx];
+      if (!cwd) throw new Error(`lane ${idx} not found`);
+      return { top, trees, paths, laneIndex: idx, cwd: canonicalPath(cwd), isPrimary: idx === 0 };
+    }
+    if (!/^\d+$/.test(laneOrPath.trim())) {
+      const wt = canonicalPath(laneOrPath);
+      const idx = trees.findIndex((t) => canonicalPath(t.path) === wt);
+      return { top, trees, paths, laneIndex: idx >= 0 ? idx : null, cwd: wt, isPrimary: idx === 0 };
+    }
   }
   const idx = Number(laneOrPath);
   const cwd = paths[idx];
@@ -580,7 +682,9 @@ async function resolveLanes(root) {
   const { trees } = await listWorktrees(root);
   if (!trees.length) throw new Error(`${path.resolve(root)} is not a git repository.`);
   const canonicalTrees = trees.map((t) => ({ ...t, path: canonicalPath(t.path) }));
-  return { top: canonicalTrees[0].path, trees: canonicalTrees, paths: canonicalTrees.map((t) => t.path) };
+  const paths = canonicalTrees.map((t) => t.path);
+  seedWorktreePathsCache(canonicalTrees[0].path, paths);
+  return { top: canonicalTrees[0].path, trees: canonicalTrees, paths };
 }
 
 /**
@@ -1014,6 +1118,7 @@ export async function syncBoardSlots(root, trees, manifest) {
   if (!Array.isArray(trees) || !trees.length) return map;
 
   const canonicalTrees = trees.map((t) => ({ ...t, path: canonicalPath(t.path) }));
+  seedWorktreePathsCache(top, canonicalTrees.map((t) => t.path));
   const preparedPaths = [];
   for (let i = 0; i < canonicalTrees.length; i += 1) {
     const wt = canonicalTrees[i].path;
@@ -1179,14 +1284,17 @@ export function hasOtherRunningLane(top, targetPathOrIndex) {
   return false;
 }
 
+let cachedSelfPgid;
 function selfPgid() {
+  if (cachedSelfPgid !== undefined) return cachedSelfPgid;
   try {
     const out = spawnSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' });
     const n = Number(String(out.stdout || '').trim());
-    return Number.isFinite(n) && n > 1 ? n : null;
+    cachedSelfPgid = Number.isFinite(n) && n > 1 ? n : null;
   } catch {
-    return null;
+    cachedSelfPgid = null;
   }
+  return cachedSelfPgid;
 }
 
 /** Collect a root PID and all descendant PIDs from a parent-to-children map. */

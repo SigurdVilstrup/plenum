@@ -1,5 +1,5 @@
 import './lib/icons.js';
-import { renderGraph, renderLinearHistory } from './lib/graph-live.js';
+import { renderGraph, renderLinearHistory, patchGraphLaneSelection } from './lib/graph-live.js';
 import { authorshipPillHTML } from './lib/authorship-pill.js';
 import { authorshipBadgeLegendHTML, aiToolPillIconHTML } from './lib/ai-tool-badge.js';
 import {
@@ -208,6 +208,7 @@ const state = {
   accounts: null,
   secrets: { root: null, loading: false, data: null, error: null, editingKey: null },
   repoBoards: new Map(),
+  repoBoardErrors: new Map(),
   setup: null,
   /** Settings → Lane: live .plenum/lane.yaml editor (keyed by board.root). */
   lane: null,
@@ -429,7 +430,7 @@ function syncGraphColumnChrome(graphEl = el.graph, {
   if (remount && graphEl === el.graph) layout.remountGraphCols();
 }
 
-function paintBoardGraph() {
+function paintBoardGraph({ laneSwitch = false } = {}) {
   if (!state.board || !el.graph) return;
   const cols = graphColumnPrefs();
   const head = el.graph.querySelector('.graph-cols');
@@ -437,7 +438,9 @@ function paintBoardGraph() {
   // (e.g. hide SHA → titles sat on the wrong tracks).
   const needHeaders = !headersMatchColumns(head, cols) || graphColumnsSig(cols) !== lastGraphColsSig;
   lastGraphColsSig = graphColumnsSig(cols);
-  syncGraphColumnChrome(el.graph, { remount: needHeaders, headers: needHeaders, measure: false });
+  if (needHeaders || !laneSwitch) {
+    syncGraphColumnChrome(el.graph, { remount: needHeaders, headers: needHeaders, measure: false });
+  }
   const selectedCommit = state.changes?.kind === 'commit'
     ? state.changes.sha
     : state.changes?.kind === 'wip'
@@ -451,7 +454,7 @@ function paintBoardGraph() {
     || 148;
   // #184: WIP row only for the selected dirty lane; others keep dirty counts in the rail.
   const commits = (state.board.commits || []).filter((c) => !c.isWIP || c.lane === state.selectedLane);
-  renderGraph(el.graph, {
+  const graphOpts = {
     commits,
     selectedLane: state.selectedLane,
     selectedCommit,
@@ -466,7 +469,16 @@ function paintBoardGraph() {
     gravatar: state.prefs.gravatar !== false,
     columns: cols,
     historyHasMore: !!state.board.historyHasMore,
-  });
+  };
+  const fast = !needHeaders && patchGraphLaneSelection(el.graph, graphOpts);
+  if (fast?.patched) {
+    if (fast.wipChanged) {
+      layout.refresh();
+      bindWipCommitFields();
+    }
+    return;
+  }
+  renderGraph(el.graph, graphOpts);
   // Remeasure SVG left when a flex column sits before Graph — keep header/handles.
   syncGraphColumnChrome(el.graph, { remount: false, headers: false, measure: true });
   // Guarantee header cells still match row cells after paint.
@@ -554,14 +566,14 @@ async function setPref(partial, render = true) {
       if (resourcesView.data && resourcesView.root === state.board.root) {
         state.laneUsageByRoot.set(state.board.root, resourcesView.data);
       }
-      loadBoardUsage(state.board.root);
+      loadBoardUsage(state.board.root, { force: true });
     } else if (!partial.showLaneResources) {
       state.laneUsageByRoot.clear();
     }
     if (!state.settings.open && state.board) paintPanel();
   }
   if ('resourcesBudgetBytes' in partial) {
-    if (state.prefs.showLaneResources && state.board?.root) loadBoardUsage(state.board.root);
+    if (state.prefs.showLaneResources && state.board?.root) loadBoardUsage(state.board.root, { force: true });
     if (isResourcesPageVisible()) loadResourcesUsage();
   }
   if (!render) return;
@@ -877,7 +889,7 @@ function toast(msg, kind = '', {
 }
 
 let loadingTimer = null;
-const LOADING_SOFT_DELAY_MS = 180;
+const LOADING_SOFT_DELAY_MS = 85;
 function setLoading(on, title = 'Opening repository…', path = '', { immediate = false, soft = false } = {}) {
   state.loading = on;
   clearTimeout(loadingTimer);
@@ -1245,17 +1257,43 @@ function hideFilePaneDom() {
   el.body.classList.remove('with-file-pane');
 }
 
+const IMMUTABLE_CACHE_MAX = 24;
+const commitChangesLru = new Map();
+const immutableFileLru = new Map();
+
+function lruGet(map, key) {
+  if (!key || !map.has(key)) return null;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+function lruSet(map, key, val, max = IMMUTABLE_CACHE_MAX) {
+  if (!key || val == null) return;
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 /** Park live view into `laneViews` and restore the next lane's parked chrome. */
 function setSelectedLane(index, { reveal = false, clearResourceFocus = true } = {}) {
   const next = Number(index);
   if (!Number.isFinite(next)) return false;
+  const wasWip = state.changes?.kind === 'wip';
   const changed = switchLaneView(state, next);
   if (changed) {
     state.changesPaintKey = '';
     state.changesTreePaintKey = '';
     state.changesCache = null;
-    // Always blank chrome first so the previous lane's tree/draft never flashes.
-    hideChangesDom();
+    // Keep #changes mounted when switching between dirty lanes in WIP mode to avoid slide-in flash;
+    // always close #file-stage so the prior lane's diff never lingers.
+    const stayWipMounted = wasWip && state.changes?.kind === 'wip' && Boolean(laneByIndex(next)?.dirty);
+    if (!stayWipMounted) hideChangesDom();
     hideFilePaneDom();
   }
   if (clearResourceFocus) {
@@ -1647,6 +1685,8 @@ function pin(...args) {
 }
 
 async function warmRefresh(id) {
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (state.loading || (state.store.activeId && state.opsByTab.has(state.store.activeId))) return;
   const e = state.warmTabs.get(id);
   if (!e || e.frozen || wipQueue.hasPendingTab(id)) return;
   if (shouldFreeze(e.leftAt, Date.now(), state.warmTtlMs)) {
@@ -1738,7 +1778,9 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
       syncReconcileState(board.root);
     }
     if (state.prefs.showLaneResources && !state.settings.open) {
-      loadBoardUsage(board.root);
+      const prevRunning = (prev?.lanes || []).filter((l) => l.running).length;
+      const nextRunning = (board.lanes || []).filter((l) => l.running).length;
+      loadBoardUsage(board.root, { force: !prev || prev.root !== board.root || prevRunning !== nextRunning || tabSwitch });
     }
     const tabId = state.store.activeId;
     const root = board.root;
@@ -1796,7 +1838,7 @@ function followSelectedLane() {
   });
 }
 
-function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
+function paintInner({ skipGraph = false, skipFilePane = false, laneSwitch = false } = {}) {
   syncResourcesPolling();
   paintTabs();
   const overviewOpen = state.branchOverview.open;
@@ -1910,13 +1952,13 @@ function paintInner({ skipGraph = false, skipFilePane = false } = {}) {
   }
   paintPanel();
   paintHeader();
-  if (!skipGraph || !el.graph?.querySelector('.rows .row')) paintBoardGraph();
+  if (!skipGraph || !el.graph?.querySelector('.rows .row')) paintBoardGraph({ laneSwitch });
   followSelectedLane();
   if (state.changes) paintChanges({ skipFilePane });
   else if (!el.changes.hidden || !el.fileStage.hidden) closeChanges();
   // Drawer picks its own lane via the header select — do not snap to board selection.
-  if (state.runLog) paintRunLog().catch(() => {});
-  else if (el.runLog && !el.runLog.hidden) closeRunLog();
+  if (state.runLog && !laneSwitch) paintRunLog().catch(() => {});
+  else if (!state.runLog && el.runLog && !el.runLog.hidden) closeRunLog();
   const op = state.opsByTab.get(state.store.activeId);
   if (op?.act) setActionBusy(op.act, true);
 }
@@ -2546,7 +2588,6 @@ async function closeTab(tab) {
   try {
     const wasActive = tab.id === state.store.activeId;
     if (wasActive) {
-      snapshotWarm(tab.id);
       state.switchSeq += 1;
       state.loadError = null;
     }
@@ -2587,24 +2628,55 @@ async function closeTab(tab) {
       return;
     }
     const nextId = res.store.activeId;
+    const nextTab = nextId ? res.store.tabs.find((t) => t.id === nextId) : null;
     const warm = nextId ? state.warmTabs.get(nextId) : null;
-    if (warm?.board) {
+    state.busy = Boolean(nextId && state.opsByTab.has(nextId));
+    if (!nextTab) {
+      resetViewChrome();
+      state.board = null;
+      setLoading(false);
+      paint();
+      if (state.settings.open) syncSettingsAfterTabSwitch();
+    } else if (warm?.board) {
       restoreViewChrome(warm);
       if (warm.timerId) { clearInterval(warm.timerId); warm.timerId = null; }
       applyBoard(warm.board, { selectLane: warm.selectedLane, tabSwitch: true });
-      refresh().catch(() => {});
-    } else if (res.board) {
-      resetViewChrome();
-      applyBoard(res.board, { selectLane: res.board.lanes[1]?.index ?? 0 });
-      if (res.board.root) {
-        triggerBackgroundFetch(nextId, res.board.root, nonWipSeqByTab.get(nextId) || 0, { checkOrigin: true, force: true });
+      if (state.settings.open) syncSettingsAfterTabSwitch();
+      if (warm.frozen) {
+        warm.frozen = false;
+        warm.leftAt = Date.now();
+        await refresh();
+      } else {
+        refresh().catch(() => {});
       }
     } else {
-      resetViewChrome();
+      const seq = state.switchSeq;
+      resetViewChrome({ preserveDom: el.loading.hidden });
       state.board = null;
-      paint();
+      setLoading(true, 'Opening repository…', nextTab.path || '', { soft: true });
+      paintTabs();
+      if (state.settings.open) syncSettingsAfterTabSwitch({ afterSelect: false });
+      try {
+        const board = await invoke('board.get', nextTab.path, { historyLimit: state.historyLimit || 120, tier: 'local' });
+        if (seq !== state.switchSeq || state.store.activeId !== nextId) return;
+        setLoading(false);
+        applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0, tabSwitch: true });
+        if (state.settings.open) syncSettingsAfterTabSwitch();
+        if (board?.root) {
+          triggerBackgroundFetch(nextId, board.root, nonWipSeqByTab.get(nextId) || 0, { checkOrigin: true, force: true });
+        }
+      } catch (e) {
+        if (seq !== state.switchSeq || state.store.activeId !== nextId) return;
+        state.board = null;
+        state.loadError = {
+          message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
+          path: nextTab.path || '',
+        };
+        setLoading(false);
+        paint();
+        if (state.settings.open) syncSettingsAfterTabSwitch();
+      }
     }
-    if (state.settings.open) syncSettingsAfterTabSwitch();
   } finally {
     closingTabIds.delete(tab.id);
   }
@@ -3641,6 +3713,11 @@ function paintPanel() {
   const activeFilter = document.activeElement?.matches?.('[data-branch-filter]')
     ? { start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
     : null;
+  const prevPanelScroll = el.panel.querySelector('.panel-scroll')?.scrollTop || 0;
+  const prevSectionScroll = new Map();
+  el.panel.querySelectorAll('[data-section]').forEach((sec) => {
+    if (sec.dataset.section) prevSectionScroll.set(sec.dataset.section, sec.scrollTop || 0);
+  });
   closeSelectMenus();
   el.panel.innerHTML = `<div class="panel-scroll">${html}</div>${panelUsageFootHTML(b)}${panelFootHTML()}`;
   if (activeFilter) {
@@ -3657,8 +3734,9 @@ function paintPanel() {
   bindUpdateAct(el.panel);
   el.panel.querySelectorAll('[data-lane]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      setSelectedLane(Number(btn.dataset.lane), { reveal: true });
-      paint();
+      if (setSelectedLane(Number(btn.dataset.lane), { reveal: true })) {
+        paint({ laneSwitch: true });
+      }
     });
     btn.addEventListener('contextmenu', (e) => {
       if (e.target.closest('[data-act]')) return;
@@ -3818,6 +3896,12 @@ function paintPanel() {
   });
   layout.remountRails();
   layoutPanelSections(el.panel, panelSectionHeights());
+  const nextPanelScroll = el.panel.querySelector('.panel-scroll');
+  if (nextPanelScroll && prevPanelScroll) nextPanelScroll.scrollTop = prevPanelScroll;
+  el.panel.querySelectorAll('[data-section]').forEach((sec) => {
+    const prev = prevSectionScroll.get(sec.dataset.section);
+    if (prev) sec.scrollTop = prev;
+  });
   // The Lanes section has a fixed height: keep the selected lane's strip in view after a selection,
   // a settled change, or while a notice / the load state shows. When the load state first appears,
   // start from the top so the Infrastructure root isn't clipped.
@@ -5151,34 +5235,46 @@ function openPortInUseSheet(lane, info) {
 const laneHasResources = (lane) => !lane?.isPrimary && Boolean(state.board?.manifestSummary?.resourcesValid);
 
 async function runUp(lane, { force = false } = {}) {
-  // First Start with no saved selection asks which resources the lane changes; later Starts reuse it.
-  if (laneHasResources(lane)) {
-    const plan = await api.invoke('lane.plan', ...pin(lane.index)).catch(() => null);
-    if (plan && !plan.problems?.length && plan.owned == null) {
-      openStartGuide(lane, { force, plan });
-      return;
-    }
-  }
-  if (!force) {
-    try {
-      const rows = await invoke('submodule.status', ...pin(lane.index));
-      const uninitialized = (rows || []).filter((r) => r.uninitialized);
-      const dirty = (rows || []).filter((r) => r.dirty);
-      if (uninitialized.length) {
-        openSubmoduleStartSheet(lane, { kind: 'block', rows: uninitialized });
-        return;
-      }
-      if (dirty.length) {
-        openSubmoduleStartSheet(lane, { kind: 'warn', rows: dirty });
-        return;
-      }
-    } catch { /* no submodule status */ }
-  }
-  const tabId = beginOp('up');
+  const tabId = beginOp('up', lane.name);
   if (!tabId) return;
   const root = state.board?.root;
   const hadBaseline = Boolean(state.board?.resourceTree?.baseline);
+  let handoff = false;
   try {
+    // First Start with no saved selection asks which resources the lane changes; later Starts reuse it.
+    if (laneHasResources(lane)) {
+      setOpProgress('up', 'Checking…');
+      const plan = await api.invoke('lane.plan', ...pin(lane.index)).catch(() => null);
+      if (state.store.activeId !== tabId || state.board?.root !== root) return;
+      if (plan && !plan.problems?.length && plan.owned == null) {
+        handoff = true;
+        endOp(tabId, 'up');
+        openStartGuide(lane, { force, plan });
+        return;
+      }
+    }
+    if (!force) {
+      setOpProgress('up', 'Checking submodules…');
+      try {
+        const rows = await invoke('submodule.status', ...pin(lane.index));
+        if (state.store.activeId !== tabId || state.board?.root !== root) return;
+        const uninitialized = (rows || []).filter((r) => r.uninitialized);
+        const dirty = (rows || []).filter((r) => r.dirty);
+        if (uninitialized.length) {
+          handoff = true;
+          endOp(tabId, 'up');
+          openSubmoduleStartSheet(lane, { kind: 'block', rows: uninitialized });
+          return;
+        }
+        if (dirty.length) {
+          handoff = true;
+          endOp(tabId, 'up');
+          openSubmoduleStartSheet(lane, { kind: 'warn', rows: dirty });
+          return;
+        }
+      } catch { /* no submodule status */ }
+    }
+    setOpProgress('up', 'Starting…');
     const res = await invoke('lane.up', ...pin(lane.index, force ? { force: true } : undefined));
     if (res?.unprepared) {
       if (state.store.activeId === tabId) {
@@ -5235,7 +5331,7 @@ async function runUp(lane, { force = false } = {}) {
       if (state.store.activeId === tabId) { openRunLog(lane.index); paint(); }
     }
   } finally {
-    endOp(tabId, 'up');
+    if (!handoff) endOp(tabId, 'up');
   }
 }
 
@@ -5244,13 +5340,41 @@ async function runUp(lane, { force = false } = {}) {
  * port and source per row, the dependency graph beside it. Start saves the selection, then starts.
  */
 async function openStartGuide(lane, { force = false, plan = null } = {}) {
+  const tabId = state.store.activeId;
   const root = state.board?.root;
+  const liveInit = Boolean(laneByIndex(lane.index)?.running);
+  openSheet(`
+    <form class="modal start-guide" role="dialog" aria-labelledby="sg-title">
+      <div class="eyebrow">${iconHTML('sliders-horizontal', 'sm')}Resources · ${esc(lane.name)}</div>
+      <h1 id="sg-title">What will you change in this lane?</h1>
+      <p>Checked resources run here, from this lane’s code. The rest are borrowed from an instance that is already running or that Plenum starts once for every lane.</p>
+      <div class="sg-body">
+        <div class="list sg-list" data-sg-rows aria-busy="true">
+          <div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div><div class="sk h14 w80"></div></div>
+        </div>
+        <div class="rg-box sg-graph sg-graph-skeleton" aria-hidden="true">
+          <div class="pane-skeleton"><div class="sk h14 w60"></div><div class="sk h14 w80"></div><div class="sk h14 w40"></div></div>
+        </div>
+      </div>
+      <div class="sg-foot">
+        <p class="sg-preview is-pending" data-sg-preview aria-live="polite">Loading resource plan…</p>
+        <p class="sg-note" data-sg-note hidden></p>
+        <div class="row-end">
+          <button class="btn" type="button" data-close>Cancel</button>
+          <button class="btn primary" type="submit" data-sg-start disabled>${iconHTML(liveInit ? 'check-circle' : 'play', 'sm')}${liveInit ? 'Apply' : 'Start'}</button>
+        </div>
+      </div>
+    </form>`);
+  const mySeq = sheetSeq;
+  const form = el.sheetLayer.querySelector('form.start-guide');
   const [res, saved] = await Promise.all([
     invoke('repo.getManifest', root).catch(() => null),
     plan ? Promise.resolve(plan) : api.invoke('lane.plan', ...pin(lane.index)).catch(() => null),
   ]);
+  if (mySeq !== sheetSeq || !form?.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
   const resources = res?.manifest?.resources;
   if (!resources) {
+    closeSheet();
     // invoke already toasted a thrown read; a read that came back without resources is said here.
     if (res) toast(res.error ? `Could not read .plenum/lane.yaml: ${res.error}` : 'Could not read the resources in .plenum/lane.yaml', 'bad');
     return;
@@ -5269,29 +5393,16 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
         <div class="name">${esc(r.name)}<small data-sg-line></small></div>
         <span class="mono sg-port" data-sg-port></span>
       </label>`).join('');
-  openSheet(`
-    <form class="modal start-guide" role="dialog" aria-labelledby="sg-title">
-      <div class="eyebrow">${iconHTML('sliders-horizontal', 'sm')}Resources · ${esc(lane.name)}</div>
-      <h1 id="sg-title">What will you change in this lane?</h1>
-      <p>Checked resources run here, from this lane’s code. The rest are borrowed from an instance that is already running or that Plenum starts once for every lane.</p>
-      <div class="sg-body">
-        <div class="list sg-list" data-sg-rows>${rowsHTML}</div>
-        <div class="rg-box sg-graph">${resourceGraphSvg(resourcesToDraft(resources))}</div>
-      </div>
-      <div class="sg-foot">
-        <p class="sg-preview" data-sg-preview aria-live="polite"></p>
-        <p class="sg-note" data-sg-note hidden></p>
-        <div class="row-end">
-          <button class="btn" type="button" data-close>Cancel</button>
-          <button class="btn primary" type="submit" data-sg-start>${iconHTML(live ? 'check-circle' : 'play', 'sm')}${live ? 'Apply' : 'Start'}</button>
-        </div>
-      </div>
-    </form>`);
-  const form = el.sheetLayer.querySelector('form.start-guide');
   const rowsEl = form.querySelector('[data-sg-rows]');
+  const graphBox = form.querySelector('.sg-graph');
   const previewEl = form.querySelector('[data-sg-preview]');
   const noteEl = form.querySelector('[data-sg-note]');
   const startBtn = form.querySelector('[data-sg-start]');
+  rowsEl.removeAttribute('aria-busy');
+  rowsEl.innerHTML = rowsHTML;
+  graphBox.classList.remove('sg-graph-skeleton');
+  graphBox.removeAttribute('aria-hidden');
+  graphBox.innerHTML = resourceGraphSvg(resourcesToDraft(resources));
   const graphSvg = form.querySelector('.sg-graph svg');
   if (graphSvg) graphSvg.style.maxWidth = `${graphSvg.getAttribute('width')}px`;
   const paintGuide = () => {
@@ -5573,7 +5684,10 @@ async function runConflictable(channel, lane, extra, act, okMsg) {
   }
 }
 
+let sheetSeq = 0;
+
 function openSheet(html) {
+  sheetSeq += 1;
   closeSelectMenus();
   el.sheetLayer.innerHTML = html;
   el.sheetLayer.classList.add('open');
@@ -5587,6 +5701,7 @@ function openSheet(html) {
 }
 
 function closeSheet() {
+  sheetSeq += 1;
   closeSelectMenus();
   el.sheetLayer.classList.remove('open');
   el.sheetLayer.innerHTML = '';
@@ -5835,39 +5950,16 @@ async function captureFeedbackPreview(target) {
 }
 
 async function openFeedbackSheet(seed = {}) {
-  const email = await ensureFeedbackIdentity();
-  let ghAvailable = false;
-  try { ghAvailable = !!(await invoke('feedback.ghAvailable')); } catch { ghAvailable = false; }
   const target = seed.target || null;
   const comment = seed.comment ?? '';
-  const creditOn = !!seed.credit && !!email;
-  // Prefer the signed-in `gh` path whenever the CLI is on disk; hide the relay option.
-  const viaGh = ghAvailable;
-  // Include screenshot defaults on; seed/draft can turn it off.
   const includeScreenshot = seed.includeScreenshot !== false;
   const chip = target?.label
     ? `<span class="feedback-target-chip">${esc(target.label)}</span>`
     : `<span class="feedback-target-chip muted">No element selected</span>`;
   const previewSrc = includeScreenshot ? (seed.pngBase64 || feedbackPreviewPng) : null;
-  const creditLabel = email
-    ? `<strong>Credit me</strong> (${esc(email)}). We may ask follow-up questions.`
-    : `<strong>Credit me</strong>. We may ask follow-up questions.`;
-  const creditHint = email
-    ? ''
-    : `<p class="feedback-credit-hint">Add an email in Settings → Accounts first.</p>`;
-  // Credit me is for relay identity only — via gh the issue already posts as you (#140).
-  const creditBlock = viaGh
-    ? ''
-    : `<div class="feedback-credit">
-        <label class="feedback-credit-row">
-          <input type="checkbox" name="credit" ${creditOn ? 'checked' : ''} ${email ? '' : 'disabled'} />
-          <span>${creditLabel}</span>
-        </label>
-        ${creditHint}
-      </div>`;
-  const pathNote = viaGh
-    ? `<p class="feedback-credit-hint">Posts as you with your GitHub CLI (<code>gh</code>).${includeScreenshot ? ` The screenshot stays on ${MACHINE}.` : ''}</p>`
-    : '';
+  let email = state.identity?.global?.email || '';
+  let ghAvailable = Boolean(seed.viaGh);
+  let metaSettled = false;
   const previewBlock = includeScreenshot
     ? `<div class="feedback-preview">
         <span>Screenshot</span>
@@ -5880,7 +5972,7 @@ async function openFeedbackSheet(seed = {}) {
       </div>`
     : '';
   openSheet(`
-    <form class="modal feedback-modal" role="dialog" aria-labelledby="feedback-title" data-feedback-ignore data-via="${viaGh ? 'gh' : 'relay'}">
+    <form class="modal feedback-modal" role="dialog" aria-labelledby="feedback-title" data-feedback-ignore data-via="${ghAvailable ? 'gh' : 'relay'}">
       <div class="eyebrow">${iconHTML('pencil-simple', 'sm')}Feedback</div>
       <h1 id="feedback-title">What’s broken?</h1>
       <label class="field">Comment<textarea name="comment" rows="6" required autofocus placeholder="What happened?">${esc(comment)}</textarea></label>
@@ -5892,7 +5984,7 @@ async function openFeedbackSheet(seed = {}) {
           ${target ? '<button class="btn" type="button" data-clear-target>Clear</button>' : ''}
         </div>
       </div>
-      ${creditBlock}
+      <div data-feedback-credit-slot></div>
       <div class="feedback-shot">
         <label class="feedback-credit-row">
           <input type="checkbox" name="includeScreenshot" ${includeScreenshot ? 'checked' : ''} />
@@ -5900,18 +5992,62 @@ async function openFeedbackSheet(seed = {}) {
         </label>
       </div>
       ${previewBlock}
-      ${pathNote}
+      <p class="feedback-credit-hint" data-feedback-path-note>${ghAvailable
+        ? `Posts as you with your GitHub CLI (<code>gh</code>).${includeScreenshot ? ` The screenshot stays on ${MACHINE}.` : ''}`
+        : 'Checking GitHub CLI…'}</p>
       <p class="feedback-warn">${iconHTML('warning-circle', 'sm')}<span>Opens a public GitHub issue on <code>SigurdVilstrup/plenum</code>. Your <code>repoPath</code> stays on ${MACHINE}.</span></p>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel <kbd>esc</kbd></button>
         <button class="btn primary" type="submit" data-feedback-send>Send feedback <kbd>${MOD}↩</kbd></button>
       </div>
     </form>`);
+  const mySeq = sheetSeq;
   const form = el.sheetLayer.querySelector('form');
   const ta = form.querySelector('[name=comment]');
-  const credit = form.querySelector('[name=credit]');
+  const creditSlot = form.querySelector('[data-feedback-credit-slot]');
+  const pathNoteEl = form.querySelector('[data-feedback-path-note]');
   const shotToggle = form.querySelector('[name=includeScreenshot]');
   const sendBtn = form.querySelector('[data-feedback-send]');
+  const getCreditInput = () => form.querySelector('[name=credit]');
+
+  const renderMeta = () => {
+    if (!form.isConnected || mySeq !== sheetSeq) return;
+    const sending = form.dataset.sending === '1';
+    const withShot = !!shotToggle?.checked;
+    form.dataset.via = ghAvailable ? 'gh' : 'relay';
+    if (ghAvailable) {
+      creditSlot.innerHTML = '';
+      pathNoteEl.innerHTML = `Posts as you with your GitHub CLI (<code>gh</code>).${withShot ? ` The screenshot stays on ${MACHINE}.` : ''}`;
+      pathNoteEl.hidden = false;
+    } else {
+      const creditOn = !!seed.credit && !!email;
+      const creditLabel = email
+        ? `<strong>Credit me</strong> (${esc(email)}). We may ask follow-up questions.`
+        : `<strong>Credit me</strong>. We may ask follow-up questions.`;
+      const creditHint = email
+        ? ''
+        : `<p class="feedback-credit-hint">Add an email in Settings → Accounts first.</p>`;
+      creditSlot.innerHTML = `<div class="feedback-credit">
+        <label class="feedback-credit-row">
+          <input type="checkbox" name="credit" ${creditOn ? 'checked' : ''} ${email && !sending ? '' : 'disabled'} />
+          <span>${creditLabel}</span>
+        </label>
+        ${creditHint}
+      </div>`;
+      pathNoteEl.textContent = '';
+      pathNoteEl.hidden = true;
+    }
+  };
+
+  const metaPromise = Promise.all([
+    ensureFeedbackIdentity().catch(() => ''),
+    invoke('feedback.ghAvailable').catch(() => false),
+  ]).then(([idEmail, gh]) => {
+    email = idEmail || '';
+    ghAvailable = Boolean(gh);
+    metaSettled = true;
+    renderMeta();
+  });
 
   const focusComment = () => {
     if (!form.isConnected) return;
@@ -5931,6 +6067,7 @@ async function openFeedbackSheet(seed = {}) {
     form.dataset.sending = on ? '1' : '';
     sendBtn.classList.toggle('busy', on);
     sendBtn.disabled = on;
+    const credit = getCreditInput();
     form.querySelectorAll('button, textarea, input').forEach((node) => {
       if (node === sendBtn) return;
       if (node === credit && !email) return;
@@ -5983,8 +6120,8 @@ async function openFeedbackSheet(seed = {}) {
   const draftFromForm = () => ({
     comment: ta.value,
     target,
-    credit: !!credit?.checked,
-    viaGh,
+    credit: !!getCreditInput()?.checked,
+    viaGh: ghAvailable,
     includeScreenshot: wantsScreenshot(),
     pngBase64: wantsScreenshot() ? feedbackPreviewPng : null,
   });
@@ -5996,8 +6133,13 @@ async function openFeedbackSheet(seed = {}) {
       ta.focus();
       return;
     }
-    const wantCredit = !viaGh && !!credit?.checked && !!email;
-    if (!viaGh && credit?.checked && !email) {
+    setSendBusy(true);
+    if (!metaSettled) await metaPromise;
+    if (!form.isConnected || mySeq !== sheetSeq) return;
+    const credit = getCreditInput();
+    const wantCredit = !ghAvailable && !!credit?.checked && !!email;
+    if (!ghAvailable && credit?.checked && !email) {
+      setSendBusy(false);
       toast('Add an email in Settings → Accounts, or leave credit off.', 'bad');
       return;
     }
@@ -6006,7 +6148,6 @@ async function openFeedbackSheet(seed = {}) {
     const draft = draftFromForm();
     draft.comment = text;
     draft.credit = wantCredit;
-    setSendBusy(true);
     try {
       let pngBase64 = null;
       if (!omitScreenshot) {
@@ -6339,7 +6480,7 @@ async function checkoutBranchRow(name) {
   // Already checked out somewhere → select that worktree (no second checkout).
   if (br.hasLane) {
     setSelectedLane(br.laneIndex, { reveal: true });
-    paint();
+    paint({ laneSwitch: true });
     const holder = laneByIndex(br.laneIndex);
     toast(holder?.isPrimary ? `Selected primary (${br.short || br.name})` : `Selected lane ${holder?.name || br.short || br.name}`, 'ok');
     return;
@@ -6905,69 +7046,96 @@ function laneRemoveRisks(lane) {
 }
 
 async function openRemoveSheet(lane) {
-  // Revalidate with Local cherry before claiming "Safe to remove" (light boards may retain stale safe).
-  let fresh = lane;
+  // Open immediately with neutral checking state, then revalidate with Local cherry before enabling remove.
   const tabId = state.store.activeId;
   const root = state.board?.root;
   const expectedSeq = boardSeq.current(tabId);
-  try {
-    const board = await invoke('board.get', root, {
-      historyLimit: state.historyLimit || 120,
-      tier: 'local',
-    });
-    if (state.store.activeId !== tabId || state.board?.root !== root) return;
-    if (board && settleBoard(tabId, root, board, { expectedSeq })) {
-      fresh = board.lanes.find((l) => l.index === lane.index) || lane;
-    }
-  } catch { /* toasted; fall through */ }
-  if (state.store.activeId !== tabId || state.board?.root !== root) return;
-  const safe = fresh.readiness === 'safe';
-  const noun = removeNounFor(fresh);
-  const risks = laneRemoveRisks(fresh);
-  const riskList = risks.map((r) => `
-    <div class="list-row compact">
-      ${iconHTML('warning-circle')}
-      <div class="name">${esc(r)}</div>
-    </div>`).join('');
+  let fresh = lane;
+  let validated = false;
+  let checkFailed = false;
+  const noun0 = removeNounFor(lane);
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="remove-title">
-      <div class="eyebrow${safe ? '' : ' warn'}">${iconHTML(safe ? 'check-circle' : 'warning-circle', 'sm')}${safe ? 'Safe to remove' : 'Remove anyway'}</div>
-      <h1 id="remove-title">Remove ${noun} ${esc(fresh.name)}</h1>
-      <p>${safe
-        ? `Merged into ${esc(state.board.teamBranch)} and clean. This only deletes the folder.`
-        : `Not ready yet. You can still delete the worktree folder. The branch ref stays.`}</p>
-      <div class="list">
+      <div class="eyebrow" data-rm-eyebrow><span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking merge status…</span></div>
+      <h1 id="remove-title">Remove ${noun0} ${esc(lane.name)}</h1>
+      <p data-rm-lede>Verifying whether this branch is merged into ${esc(state.board?.teamBranch || 'main')}…</p>
+      <div class="list" data-rm-list>
         <div class="list-row compact">
           ${iconHTML('folder-simple')}
-          <div class="name">Folder<small class="mono">${esc(fresh.folder || fresh.path)}</small></div>
+          <div class="name">Folder<small class="mono">${esc(lane.folder || lane.path)}</small></div>
           <div class="detail">Deleted from disk</div>
         </div>
         <div class="list-row compact">
           ${iconHTML('git-branch')}
-          <div class="name">Branch<small class="mono">${esc(fresh.name)}</small></div>
+          <div class="name">Branch<small class="mono">${esc(lane.name)}</small></div>
           <div class="detail">Kept</div>
         </div>
-        ${riskList}
       </div>
-      ${safe
-        ? `<div class="check">${iconHTML('shield-check')}<div>One lane at a time. Merge + clean first when you can.</div></div>`
-        : `<label class="check"><input type="checkbox" name="confirm" /> I get it. Remove the folder anyway</label>`}
+      <div data-rm-gate></div>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
-        <button class="btn danger" type="submit"${safe ? '' : ' disabled'}>${iconHTML('x', 'sm')}${safe ? 'Remove folder' : 'Remove anyway'}</button>
+        <button class="btn danger" type="submit" data-rm-submit disabled>${iconHTML('x', 'sm')}Remove</button>
       </div>
     </form>`);
+  const mySeq = sheetSeq;
   const form = el.sheetLayer.querySelector('form');
-  const submit = form.querySelector('[type=submit]');
-  const confirm = form.querySelector('[name=confirm]');
-  confirm?.addEventListener('change', () => {
-    submit.disabled = !confirm.checked;
-  });
+  const eyebrowEl = form.querySelector('[data-rm-eyebrow]');
+  const ledeEl = form.querySelector('[data-rm-lede]');
+  const listEl = form.querySelector('[data-rm-list]');
+  const gateEl = form.querySelector('[data-rm-gate]');
+  const submit = form.querySelector('[data-rm-submit]');
+
+  const renderVerdict = () => {
+    const safe = validated && !checkFailed && fresh.readiness === 'safe';
+    const noun = removeNounFor(fresh);
+    const risks = laneRemoveRisks(fresh);
+    if (checkFailed && !risks.length) {
+      risks.push('Could not verify merge status — confirm to remove anyway');
+    }
+    const riskList = risks.map((r) => `
+      <div class="list-row compact">
+        ${iconHTML('warning-circle')}
+        <div class="name">${esc(r)}</div>
+      </div>`).join('');
+    eyebrowEl.className = `eyebrow${safe ? '' : ' warn'}`;
+    eyebrowEl.innerHTML = `${iconHTML(safe ? 'check-circle' : 'warning-circle', 'sm')}${safe ? 'Safe to remove' : 'Remove anyway'}`;
+    form.querySelector('#remove-title').textContent = `Remove ${noun} ${fresh.name}`;
+    ledeEl.textContent = safe
+      ? `Merged into ${state.board.teamBranch} and clean. This only deletes the folder.`
+      : checkFailed
+        ? 'Could not verify merge status. You can still delete the worktree folder. The branch ref stays.'
+        : 'Not ready yet. You can still delete the worktree folder. The branch ref stays.';
+    listEl.innerHTML = `
+      <div class="list-row compact">
+        ${iconHTML('folder-simple')}
+        <div class="name">Folder<small class="mono">${esc(fresh.folder || fresh.path)}</small></div>
+        <div class="detail">Deleted from disk</div>
+      </div>
+      <div class="list-row compact">
+        ${iconHTML('git-branch')}
+        <div class="name">Branch<small class="mono">${esc(fresh.name)}</small></div>
+        <div class="detail">Kept</div>
+      </div>
+      ${riskList}`;
+    gateEl.innerHTML = safe
+      ? `<div class="check">${iconHTML('shield-check')}<div>One lane at a time. Merge + clean first when you can.</div></div>`
+      : `<label class="check"><input type="checkbox" name="confirm" /> I get it. Remove the folder anyway</label>`;
+    submit.innerHTML = `${iconHTML('x', 'sm')}${safe ? 'Remove folder' : 'Remove anyway'}`;
+    const confirm = gateEl.querySelector('[name=confirm]');
+    submit.disabled = !safe;
+    confirm?.addEventListener('change', () => {
+      submit.disabled = !confirm.checked;
+    });
+  };
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!validated) return;
+    const safe = !checkFailed && fresh.readiness === 'safe';
+    const confirm = gateEl.querySelector('[name=confirm]');
     if (!safe && !confirm?.checked) return;
-    const tabId = state.store.activeId;
-    const root = state.board?.root;
+    const curTabId = state.store.activeId;
+    const curRoot = state.board?.root;
     const force = !safe;
     submit.disabled = true;
     closeSheet();
@@ -6996,11 +7164,11 @@ async function openRemoveSheet(lane) {
       );
       const undoable = Boolean(fresh.head) && (!fresh.dirty || Boolean(snap));
       if (undoable) {
-        pushUndo(`remove lane ${fresh.name}`, tabId, () => invoke('undo.restoreLane', ...pin({
+        pushUndo(`remove lane ${fresh.name}`, curTabId, () => invoke('undo.restoreLane', ...pin({
           path: fresh.path, sha: snap?.sha,
         })), { selectLane: fresh.index });
       }
-      if (settleBoard(tabId, root, board, { selectLane: 0 })) {
+      if (settleBoard(curTabId, curRoot, board, { selectLane: 0 })) {
         toast(`Removed worktree for ${fresh.name}`, 'ok', { undo: undoable });
       }
     } catch {
@@ -7009,6 +7177,23 @@ async function openRemoveSheet(lane) {
       endOp(opTab, 'remove');
     }
   });
+
+  try {
+    const board = await invoke('board.get', root, {
+      historyLimit: state.historyLimit || 120,
+      tier: 'local',
+    });
+    if (mySeq !== sheetSeq || !form.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
+    if (board && settleBoard(tabId, root, board, { expectedSeq })) {
+      fresh = board.lanes.find((l) => l.index === lane.index) || lane;
+    }
+    validated = true;
+  } catch {
+    if (mySeq !== sheetSeq || !form.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
+    validated = true;
+    checkFailed = true;
+  }
+  renderVerdict();
 }
 
 function dirtyKind(code) {
@@ -7916,6 +8101,7 @@ async function paintFilePane(pane) {
   el.fileStage.querySelector('[data-open-external]')?.addEventListener('click', () => {
     invoke('os.openEditor', openPath).catch(() => {});
   });
+  const rootKey = state.board?.root || '';
   const body = el.fileStage.querySelector('.file-pane-body');
   try {
     if (wip && mode === 'diff') {
@@ -7938,7 +8124,12 @@ async function paintFilePane(pane) {
         body.innerHTML = `<pre class="file-read mono">${esc(shown.text)}</pre>`;
       }
     } else if (mode === 'diff') {
-      const data = await invoke('file.diff', ...pin(pane.sha, pane.path));
+      const cacheKey = `${rootKey}:${pane.sha}:${pane.path}:diff`;
+      let data = lruGet(immutableFileLru, cacheKey);
+      if (!data) {
+        data = await invoke('file.diff', ...pin(pane.sha, pane.path));
+        if (data) lruSet(immutableFileLru, cacheKey, data);
+      }
       if (!filePaneStill(pane) || !body) return;
       if (data.binary || data.tooLarge) {
         body.innerHTML = `<div class="fx-empty">${data.binary ? 'Binary file' : 'Diff too large'}. Use Editor.</div>`;
@@ -7951,10 +8142,14 @@ async function paintFilePane(pane) {
       body.innerHTML = `<div class="file-history">${renderHistoryList(history, pane.sha)}</div>`;
       bindFilePaneJumps();
     } else {
+      const blameKey = `${rootKey}:${pane.sha}:${pane.path}:blame`;
+      const showKey = `${rootKey}:${pane.sha}:${pane.path}:show`;
+      const cachedBlame = lruGet(immutableFileLru, blameKey);
+      const cachedShow = lruGet(immutableFileLru, showKey);
       const [history, blame, shown] = await Promise.all([
         invoke('file.history', ...pin(pane.path)),
-        invoke('file.blame', ...pin(pane.sha, pane.path)),
-        invoke('file.show', ...pin(pane.sha, pane.path)),
+        cachedBlame ? Promise.resolve(cachedBlame) : invoke('file.blame', ...pin(pane.sha, pane.path)).then((b) => { if (b) lruSet(immutableFileLru, blameKey, b); return b; }),
+        cachedShow ? Promise.resolve(cachedShow) : invoke('file.show', ...pin(pane.sha, pane.path)).then((s) => { if (s) lruSet(immutableFileLru, showKey, s); return s; }),
       ]);
       if (!filePaneStill(pane) || !body) return;
       body.innerHTML = `
@@ -7986,28 +8181,30 @@ function bindCommitChord(textarea, onCommit, { enterCommits = false } = {}) {
 
 function bindWipCommitFields() {
   el.graph.querySelectorAll('[data-wip-msg]').forEach((input) => {
-    const lane = laneByIndex(Number(input.dataset.wipMsg));
-    if (!lane) return;
-    input.value = laneCommitDraft(state.laneViews, lane.index, state.selectedLane, state.commitDraft);
+    const laneIdx = Number(input.dataset.wipMsg);
+    if (!laneByIndex(laneIdx)) return;
+    input.value = laneCommitDraft(state.laneViews, laneIdx, state.selectedLane, state.commitDraft);
     const openWip = () => {
-      if (state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) return;
-      setSelectedLane(lane.index);
+      if (state.changes?.kind === 'wip' && state.changes.laneIndex === laneIdx) return;
+      setSelectedLane(laneIdx);
       clearFileStage();
-      state.changes = { kind: 'wip', laneIndex: lane.index };
+      state.changes = { kind: 'wip', laneIndex: laneIdx };
       state.changesPaintKey = '';
       state.changesTreePaintKey = '';
       parkCurrentLaneView();
       paint();
-      el.graph.querySelector(`[data-wip-msg="${lane.index}"]`)?.focus();
+      el.graph.querySelector(`[data-wip-msg="${laneIdx}"]`)?.focus();
     };
     const doCommit = async () => {
+      const curLane = laneByIndex(laneIdx);
+      if (!curLane) return;
       const tabId = beginOp('commit');
       if (!tabId) return;
       input.classList.add('busy');
       input.disabled = true;
       input.setAttribute('aria-busy', 'true');
       try {
-        await commitLaneMessage(lane, input.value);
+        await commitLaneMessage(curLane, input.value);
       } catch { /* toasted */ }
       finally {
         if (input.isConnected) {
@@ -8024,9 +8221,9 @@ function bindWipCommitFields() {
     });
     input.addEventListener('mousedown', (e) => e.stopPropagation());
     input.addEventListener('input', () => {
-      setLaneCommitDraft(state, lane.index, input.value);
+      setLaneCommitDraft(state, laneIdx, input.value);
       const ta = el.changes.querySelector('.commit-msg');
-      if (ta && state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) {
+      if (ta && state.changes?.kind === 'wip' && state.changes.laneIndex === laneIdx) {
         ta.value = input.value;
       }
     });
@@ -8135,10 +8332,14 @@ function wipSelectedPaths(lane, selected) {
 }
 
 function bindChangesTree(basePath, { onFile, onRevert, onTreeRevert } = {}) {
-  el.changes.querySelector('[data-close-changes]')?.addEventListener('click', () => {
-    closeChanges();
-    paint();
-  });
+  const closeChangesBtn = el.changes.querySelector('[data-close-changes]');
+  if (closeChangesBtn && !closeChangesBtn.dataset.closeBound) {
+    closeChangesBtn.dataset.closeBound = '1';
+    closeChangesBtn.addEventListener('click', () => {
+      closeChanges();
+      paint();
+    });
+  }
   const toggleDirtyDir = (key) => {
     const laneIndex = state.changes?.laneIndex;
     if (laneIndex != null) state.wipSelectionAnchor.set(laneIndex, null);
@@ -8438,15 +8639,18 @@ async function paintChanges({ skipFilePane = false } = {}) {
       onRevert: (paths) => revertWorkingFiles(lane, paths),
       onTreeRevert: () => revertWorkingFiles(lane, files.map((f) => f.path)),
     };
-    const sameWipMounted = el.changes.dataset.wipLane === String(lane.index)
+    const wipMounted = Boolean(el.changes.dataset.wipLane)
+      && !el.changes.hidden
       && Boolean(el.changes.querySelector('.changes-tree'))
       && Boolean(el.changes.querySelector('.changes-foot .commit-msg'));
-    if (sameWipMounted) {
+    if (wipMounted) {
+      const wipLaneChanged = el.changes.dataset.wipLane !== String(lane.index);
+      el.changes.dataset.wipLane = String(lane.index);
       // Preserve `.commit-msg` DOM node & focus while updating `.changes-tree` in-place.
       const treeEl = el.changes.querySelector('.changes-tree');
       const activeEl = document.activeElement;
       const focusSelectors = [];
-      if (activeEl && treeEl?.contains(activeEl)) {
+      if (!wipLaneChanged && activeEl && treeEl?.contains(activeEl)) {
         if (activeEl.dataset?.stageFile) {
           const escPath = CSS.escape(activeEl.dataset.stageFile);
           focusSelectors.push(`[data-stage-file="${escPath}"]`, `[data-unstage-file="${escPath}"]`);
@@ -8466,11 +8670,15 @@ async function paintChanges({ skipFilePane = false } = {}) {
       if (statEl) statEl.outerHTML = statHtml;
       else if (statHtml) el.changes.querySelector('.changes-head [data-close-changes]')?.insertAdjacentHTML('beforebegin', statHtml);
       if (treeEl) treeEl.innerHTML = treeHtml;
+      if (wipLaneChanged) {
+        const ta = el.changes.querySelector('.commit-msg');
+        if (ta) ta.value = laneCommitDraft(state.laneViews, lane.index, state.selectedLane, state.commitDraft);
+      }
       bindChangesTree(lane.path, treeBindOpts);
       bindWipStageActions(lane);
       bindWipSectionResize();
       layout.remountChanges();
-      restoreChangesTreeScroll(savedScroll);
+      restoreChangesTreeScroll(wipLaneChanged ? 0 : savedScroll);
       for (const sel of focusSelectors) {
         const target = el.changes.querySelector(sel);
         if (target) { target.focus(); break; }
@@ -8504,8 +8712,9 @@ async function paintChanges({ skipFilePane = false } = {}) {
     bindWipSectionResize();
     const ta = el.changes.querySelector('.commit-msg');
     const doCommit = async () => {
-      // #182: panel Commit always ships the full index; read live lane state after in-place patches.
-      const curLane = laneByIndex(lane.index) || lane;
+      // #182: panel Commit always ships the full index; read live lane state after in-place patches/switches.
+      const liveIdx = Number(el.changes.dataset.wipLane);
+      const curLane = (Number.isFinite(liveIdx) ? laneByIndex(liveIdx) : null) || laneByIndex(state.selectedLane) || lane;
       const curStaged = (curLane.dirtyFiles || []).filter((f) => dirtyIsStaged(f.code)).length;
       if (!curStaged) {
         toast('Nothing staged to commit. Stage files with + first.', 'warn');
@@ -8537,12 +8746,18 @@ async function paintChanges({ skipFilePane = false } = {}) {
       }
     };
     el.changes.querySelector('[data-commit]')?.addEventListener('click', doCommit);
-    el.changes.querySelector('[data-stash]')?.addEventListener('click', () => handleAction('stash', laneByIndex(lane.index) || lane));
+    el.changes.querySelector('[data-stash]')?.addEventListener('click', () => {
+      const liveIdx = Number(el.changes.dataset.wipLane);
+      const curLane = (Number.isFinite(liveIdx) ? laneByIndex(liveIdx) : null) || laneByIndex(state.selectedLane) || lane;
+      handleAction('stash', curLane);
+    });
     if (ta) {
       ta.value = laneCommitDraft(state.laneViews, lane.index, state.selectedLane, state.commitDraft);
       ta.addEventListener('input', () => {
-        setLaneCommitDraft(state, lane.index, ta.value);
-        const wip = el.graph.querySelector(`[data-wip-msg="${lane.index}"]`);
+        const liveIdx = Number(el.changes.dataset.wipLane);
+        const idx = Number.isFinite(liveIdx) ? liveIdx : lane.index;
+        setLaneCommitDraft(state, idx, ta.value);
+        const wip = el.graph.querySelector(`[data-wip-msg="${idx}"]`);
         if (wip) wip.value = ta.value;
       });
       bindCommitChord(ta, doCommit);
@@ -8583,11 +8798,16 @@ async function paintChanges({ skipFilePane = false } = {}) {
       layout.remountChanges();
       restoreChangesTreeScroll(scroll);
     };
+    const rootKey = state.board?.root || '';
+    const lruKey = `${rootKey}:${token}`;
     const cached = state.changesCache?.sha === token
       ? state.changesCache.data
-      : (state.prefetchChangesCache?.sha === token ? state.prefetchChangesCache.data : null);
+      : (state.prefetchChangesCache?.sha === token
+        ? state.prefetchChangesCache.data
+        : lruGet(commitChangesLru, lruKey));
     if (cached) {
       state.changesCache = { sha: token, data: cached };
+      lruSet(commitChangesLru, lruKey, cached);
       renderCommit(cached);
       const pane = activeFilePane();
       if (pane) await paintFilePane(pane);
@@ -8606,6 +8826,7 @@ async function paintChanges({ skipFilePane = false } = {}) {
     const tabId = state.store.activeId;
     try {
       const data = await invoke('commit.changes', ...pin(token));
+      if (data) lruSet(commitChangesLru, lruKey, data);
       if (state.store.activeId !== tabId) return;
       if (state.changes?.kind !== 'commit' || state.changes.sha !== token) return;
       state.changesCache = { sha: token, data };
@@ -8620,6 +8841,7 @@ async function paintChanges({ skipFilePane = false } = {}) {
       else clearFileStage();
       prefetchNeighborCommitChanges(token);
     } catch {
+      if (state.changes?.kind === 'commit' && state.changes.sha !== token) return;
       if (state.changes?.kind === 'commit' && state.changes.sha === token) {
         el.changes.querySelector('.changes-tree').innerHTML = '<div class="fx-empty">Could not load changes</div>';
         layout.remountChanges();
@@ -8632,19 +8854,23 @@ async function paintChanges({ skipFilePane = false } = {}) {
 let prefetchGen = 0;
 function prefetchNeighborCommitChanges(sha) {
   const commits = state.board?.commits;
+  const rootKey = state.board?.root || '';
   if (!commits?.length || !sha) return;
   const i = commits.findIndex((c) => c.id === sha);
   if (i < 0) return;
   const neighbor = commits[i + 1] || commits[i - 1];
   if (!neighbor || neighbor.isWIP || String(neighbor.id).startsWith('wip-')) return;
   if (state.changesCache?.sha === neighbor.id) return;
+  const lruKey = `${rootKey}:${neighbor.id}`;
+  if (commitChangesLru.has(lruKey)) return;
   const tabId = state.store.activeId;
   const token = neighbor.id;
   const gen = ++prefetchGen;
   invoke('commit.changes', ...pin(token)).then((data) => {
+    if (!data?.sha) return;
+    lruSet(commitChangesLru, lruKey, data);
     if (gen !== prefetchGen) return;
     if (state.store.activeId !== tabId) return;
-    if (!data?.sha) return;
     if (state.changes?.kind === 'commit' && state.changes.sha === token) return;
     state.prefetchChangesCache = { sha: token, data };
   }).catch(() => {});
@@ -8969,109 +9195,166 @@ async function repairSelectedLane(lane, { opened = false } = {}) {
 }
 
 async function openConflictSheet(lane, snapshot) {
-  let status = snapshot;
-  const rootArg = status?.conflictRoot || status?.path || state.conflictRoot || null;
+  const rootArg = snapshot?.conflictRoot || snapshot?.path || state.conflictRoot || null;
   const tabId = state.store.activeId;
   const root = state.board?.root;
-  if (!status?.conflicts && status?.operation == null) {
-    status = await invoke('lane.conflicts', ...pin(lane.index, rootArg));
+  const renderModal = (status) => {
+    if (status?.path || status?.conflictRoot) state.conflictRoot = status.conflictRoot || status.path;
+    const files = status?.conflicts || [];
+    const op = status?.operation || 'conflict';
+    const work = status?.path || state.conflictRoot || lane.path;
+    const editPause = op === 'rebase-edit' || (op === 'rebase' && !files.length);
+    const stashOp = op === 'stash';
+    const eyebrow = stashOp ? 'Stash apply' : editPause ? 'Edit history' : op;
+    const title = editPause ? 'Paused for edit' : stashOp ? 'Stash conflicts' : 'Resolve conflicts';
+    const lede = editPause
+      ? 'Amend the tip if you need, then Continue to resume the rebase.'
+      : stashOp
+        ? 'Continue keeps the stash entry. Abort restores your pre-apply WIP.'
+        : 'Open each file, fix it, stage it. Continue when they’re all staged.';
+    openSheet(`
+      <form class="modal" role="dialog" aria-modal="true" aria-labelledby="conflict-title">
+        <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}${esc(eyebrow)}</div>
+        <h1 id="conflict-title">${esc(title)}</h1>
+        <p>${esc(lede)}</p>
+        <div class="list conflict-list">
+          ${editPause ? `<div class="list-row compact"><div class="name">No file conflicts — tip is stopped for edit</div>
+            <button class="btn" type="button" data-amend-tip>Amend…</button></div>`
+            : files.length ? files.map((f) => `
+            <div class="list-row compact conflict-row" data-file="${esc(f)}">
+              ${iconHTML('files')}
+              <div class="name"><span class="mono" title="${esc(f)}">${esc(f)}</span></div>
+              <button class="btn" type="button" data-open-file>Open</button>
+              <button class="btn" type="button" data-stage-file>Stage</button>
+            </div>`).join('') : `<div class="list-row compact"><div class="name">All conflicts staged</div></div>`}
+        </div>
+        <div class="row-end">
+          <button class="btn" type="button" data-abort>Abort</button>
+          ${status?.canSkip && !editPause ? '<button class="btn" type="button" data-skip>Skip</button>' : ''}
+          <button class="btn" type="button" data-close>Close</button>
+          <button class="btn primary" type="button" data-continue ${files.length && !editPause ? 'disabled' : ''}>${iconHTML('check-circle', 'sm')}Continue</button>
+        </div>
+      </form>`);
+    const mySeq = sheetSeq;
+    const modal = el.sheetLayer.querySelector('.modal');
+    const croot = state.conflictRoot;
+    const setBusy = (activeBtn) => {
+      modal.dataset.sending = '1';
+      modal.querySelectorAll('[data-stage-file], [data-continue], [data-abort], [data-skip]').forEach((b) => {
+        b.disabled = true;
+        if (b === activeBtn) b.classList.add('busy');
+      });
+    };
+    const clearBusy = () => {
+      if (!modal.isConnected || mySeq !== sheetSeq) return;
+      modal.dataset.sending = '';
+      modal.querySelectorAll('[data-stage-file], [data-abort], [data-skip]').forEach((b) => {
+        b.disabled = false;
+        b.classList.remove('busy');
+      });
+      const cont = modal.querySelector('[data-continue]');
+      if (cont) {
+        cont.classList.remove('busy');
+        cont.disabled = files.length > 0 && !editPause;
+      }
+    };
+    modal.querySelector('[data-amend-tip]')?.addEventListener('click', () => {
+      closeSheet();
+      amendTip();
+    });
+    modal.querySelectorAll('[data-open-file]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const file = btn.closest('[data-file]').dataset.file;
+        invoke('os.openEditor', `${work}/${file}`);
+      });
+    });
+    modal.querySelectorAll('[data-stage-file]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const file = btn.closest('[data-file]').dataset.file;
+        setBusy(btn);
+        try {
+          const next = await invoke('lane.conflictStage', ...pin(lane.index, file, croot));
+          if (!modal.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+          openConflictSheet(lane, next);
+        } catch { clearBusy(); /* toasted */ }
+      });
+    });
+    modal.querySelector('[data-continue]')?.addEventListener('click', async (e) => {
+      setBusy(e.currentTarget);
+      try {
+        const res = await invoke('lane.conflictContinue', ...pin(lane.index, croot));
+        if (!modal.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+        if (res?.conflict) {
+          openConflictSheet(lane, res);
+          return;
+        }
+        state.conflictRoot = null;
+        modal.dataset.sending = '';
+        closeSheet();
+        if (settleBoard(tabId, root, res)) {
+          const committedAfterConflict = op === 'merge' || op === 'squash';
+          const handled = await finalizePendingFinish(tabId, root, { committedAfterConflict });
+          if (!handled) toast(editPause ? 'Rebase continued.' : 'Conflicts resolved. Continued.', 'ok');
+        }
+      } catch { clearBusy(); /* toasted */ }
+    });
+    modal.querySelector('[data-abort]')?.addEventListener('click', async (e) => {
+      setBusy(e.currentTarget);
+      try {
+        const board = await invoke('lane.conflictAbort', ...pin(lane.index, croot));
+        if (!modal.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+        state.conflictRoot = null;
+        state.pendingFinishByTab.delete(tabId);
+        modal.dataset.sending = '';
+        closeSheet();
+        if (settleBoard(tabId, root, board)) {
+          toast(stashOp ? 'Restored pre-stash WIP. Stash entry kept.' : 'Aborted. Branch restored.', 'ok');
+        }
+      } catch { clearBusy(); /* toasted */ }
+    });
+    modal.querySelector('[data-skip]')?.addEventListener('click', async (e) => {
+      setBusy(e.currentTarget);
+      try {
+        const res = await invoke('lane.conflictSkip', ...pin(lane.index, croot));
+        if (!modal.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+        if (res?.conflict) {
+          openConflictSheet(lane, res);
+          return;
+        }
+        state.conflictRoot = null;
+        modal.dataset.sending = '';
+        closeSheet();
+        if (settleBoard(tabId, root, res)) toast('Skipped. Continued.', 'ok');
+      } catch { clearBusy(); /* toasted */ }
+    });
+  };
+  if (snapshot?.conflicts || snapshot?.operation != null) {
+    renderModal(snapshot);
+    return;
   }
-  if (status?.path || status?.conflictRoot) state.conflictRoot = status.conflictRoot || status.path;
-  const files = status.conflicts || [];
-  const op = status.operation || 'conflict';
-  const work = status.path || state.conflictRoot || lane.path;
-  const editPause = op === 'rebase-edit' || (op === 'rebase' && !files.length);
-  const stashOp = op === 'stash';
-  const eyebrow = stashOp ? 'Stash apply' : editPause ? 'Edit history' : op;
-  const title = editPause ? 'Paused for edit' : stashOp ? 'Stash conflicts' : 'Resolve conflicts';
-  const lede = editPause
-    ? 'Amend the tip if you need, then Continue to resume the rebase.'
-    : stashOp
-      ? 'Continue keeps the stash entry. Abort restores your pre-apply WIP.'
-      : 'Open each file, fix it, stage it. Continue when they’re all staged.';
   openSheet(`
     <form class="modal" role="dialog" aria-modal="true" aria-labelledby="conflict-title">
-      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}${esc(eyebrow)}</div>
-      <h1 id="conflict-title">${esc(title)}</h1>
-      <p>${esc(lede)}</p>
-      <div class="list conflict-list">
-        ${editPause ? `<div class="list-row compact"><div class="name">No file conflicts — tip is stopped for edit</div>
-          <button class="btn" type="button" data-amend-tip>Amend…</button></div>`
-          : files.length ? files.map((f) => `
-          <div class="list-row compact conflict-row" data-file="${esc(f)}">
-            ${iconHTML('files')}
-            <div class="name"><span class="mono" title="${esc(f)}">${esc(f)}</span></div>
-            <button class="btn" type="button" data-open-file>Open</button>
-            <button class="btn" type="button" data-stage-file>Stage</button>
-          </div>`).join('') : `<div class="list-row compact"><div class="name">All conflicts staged</div></div>`}
+      <div class="eyebrow"><span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking conflicts…</span></div>
+      <h1 id="conflict-title">Resolve conflicts</h1>
+      <p>Inspecting working tree state…</p>
+      <div class="list conflict-list" aria-busy="true">
+        <div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div></div>
       </div>
       <div class="row-end">
-        <button class="btn" type="button" data-abort>Abort</button>
-        ${status.canSkip && !editPause ? '<button class="btn" type="button" data-skip>Skip</button>' : ''}
         <button class="btn" type="button" data-close>Close</button>
-        <button class="btn primary" type="button" data-continue ${files.length && !editPause ? 'disabled' : ''}>${iconHTML('check-circle', 'sm')}Continue</button>
+        <button class="btn primary" type="button" disabled>${iconHTML('check-circle', 'sm')}Continue</button>
       </div>
     </form>`);
+  const mySeq = sheetSeq;
   const modal = el.sheetLayer.querySelector('.modal');
-  const croot = state.conflictRoot;
-  modal.querySelector('[data-amend-tip]')?.addEventListener('click', () => {
+  try {
+    const status = await invoke('lane.conflicts', ...pin(lane.index, rootArg));
+    if (mySeq !== sheetSeq || !modal?.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
+    renderModal(status);
+  } catch {
+    if (mySeq !== sheetSeq || !modal?.isConnected) return;
     closeSheet();
-    amendTip();
-  });
-  modal.querySelectorAll('[data-open-file]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const file = btn.closest('[data-file]').dataset.file;
-      invoke('os.openEditor', `${work}/${file}`);
-    });
-  });
-  modal.querySelectorAll('[data-stage-file]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const file = btn.closest('[data-file]').dataset.file;
-      try {
-        const next = await invoke('lane.conflictStage', ...pin(lane.index, file, croot));
-        openConflictSheet(lane, next);
-      } catch { /* toasted */ }
-    });
-  });
-  modal.querySelector('[data-continue]')?.addEventListener('click', async () => {
-    try {
-      const res = await invoke('lane.conflictContinue', ...pin(lane.index, croot));
-      if (res?.conflict) {
-        openConflictSheet(lane, res);
-        return;
-      }
-      state.conflictRoot = null;
-      closeSheet();
-      if (settleBoard(tabId, root, res)) {
-        const committedAfterConflict = op === 'merge' || op === 'squash';
-        const handled = await finalizePendingFinish(tabId, root, { committedAfterConflict });
-        if (!handled) toast(editPause ? 'Rebase continued.' : 'Conflicts resolved. Continued.', 'ok');
-      }
-    } catch { /* toasted */ }
-  });
-  modal.querySelector('[data-abort]')?.addEventListener('click', async () => {
-    try {
-      const board = await invoke('lane.conflictAbort', ...pin(lane.index, croot));
-      state.conflictRoot = null;
-      state.pendingFinishByTab.delete(tabId);
-      closeSheet();
-      if (settleBoard(tabId, root, board)) {
-        toast(stashOp ? 'Restored pre-stash WIP. Stash entry kept.' : 'Aborted. Branch restored.', 'ok');
-      }
-    } catch { /* toasted */ }
-  });
-  modal.querySelector('[data-skip]')?.addEventListener('click', async () => {
-    try {
-      const res = await invoke('lane.conflictSkip', ...pin(lane.index, croot));
-      if (res?.conflict) {
-        openConflictSheet(lane, res);
-        return;
-      }
-      state.conflictRoot = null;
-      closeSheet();
-      if (settleBoard(tabId, root, res)) toast('Skipped. Continued.', 'ok');
-    } catch { /* toasted */ }
-  });
+  }
 }
 
 /* Settings: a page in the same window, not a sheet */
@@ -9377,17 +9660,21 @@ const SETTINGS_PAGES = {
     const head = `<h1>Repository</h1><p class="lede">Team branch and lanes folder for the tab you’re on. Switch tabs to configure another checkout. Start / Test commands live under Lane.</p>`;
     const t = tabs.find((x) => x.id === state.store.activeId) || tabs[0];
     const b = state.repoBoards.get(t.path);
+    const bErr = !b ? state.repoBoardErrors.get(t.path) : '';
+    const loadingBadge = bErr
+      ? `<span class="status warn" title="${esc(bErr)}"><i></i>Unavailable</span>`
+      : '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Loading…</span>';
     const root = b?.root || t.path;
     const folder = state.prefs.repoOverrides?.[root]?.lanesFolder || '';
-    const laneDetail = !b ? '…'
+    const laneDetail = !b ? loadingBadge
       : b.hasManifest
         ? `<span class="mono">.plenum/lane.yaml</span>${b.manifestSummary?.run ? ` · run <span class="mono">${esc(b.manifestSummary.run)}</span>` : ''}`
         : 'No lane.yaml yet — open Lane to run setup.';
     return `${head}
       <div class="group-head">${esc(t.title)}<small class="mono">${esc(b?.displayRoot || t.path)}</small></div>
       <div class="list">
-        ${settingsRow('shield-check', 'Team tip', b?.teamBranchSource === 'override' ? 'Override (local git config)' : 'Behind counts against this', b ? `<span class="mono">${esc(b.teamRef)}</span>` : '…', b ? teamBranchControlHTML(b, root, t.title) : '', 'Integration tip Protected and lanes count ↓↑ against. Not a lock — Protected is the root workspace. Auto re-reads origin/HEAD. Stored as local git config plenum.teamBranch.')}
-        ${settingsRow('git-fork', 'Comparison baselines', 'Extra tips to count ↓↑ against', b ? baselinesControlHTML(b, root, t.title) : 'Open a repository first.', '', 'Long-lived tips like demo or staging. Comparison only: they are not protected. Pick one in the Local header. Stored as local git config plenum.baseline.')}
+        ${settingsRow('shield-check', 'Team tip', b?.teamBranchSource === 'override' ? 'Override (local git config)' : 'Behind counts against this', b ? `<span class="mono">${esc(b.teamRef)}</span>` : loadingBadge, b ? teamBranchControlHTML(b, root, t.title) : '', 'Integration tip Protected and lanes count ↓↑ against. Not a lock — Protected is the root workspace. Auto re-reads origin/HEAD. Stored as local git config plenum.teamBranch.')}
+        ${settingsRow('git-fork', 'Comparison baselines', 'Extra tips to count ↓↑ against', b ? baselinesControlHTML(b, root, t.title) : loadingBadge, '', 'Long-lived tips like demo or staging. Comparison only: they are not protected. Pick one in the Local header. Stored as local git config plenum.baseline.')}
         ${settingsRow('tree-structure', 'Lanes folder', 'Where Create lane puts worktrees', `Blank → <span class="mono">${esc(state.prefs.defaultLanesFolder || '.worktrees')}</span> from General`, `<input class="input" data-lanes-root="${esc(root)}" value="${esc(folder)}" placeholder="${esc(state.prefs.defaultLanesFolder || '.worktrees')}" aria-label="Lanes folder for ${esc(t.title)}" />`, 'This repo only. Relative paths sit under the checkout; absolute paths are fine.')}
         ${settingsRow('stack', 'Lane recipe', 'Start, Test, ports, services', laneDetail, '<button class="btn" type="button" data-open-lane>Open Lane</button>', 'Opens Settings → Lane to edit .plenum/lane.yaml as a form, or run Lane setup when the file is missing.')}
       </div>`;
@@ -9400,7 +9687,9 @@ const SETTINGS_PAGES = {
   agents: () => {
     const a = state.agents;
     const head = `<h1>Agents</h1><p class="lede">Let Cursor, Claude Code and Codex create, start and test lanes through Plenum.</p>`;
-    if (!a) return `${head}<p class="lede">Loading…</p>`;
+    if (!a) {
+      return `${head}<div class="list" aria-busy="true">${settingsRow('plugs-connected', 'Checking agent tools…', '', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Loading…</span>')}</div>`;
+    }
     const status = (kind, text) => `<span class="status${kind ? ` ${kind}` : ''}"><i></i>${text}</span>`;
     const btn = (label, attr, primary = false) => `<button class="btn${primary ? ' primary' : ''}" type="button" ${attr}>${label}</button>`;
     const note = (body) => `<div class="agents-note">${body}</div>`;
@@ -9434,9 +9723,12 @@ const SETTINGS_PAGES = {
       ? `<p class="lede">Open a repository to see whether agents can run it.</p>`
       : `<div class="list">${tabs.map((t) => {
         const b = state.repoBoards.get(t.path);
+        const bErr = !b ? state.repoBoardErrors.get(t.path) : '';
         const root = b?.root || t.path;
-        return settingsRow('folder-simple', esc(t.title), '', b && !b.hasManifest ? 'No lane setup yet. Agents can create lanes but not start them.' : '',
-          !b ? status('', 'Loading…') : b.hasManifest ? status('on', 'Ready for agents') : btn('Lane setup…', `data-setup-root="${esc(root)}"`));
+        return settingsRow('folder-simple', esc(t.title), '',
+          bErr ? esc(bErr) : (b && !b.hasManifest ? 'No lane setup yet. Agents can create lanes but not start them.' : ''),
+          !b ? (bErr ? status('warn', 'Unavailable') : '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Loading…</span>')
+            : b.hasManifest ? status('on', 'Ready for agents') : btn('Lane setup…', `data-setup-root="${esc(root)}"`));
       }).join('')}</div>`;
     const s = a.settings;
     const sw = (key, label) => `<button class="switch${s[key] ? ' on' : ''}" type="button" role="switch" aria-checked="${!!s[key]}" aria-label="${label}" data-agent-set="${key}"></button>`;
@@ -10631,8 +10923,14 @@ async function loadRepos() {
     if (seq !== state.switchSeq || activeTab()?.path !== path) return;
     b.displayRoot = await prettyPath(b.root);
     if (seq !== state.switchSeq || activeTab()?.path !== path) return;
+    state.repoBoardErrors.delete(path);
     state.repoBoards.set(path, b);
-  } catch { /* leave seeded / Loading… */ }
+  } catch (err) {
+    if (seq !== state.switchSeq || activeTab()?.path !== path) return;
+    if (!state.repoBoards.get(path)) {
+      state.repoBoardErrors.set(path, cleanIpcError(err, 'Could not load repository settings.'));
+    }
+  }
   if (state.settings.open && state.settings.page === 'repositories' && activeTab()?.path === path) {
     renderSettings();
   }
@@ -11254,6 +11552,9 @@ if (typeof document !== 'undefined') {
     document.documentElement.classList.toggle('is-hidden', document.hidden);
     syncResourcesPolling({ refresh: true });
     laneTerm?.syncCursorBlink?.();
+    if (!document.hidden && state.board?.root) {
+      refresh().catch(() => {});
+    }
   };
   document.addEventListener('visibilitychange', syncHiddenChrome);
   syncHiddenChrome();
@@ -11331,16 +11632,28 @@ function patchPanelUsage(root, data) {
   return touched || Boolean(el.panel.querySelector('[data-lane-mem], [data-panel-usage-total]'));
 }
 
-async function loadBoardUsage(root) {
+const BOARD_USAGE_COOLDOWN_MS = 3000;
+const boardUsageInFlight = new Set();
+const boardUsageLastAt = new Map();
+
+async function loadBoardUsage(root, { force = false } = {}) {
   if (!api || !root || !state.prefs.showLaneResources) return;
+  if (boardUsageInFlight.has(root)) return;
+  const lastAt = boardUsageLastAt.get(root) || 0;
+  if (!force && Date.now() - lastAt < BOARD_USAGE_COOLDOWN_MS) return;
+  boardUsageInFlight.add(root);
   try {
     const data = await api.invoke('resources.usage', { __root: root });
+    boardUsageLastAt.set(root, Date.now());
     if (!data) return;
     state.laneUsageByRoot.set(root, data);
     if (state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
       if (!patchPanelUsage(root, data)) paintPanel();
     }
   } catch { /* quiet */ }
+  finally {
+    boardUsageInFlight.delete(root);
+  }
 }
 
 async function loadResourcesUsage({ quiet = false } = {}) {
@@ -11549,7 +11862,15 @@ async function loadAgents() {
     return;
   }
   for (const t of state.store.tabs) {
-    api.invoke('board.get', t.path).then((b) => { state.repoBoards.set(t.path, b); rerenderAgents(); }, () => {});
+    api.invoke('board.get', t.path).then(
+      (b) => { state.repoBoardErrors.delete(t.path); state.repoBoards.set(t.path, b); rerenderAgents(); },
+      (err) => {
+        if (!state.repoBoards.get(t.path)) {
+          state.repoBoardErrors.set(t.path, cleanIpcError(err, 'Unavailable'));
+          rerenderAgents();
+        }
+      },
+    );
   }
   try {
     const a = await invoke('agents.get');
@@ -12398,27 +12719,43 @@ async function openCleanup() {
   }
   if (state.settings.open) state.settings.open = false;
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
-  // Safe-tier classification needs local cherry readiness — refresh before planning.
+  // Safe-tier classification needs local cherry readiness — open immediately with a loading state while checking.
   const openTab = state.store.activeId;
   const openRoot = state.board.root;
   const openSeq = boardSeq.current(openTab);
+  const loadSeq = (state.cleanup.loadSeq = (state.cleanup.loadSeq || 0) + 1);
+  state.cleanup = {
+    open: true,
+    loading: true,
+    selected: new Set(),
+    deleteBranchAfter: false,
+    applying: false,
+    progress: null,
+    focusId: null,
+    loadSeq,
+  };
+  paint();
   try {
     const board = await invoke('board.get', openRoot, {
       historyLimit: state.historyLimit || 120,
       tier: 'local',
     });
+    if (!state.cleanup.open || state.cleanup.loadSeq !== loadSeq) return;
     if (state.store.activeId !== openTab || state.board?.root !== openRoot) return;
     if (board) settleBoard(openTab, openRoot, board, { expectedSeq: openSeq });
   } catch { /* toasted; fall through with current board */ }
+  if (!state.cleanup.open || state.cleanup.loadSeq !== loadSeq) return;
   if (!state.board || state.store.activeId !== openTab || state.board.root !== openRoot) return;
   const plan = planCleanup(state.board);
   state.cleanup = {
     open: true,
+    loading: false,
     selected: new Set(plan.safe.map((c) => c.id)),
-    deleteBranchAfter: false,
+    deleteBranchAfter: state.cleanup.deleteBranchAfter,
     applying: false,
     progress: null,
     focusId: plan.safe[0]?.id || plan.confirm[0]?.id || null,
+    loadSeq,
   };
   paint();
 }
@@ -12426,8 +12763,10 @@ async function openCleanup() {
 function closeCleanup({ repaint = true } = {}) {
   if (state.cleanup.applying) return;
   state.cleanup.open = false;
+  state.cleanup.loading = false;
   state.cleanup.progress = null;
   state.cleanup.applying = false;
+  state.cleanup.loadSeq = (state.cleanup.loadSeq || 0) + 1;
   if (repaint) paint();
 }
 
@@ -12480,6 +12819,23 @@ function renderCleanup() {
   const board = state.board;
   if (!board) {
     root.innerHTML = `<div class="cleanup-title-row"><div><h1>Cleanup</h1><p class="lede">Open a repository first.</p></div></div>`;
+    return;
+  }
+  if (state.cleanup.loading) {
+    root.innerHTML = `
+      <div class="cleanup-title-row">
+        <div>
+          <h1>Cleanup</h1>
+          <p class="lede">Remove finished lanes and local tips. Remote delete stays out of this pass.</p>
+        </div>
+      </div>
+      <div class="cleanup-actions">
+        <button class="btn primary" type="button" disabled>Apply</button>
+        <span class="hint sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking branches and worktrees…</span>
+      </div>
+      <div class="cleanup-group" aria-busy="true">
+        <div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div><div class="sk h14 w80"></div></div>
+      </div>`;
     return;
   }
   const plan = cleanupPlan();
@@ -12745,7 +13101,7 @@ function closeSettings() {
   stopResourcesPolling();
   paint();
   if (state.prefs.showLaneResources && state.board?.root) {
-    loadBoardUsage(state.board.root);
+    loadBoardUsage(state.board.root, { force: true });
   }
 }
 
@@ -12808,6 +13164,7 @@ async function paintFeedbackQueue(box) {
   box.innerHTML = head + rows;
   box.querySelector('[data-feedback-retry]')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
+    btn.classList.add('busy');
     btn.disabled = true;
     try {
       const { sent, left } = await invoke('feedback.retry');
@@ -13336,38 +13693,56 @@ async function openInitSheet() {
 
 async function openReflogSheet(lane) {
   if (!lane) return;
-  let entries = [];
-  try {
-    entries = await invoke('reflog.list', ...pin(lane.index, { limit: 40 }));
-  } catch (e) {
-    toast(e.message || 'Couldn’t read reflog', 'bad');
-    return;
-  }
+  const tabId = state.store.activeId;
+  const root = state.board?.root;
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="reflog-title">
       <div class="eyebrow">${iconHTML('clock', 'sm')}Reflog</div>
       <h1 id="reflog-title">${esc(lane.name)}</h1>
-      <div class="list">
-        ${entries.map((e) => `
-          <div class="list-row compact">
-            <div class="name"><span class="mono">${esc(e.sha.slice(0, 7))}</span> ${esc(e.selector || '')}<small>${esc(e.subject || '')}</small></div>
-            <button class="btn" type="button" data-recover="${esc(e.sha)}">Recover…</button>
-            <button class="btn" type="button" data-reset-to="${esc(e.sha)}" data-subject="${esc(e.subject || '')}">Reset to…</button>
-          </div>`).join('') || '<div class="list-row compact"><div class="name">Empty reflog</div></div>'}
+      <div class="list" data-reflog-list aria-busy="true">
+        <div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div><div class="sk h14 w80"></div></div>
       </div>
       <div class="row-end"><button class="btn" type="button" data-close>Close</button></div>
     </form>`);
+  const mySeq = sheetSeq;
   const modal = el.sheetLayer.querySelector('.modal');
+  const listEl = modal.querySelector('[data-reflog-list]');
+  let entries = [];
+  try {
+    entries = await invoke('reflog.list', ...pin(lane.index, { limit: 40 }));
+  } catch (e) {
+    if (mySeq !== sheetSeq || !modal?.isConnected) return;
+    listEl.removeAttribute('aria-busy');
+    listEl.innerHTML = `<div class="list-row compact"><div class="name">${esc(cleanIpcError(e, 'Couldn’t read reflog'))}</div></div>`;
+    return;
+  }
+  if (mySeq !== sheetSeq || !modal?.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
+  listEl.removeAttribute('aria-busy');
+  listEl.innerHTML = entries.map((e) => `
+    <div class="list-row compact">
+      <div class="name"><span class="mono">${esc(e.sha.slice(0, 7))}</span> ${esc(e.selector || '')}<small>${esc(e.subject || '')}</small></div>
+      <button class="btn" type="button" data-recover="${esc(e.sha)}">Recover…</button>
+      <button class="btn" type="button" data-reset-to="${esc(e.sha)}" data-subject="${esc(e.subject || '')}">Reset to…</button>
+    </div>`).join('') || '<div class="list-row compact"><div class="name">Empty reflog</div></div>';
   modal.querySelectorAll('[data-recover]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const name = window.prompt('Recover as branch', `recover/${btn.dataset.recover.slice(0, 7)}`);
       if (!name?.trim()) return;
+      modal.dataset.sending = '1';
+      btn.classList.add('busy');
+      btn.disabled = true;
       try {
         const board = await invoke('reflog.recover', ...pin(lane.index, { sha: btn.dataset.recover, branch: name.trim() }));
+        if (!modal.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+        modal.dataset.sending = '';
         closeSheet();
-        settleBoard(state.store.activeId, state.board?.root, board);
-        toast(`Recovered ${name.trim()}`, 'ok');
-      } catch { /* toasted */ }
+        if (settleBoard(tabId, root, board)) toast(`Recovered ${name.trim()}`, 'ok');
+      } catch {
+        if (modal.isConnected && mySeq === sheetSeq) {
+          modal.dataset.sending = '';
+          if (btn.isConnected) { btn.classList.remove('busy'); btn.disabled = false; }
+        }
+      }
     });
   });
   modal.querySelectorAll('[data-reset-to]').forEach((btn) => {
@@ -13429,16 +13804,28 @@ async function openBisectSheet(lane) {
         <button class="btn danger" type="button" data-bisect="end" ${active ? '' : 'disabled'}>End bisect</button>
       </div>
     </form>`);
+  const tabId = state.store.activeId;
+  const root = state.board?.root;
+  const mySeq = sheetSeq;
   const modal = el.sheetLayer.querySelector('.modal');
   modal.querySelectorAll('[data-bisect]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const which = btn.dataset.bisect;
+      const btns = [...modal.querySelectorAll('[data-bisect]')];
+      modal.dataset.sending = '1';
+      btns.forEach((b) => {
+        if (b.dataset.busyDisable == null) b.dataset.busyDisable = b.disabled ? '1' : '0';
+        b.disabled = true;
+        if (b === btn) b.classList.add('busy');
+      });
       try {
         let board;
         if (which === 'start') board = await invoke('bisect.start', ...pin(lane.index, {}));
         else if (which === 'end') board = await invoke('bisect.end', ...pin(lane.index));
         else board = await invoke('bisect.mark', ...pin(lane.index, which));
-        settleBoard(state.store.activeId, state.board?.root, board);
+        if (!modal.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+        modal.dataset.sending = '';
+        settleBoard(tabId, root, board);
         const out = board?.bisectOut || '';
         if (/first '?bad'? commit/i.test(out)) {
           closeSheet();
@@ -13454,39 +13841,62 @@ async function openBisectSheet(lane) {
         else toast(`Bisect ${which}`, 'ok');
         closeSheet();
         openBisectSheet(laneByIndex(lane.index) || lane);
-      } catch { /* toasted */ }
+      } catch {
+        if (modal.isConnected && mySeq === sheetSeq) modal.dataset.sending = '';
+        btns.forEach((b) => {
+          if (!b.isConnected) return;
+          b.classList.remove('busy');
+          if (b.dataset.busyDisable != null) {
+            b.disabled = b.dataset.busyDisable === '1';
+            delete b.dataset.busyDisable;
+          }
+        });
+      }
     });
   });
 }
 
 async function openSubmodulesSheet(lane) {
   if (!lane) return;
-  let rows = [];
-  try {
-    rows = await invoke('submodule.status', ...pin(lane.index));
-  } catch {
-    rows = [];
-  }
+  const tabId = state.store.activeId;
+  const root = state.board?.root;
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="sub-title">
       <div class="eyebrow">${iconHTML('tree-structure', 'sm')}Submodules</div>
       <h1 id="sub-title">${esc(lane.name)}</h1>
-      <div class="list">
-        ${rows.length ? rows.map((r) => `
-          <div class="list-row compact">
-            <div class="name">${esc(r.path || r.raw || '')}<small>${r.uninitialized ? 'uninitialized' : r.dirty ? 'dirty' : esc(r.sha?.slice(0, 7) || '')}</small></div>
-          </div>`).join('') : '<div class="list-row compact"><div class="name">No submodules</div></div>'}
+      <div class="list" data-sub-list aria-busy="true">
+        <div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div></div>
       </div>
       <div class="row-end" style="flex-wrap:wrap">
         <button class="btn" type="button" data-close>Close</button>
-        <button class="btn" type="button" data-sub="init">Init</button>
-        <button class="btn primary" type="button" data-sub="update">Update</button>
-        <button class="btn" type="button" data-sub="sync">Sync</button>
-        <button class="btn danger" type="button" data-sub="deinit">Deinit…</button>
+        <button class="btn" type="button" data-sub="init" disabled>Init</button>
+        <button class="btn primary" type="button" data-sub="update" disabled>Update</button>
+        <button class="btn" type="button" data-sub="sync" disabled>Sync</button>
+        <button class="btn danger" type="button" data-sub="deinit" disabled>Deinit…</button>
       </div>
     </form>`);
+  const mySeq = sheetSeq;
   const modal = el.sheetLayer.querySelector('.modal');
-  modal.querySelectorAll('[data-sub]').forEach((btn) => {
+  const listEl = modal.querySelector('[data-sub-list]');
+  const subBtns = [...modal.querySelectorAll('[data-sub]')];
+  let rows = [];
+  let loadErr = '';
+  try {
+    rows = await invoke('submodule.status', ...pin(lane.index));
+  } catch (e) {
+    loadErr = cleanIpcError(e, 'Couldn’t read submodules');
+    rows = [];
+  }
+  if (mySeq !== sheetSeq || !modal?.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
+  listEl.removeAttribute('aria-busy');
+  listEl.innerHTML = loadErr
+    ? `<div class="list-row compact"><div class="name">${esc(loadErr)}</div></div>`
+    : rows.length ? rows.map((r) => `
+    <div class="list-row compact">
+      <div class="name">${esc(r.path || r.raw || '')}<small>${r.uninitialized ? 'uninitialized' : r.dirty ? 'dirty' : esc(r.sha?.slice(0, 7) || '')}</small></div>
+    </div>`).join('') : '<div class="list-row compact"><div class="name">No submodules</div></div>';
+  if (rows.length && !loadErr) subBtns.forEach((b) => { b.disabled = false; });
+  subBtns.forEach((btn) => {
     btn.addEventListener('click', async () => {
       const which = btn.dataset.sub;
       if (which === 'deinit') {
@@ -13501,60 +13911,72 @@ async function openSubmodulesSheet(lane) {
               <button class="btn danger" type="submit" disabled data-deinit-submit>Deinit</button>
             </div>
           </form>`);
+        const dfSeq = sheetSeq;
         const df = el.sheetLayer.querySelector('form');
         const submit = df.querySelector('[data-deinit-submit]');
         df.querySelector('[name=ack]')?.addEventListener('change', (e) => { submit.disabled = !e.target.checked; });
         df.addEventListener('submit', async (ev) => {
           ev.preventDefault();
           if (!df.querySelector('[name=ack]')?.checked) return;
-          closeSheet();
+          df.dataset.sending = '1';
+          submit.classList.add('busy');
+          submit.disabled = true;
           try {
             const board = await invoke('submodule.deinit', ...pin(lane.index, { force: true }));
-            settleBoard(state.store.activeId, state.board?.root, board);
-            toast('Submodule deinit', 'ok');
-          } catch { /* toasted */ }
+            if (!df.isConnected || dfSeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+            df.dataset.sending = '';
+            closeSheet();
+            if (settleBoard(tabId, root, board)) toast('Submodule deinit', 'ok');
+          } catch {
+            if (df.isConnected && dfSeq === sheetSeq) {
+              df.dataset.sending = '';
+              if (submit.isConnected) { submit.classList.remove('busy'); submit.disabled = false; }
+            }
+          }
         });
         return;
       }
+      modal.dataset.sending = '1';
+      subBtns.forEach((b) => { b.disabled = true; if (b === btn) b.classList.add('busy'); });
       try {
         const board = await invoke(`submodule.${which}`, ...pin(lane.index));
-        settleBoard(state.store.activeId, state.board?.root, board);
-        toast(`Submodule ${which}`, 'ok');
+        if (!modal.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+        modal.dataset.sending = '';
         closeSheet();
-      } catch { /* toasted */ }
+        if (settleBoard(tabId, root, board)) toast(`Submodule ${which}`, 'ok');
+      } catch {
+        if (modal.isConnected && mySeq === sheetSeq) {
+          modal.dataset.sending = '';
+          subBtns.forEach((b) => { b.disabled = false; b.classList.remove('busy'); });
+        }
+      }
     });
   });
 }
 
 async function openRemotesSheet() {
-  let remotesList = [];
-  try {
-    remotesList = await invoke('remote.list', ...pin());
-  } catch (e) {
-    toast(e.message || 'Couldn’t list remotes', 'bad');
-    return;
-  }
+  const tabId = state.store.activeId;
+  const root = state.board?.root;
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="remotes-title">
       <div class="eyebrow">${iconHTML('cloud', 'sm')}Remotes</div>
       <h1 id="remotes-title">Remotes</h1>
-      <div class="list">
-        ${remotesList.length ? remotesList.map((r) => `
-          <div class="list-row compact">
-            <div class="name"><span class="mono">${esc(r.name)}</span><small>${esc(r.fetchUrl || r.pushUrl || '')}</small></div>
-            <button class="btn" type="button" data-remote-rename="${esc(r.name)}">Rename…</button>
-            <button class="btn" type="button" data-remote-url="${esc(r.name)}">Set URL…</button>
-            <button class="btn danger" type="button" data-remote-remove="${esc(r.name)}" ${r.name === 'origin' ? 'data-origin="1"' : ''}>Remove…</button>
-          </div>`).join('') : '<div class="list-row compact"><div class="name">No remotes</div></div>'}
+      <div class="list" data-remotes-list aria-busy="true">
+        <div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div></div>
       </div>
       <label>Add name<input name="name" placeholder="upstream" /></label>
       <label>URL<input name="url" placeholder="https://github.com/org/repo.git" /></label>
       <div class="row-end">
         <button class="btn" type="button" data-close>Close</button>
-        <button class="btn primary" type="submit">Add remote</button>
+        <button class="btn primary" type="submit" data-remote-add>Add remote</button>
       </div>
     </form>`);
+  const mySeq = sheetSeq;
   const form = el.sheetLayer.querySelector('form');
+  const listEl = form.querySelector('[data-remotes-list]');
+  const addBtn = form.querySelector('[data-remote-add]');
+  let remotesList = [];
+
   const afterRemoteChange = (label, remoteName) => {
     openSheet(`
       <form class="modal" role="dialog" aria-labelledby="remote-next-title">
@@ -13579,74 +14001,141 @@ async function openRemotesSheet() {
       toast(`Fetched after ${remoteName}`, 'ok');
     });
   };
+
+  const renderRows = () => {
+    listEl.removeAttribute('aria-busy');
+    listEl.innerHTML = remotesList.length ? remotesList.map((r) => `
+      <div class="list-row compact">
+        <div class="name"><span class="mono">${esc(r.name)}</span><small>${esc(r.fetchUrl || r.pushUrl || '')}</small></div>
+        <button class="btn" type="button" data-remote-rename="${esc(r.name)}">Rename…</button>
+        <button class="btn" type="button" data-remote-url="${esc(r.name)}">Set URL…</button>
+        <button class="btn danger" type="button" data-remote-remove="${esc(r.name)}" ${r.name === 'origin' ? 'data-origin="1"' : ''}>Remove…</button>
+      </div>`).join('') : '<div class="list-row compact"><div class="name">No remotes</div></div>';
+    listEl.querySelectorAll('[data-remote-rename]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const from = btn.dataset.remoteRename;
+        const to = window.prompt(`Rename remote ${from}`, from);
+        if (!to?.trim() || to.trim() === from) return;
+        form.dataset.sending = '1';
+        btn.classList.add('busy');
+        btn.disabled = true;
+        try {
+          const board = await invoke('remote.rename', ...pin({ from, to: to.trim() }));
+          if (!form.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+          form.dataset.sending = '';
+          settleBoard(tabId, root, board);
+          await loadRemotes();
+        } catch {
+          if (form.isConnected && mySeq === sheetSeq) {
+            form.dataset.sending = '';
+            if (btn.isConnected) { btn.classList.remove('busy'); btn.disabled = false; }
+          }
+        }
+      });
+    });
+    listEl.querySelectorAll('[data-remote-url]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const name = btn.dataset.remoteUrl;
+        const url = window.prompt(`Set URL for ${name}`, remotesList.find((r) => r.name === name)?.fetchUrl || '');
+        if (!url?.trim()) return;
+        form.dataset.sending = '1';
+        btn.classList.add('busy');
+        btn.disabled = true;
+        try {
+          const board = await invoke('remote.setUrl', ...pin({ name, url: url.trim() }));
+          if (!form.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+          form.dataset.sending = '';
+          settleBoard(tabId, root, board);
+          closeSheet();
+          afterRemoteChange(`Updated ${name}`, name);
+        } catch {
+          if (form.isConnected && mySeq === sheetSeq) {
+            form.dataset.sending = '';
+            if (btn.isConnected) { btn.classList.remove('busy'); btn.disabled = false; }
+          }
+        }
+      });
+    });
+    listEl.querySelectorAll('[data-remote-remove]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const name = btn.dataset.remoteRemove;
+        openSheet(`
+          <form class="modal" role="dialog" aria-labelledby="rm-remote-title">
+            <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Remove remote</div>
+            <h1 id="rm-remote-title">Remove ${esc(name)}?</h1>
+            <p>${name === 'origin' ? 'Origin is usually required for Push/Pull. ' : ''}This only drops the remote config — local branches stay.</p>
+            <label class="check"><input type="checkbox" name="ack" /> I get it. Remove remote ${esc(name)}.</label>
+            <div class="row-end">
+              <button class="btn" type="button" data-close>Cancel</button>
+              <button class="btn danger" type="submit" disabled data-rm-submit>Remove</button>
+            </div>
+          </form>`);
+        const rmSeq = sheetSeq;
+        const rm = el.sheetLayer.querySelector('form');
+        const submit = rm.querySelector('[data-rm-submit]');
+        rm.querySelector('[name=ack]')?.addEventListener('change', (e) => { submit.disabled = !e.target.checked; });
+        rm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          if (!rm.querySelector('[name=ack]')?.checked) return;
+          rm.dataset.sending = '1';
+          submit.classList.add('busy');
+          submit.disabled = true;
+          try {
+            const board = await invoke('remote.remove', ...pin({ name, force: true }));
+            if (!rm.isConnected || rmSeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+            rm.dataset.sending = '';
+            settleBoard(tabId, root, board);
+            closeSheet();
+            toast(`Removed ${name}`, 'ok');
+            openRemotesSheet();
+          } catch {
+            if (rm.isConnected && rmSeq === sheetSeq) {
+              rm.dataset.sending = '';
+              if (submit.isConnected) { submit.classList.remove('busy'); submit.disabled = false; }
+            }
+          }
+        });
+      });
+    });
+  };
+
+  const loadRemotes = async () => {
+    try {
+      const next = await invoke('remote.list', ...pin());
+      if (mySeq !== sheetSeq || !form?.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
+      remotesList = next || [];
+      renderRows();
+    } catch (e) {
+      if (mySeq !== sheetSeq || !form?.isConnected) return;
+      listEl.removeAttribute('aria-busy');
+      listEl.innerHTML = `<div class="list-row compact"><div class="name">${esc(cleanIpcError(e, 'Couldn’t list remotes'))}</div></div>`;
+    }
+  };
+
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const name = String(form.querySelector('[name=name]')?.value || '').trim();
     const url = String(form.querySelector('[name=url]')?.value || '').trim();
     if (!name || !url) return;
+    form.dataset.sending = '1';
+    addBtn.classList.add('busy');
+    addBtn.disabled = true;
     try {
       const board = await invoke('remote.add', ...pin({ name, url }));
-      settleBoard(state.store.activeId, state.board?.root, board);
+      if (!form.isConnected || mySeq !== sheetSeq || state.store.activeId !== tabId || state.board?.root !== root) return;
+      form.dataset.sending = '';
+      settleBoard(tabId, root, board);
       closeSheet();
       afterRemoteChange(`Added ${name}`, name);
-    } catch { /* toasted */ }
+    } catch {
+      if (form.isConnected && mySeq === sheetSeq) {
+        form.dataset.sending = '';
+        if (addBtn.isConnected) { addBtn.classList.remove('busy'); addBtn.disabled = false; }
+      }
+    }
   });
-  form.querySelectorAll('[data-remote-rename]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const from = btn.dataset.remoteRename;
-      const to = window.prompt(`Rename remote ${from}`, from);
-      if (!to?.trim() || to.trim() === from) return;
-      try {
-        const board = await invoke('remote.rename', ...pin({ from, to: to.trim() }));
-        settleBoard(state.store.activeId, state.board?.root, board);
-        closeSheet();
-        openRemotesSheet();
-      } catch { /* toasted */ }
-    });
-  });
-  form.querySelectorAll('[data-remote-url]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const name = btn.dataset.remoteUrl;
-      const url = window.prompt(`Set URL for ${name}`, remotesList.find((r) => r.name === name)?.fetchUrl || '');
-      if (!url?.trim()) return;
-      try {
-        const board = await invoke('remote.setUrl', ...pin({ name, url: url.trim() }));
-        settleBoard(state.store.activeId, state.board?.root, board);
-        closeSheet();
-        afterRemoteChange(`Updated ${name}`, name);
-      } catch { /* toasted */ }
-    });
-  });
-  form.querySelectorAll('[data-remote-remove]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const name = btn.dataset.remoteRemove;
-      openSheet(`
-        <form class="modal" role="dialog" aria-labelledby="rm-remote-title">
-          <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Remove remote</div>
-          <h1 id="rm-remote-title">Remove ${esc(name)}?</h1>
-          <p>${name === 'origin' ? 'Origin is usually required for Push/Pull. ' : ''}This only drops the remote config — local branches stay.</p>
-          <label class="check"><input type="checkbox" name="ack" /> I get it. Remove remote ${esc(name)}.</label>
-          <div class="row-end">
-            <button class="btn" type="button" data-close>Cancel</button>
-            <button class="btn danger" type="submit" disabled data-rm-submit>Remove</button>
-          </div>
-        </form>`);
-      const rm = el.sheetLayer.querySelector('form');
-      const submit = rm.querySelector('[data-rm-submit]');
-      rm.querySelector('[name=ack]')?.addEventListener('change', (e) => { submit.disabled = !e.target.checked; });
-      rm.addEventListener('submit', async (ev) => {
-        ev.preventDefault();
-        if (!rm.querySelector('[name=ack]')?.checked) return;
-        closeSheet();
-        try {
-          const board = await invoke('remote.remove', ...pin({ name, force: true }));
-          settleBoard(state.store.activeId, state.board?.root, board);
-          toast(`Removed ${name}`, 'ok');
-          openRemotesSheet();
-        } catch { /* toasted */ }
-      });
-    });
-  });
+
+  loadRemotes();
 }
 
 async function openRepoPath(path) {
@@ -14155,35 +14644,6 @@ async function startNudges() {
 
 async function boot() {
   applyRunLogHeight();
-  if (api) {
-    try {
-      state.prefs = await invoke('prefs.get');
-      applyPrefs();
-    } catch { /* defaults */ }
-    try {
-      const v = await invoke('app.version');
-      state.appInfo = (v && typeof v === 'object')
-        ? {
-            version: String(v.version || ''),
-            commit: String(v.commit || ''),
-            committedAt: String(v.committedAt || ''),
-          }
-        : { version: String(v || ''), commit: '', committedAt: '' };
-    } catch {
-      state.appInfo = { version: '', commit: '', committedAt: '' };
-    }
-  } else {
-    // Vite-only: keep a version so BETA never stands alone in the title bar.
-    state.appInfo = { version: '0.2.14', commit: '', committedAt: '' };
-  }
-  paintVersion();
-  try {
-    await startNudges();
-  } catch { /* preview has no prefs / agents bridge */ }
-  if (api) try {
-    const u = await invoke('app.update.state');
-    if (u) state.update = u;
-  } catch { /* updater optional */ }
   if (typeof api?.onUpdate === 'function') {
     api.onUpdate((u) => applyUpdateState(u));
   }
@@ -14239,27 +14699,57 @@ async function boot() {
   el.tabScrollNext?.addEventListener('click', () => scrollTabsBy(1));
   if (el.tabAdd) el.tabAdd.title = `New tab (${MOD}T)`;
   el.tabAdd?.addEventListener('click', openNewTab);
+
+  // Fetch critical startup state (prefs + tabs) first, and let version/update/editors load concurrently.
+  const prefsPromise = api
+    ? invoke('prefs.get').then((p) => { state.prefs = p; applyPrefs(); }).catch(() => {})
+    : Promise.resolve();
+  const versionPromise = api
+    ? invoke('app.version').then((v) => {
+      state.appInfo = (v && typeof v === 'object')
+        ? {
+            version: String(v.version || ''),
+            commit: String(v.commit || ''),
+            committedAt: String(v.committedAt || ''),
+          }
+        : { version: String(v || ''), commit: '', committedAt: '' };
+    }).catch(() => {
+      state.appInfo = { version: '', commit: '', committedAt: '' };
+    })
+    : Promise.resolve().then(() => {
+      state.appInfo = { version: '0.2.14', commit: '', committedAt: '' };
+    });
+  versionPromise.then(() => { paintVersion(); });
+  Promise.all([prefsPromise, versionPromise]).then(() => startNudges()).catch(() => {});
+
   if (api) {
-    try {
-      state.editors = await invoke('os.editors');
-    } catch { state.editors = []; }
-    try {
-      state.diffMergeTools = await invoke('os.diffMergeTools');
-    } catch { state.diffMergeTools = []; }
+    invoke('app.update.state').then((u) => { if (u) applyUpdateState(u); }).catch(() => {});
+    invoke('os.editors').then((r) => {
+      state.editors = r || [];
+      if (state.board) paintHeader();
+    }).catch(() => { state.editors = []; });
+    invoke('os.diffMergeTools').then((r) => { state.diffMergeTools = r || []; }).catch(() => { state.diffMergeTools = []; });
     invoke('os.shells').then((r) => { state.shells = r; }).catch(() => {});
   }
-  const store = api ? await invoke('tabs.list') : { tabs: [], activeId: null };
+
+  const [, store] = await Promise.all([
+    prefsPromise,
+    api ? invoke('tabs.list') : Promise.resolve({ tabs: [], activeId: null }),
+  ]);
   applyStore(store);
   if (store.activeId) {
     const tab = store.tabs.find((t) => t.id === store.activeId);
-    setLoading(true, 'Opening repository…', tab?.path || '');
+    setLoading(true, 'Opening repository…', tab?.path || '', { immediate: true });
+    paintTabs();
     try {
       const board = await invoke('board.get', tab.path, { tier: 'local' });
+      if (state.switchSeq !== 0 || state.store.activeId !== store.activeId) return;
       applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0 });
       if (board?.root) {
         triggerBackgroundFetch(store.activeId, board.root, nonWipSeqByTab.get(store.activeId) || 0, { checkOrigin: true, force: true });
       }
     } catch (e) {
+      if (state.switchSeq !== 0 || state.store.activeId !== store.activeId) return;
       state.loadError = {
         message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
         path: tab?.path || '',
@@ -14489,60 +14979,88 @@ function openProtectedDivergeSheet(lane) {
 async function openEditHistorySheet(sha) {
   const lane = requireSelectedLane();
   if (!lane || lane.isPrimary) return;
+  const tabId = state.store.activeId;
+  const root = state.board?.root;
   const team = state.board?.teamRef || 'main';
+  const dirty = Number(lane.dirty || 0) > 0;
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="edit-hist-title" style="max-width:560px">
+      <div class="eyebrow">${iconHTML('list', 'sm')}Edit history</div>
+      <h1 id="edit-hist-title">Oldest at top (todo order)</h1>
+      <p data-edit-hist-lede>Loading commits ahead of <span class="mono">${esc(team)}</span>…</p>
+      <div class="list todo-list" data-todo aria-busy="true">
+        <div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div><div class="sk h14 w80"></div></div>
+      </div>
+      <div class="row-end todo-actions">
+        <button class="btn" type="button" data-close>Cancel</button>
+        ${dirty ? `<button class="btn" type="button" data-edit-commit hidden>Commit…</button>
+        <button class="btn" type="button" data-edit-stash hidden>Stash</button>` : ''}
+        <button class="btn primary" type="submit" data-edit-run disabled>Run</button>
+      </div>
+    </form>`);
+  const mySeq = sheetSeq;
+  const modal = el.sheetLayer.querySelector('.modal');
+  const listEl = modal.querySelector('[data-todo]');
+  const ledeEl = modal.querySelector('[data-edit-hist-lede]');
+  const runBtn = modal.querySelector('[data-edit-run]');
+  const closeBtn = modal.querySelector('[data-close]');
+  const commitBtn = modal.querySelector('[data-edit-commit]');
+  const stashBtn = modal.querySelector('[data-edit-stash]');
+  commitBtn?.addEventListener('click', () => {
+    closeSheet();
+    openCommitSheet(lane);
+  });
+  stashBtn?.addEventListener('click', () => {
+    closeSheet();
+    handleAction('stash', lane);
+  });
+
   let entries = [];
   try {
     entries = await invoke('lane.rebaseRange', ...pin(lane.index, { onto: team, limit: 40 }));
   } catch (e) {
-    toast(e.message || 'Couldn’t load history range', 'bad');
+    if (mySeq !== sheetSeq || !modal?.isConnected) return;
+    listEl.removeAttribute('aria-busy');
+    ledeEl.textContent = cleanIpcError(e, 'Couldn’t load history range');
+    listEl.innerHTML = '';
+    if (runBtn) runBtn.hidden = true;
+    if (closeBtn) closeBtn.textContent = 'Close';
     return;
   }
+  if (mySeq !== sheetSeq || !modal?.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
+  listEl.removeAttribute('aria-busy');
   if (!entries.length) {
-    toast('Nothing to edit — already on the base', 'ok');
+    ledeEl.textContent = 'Nothing to edit — already on the base.';
+    listEl.innerHTML = '<div class="list-row compact"><div class="name">No unique commits ahead of base</div></div>';
+    if (runBtn) runBtn.hidden = true;
+    if (closeBtn) closeBtn.textContent = 'Close';
     return;
   }
+  if (closeBtn) closeBtn.textContent = 'Abort';
+  if (commitBtn) commitBtn.hidden = false;
+  if (stashBtn) stashBtn.hidden = false;
   // If opened from a mid commit, keep from that commit through tip (still oldest-first list).
   if (sha) {
     const idx = entries.findIndex((e) => e.sha === sha || e.sha.startsWith(sha) || sha.startsWith(e.sha));
     if (idx >= 0) entries = entries.slice(idx);
   }
   const ops = ['pick', 'reword', 'edit', 'squash', 'fixup', 'drop'];
-  const dirty = Number(lane.dirty || 0) > 0;
-  openSheet(`
-    <form class="modal" role="dialog" aria-labelledby="edit-hist-title" style="max-width:560px">
-      <div class="eyebrow">${iconHTML('list', 'sm')}Edit history</div>
-      <h1 id="edit-hist-title">Oldest at top (todo order)</h1>
-      <p>${dirty
-        ? 'Working tree is dirty. Commit or Stash before Run — no silent auto-stash.'
-        : `Preview only until Run. Onto <span class="mono">${esc(team)}</span>.`}</p>
-      <div class="list todo-list" data-todo>
-        ${entries.map((e, i) => `
-          <div class="list-row todo-row" data-todo-idx="${i}" draggable="false">
-            <div class="todo-move">
-              <button class="iconbtn framed" type="button" data-todo-up title="Move up" aria-label="Move up">${iconHTML('arrow-up', 'sm')}</button>
-              <button class="iconbtn framed" type="button" data-todo-down title="Move down" aria-label="Move down">${iconHTML('caret-down', 'sm')}</button>
-            </div>
-            <select class="todo-op" name="op-${i}">${ops.map((o) => `<option value="${o}"${o === 'pick' ? ' selected' : ''}>${o}</option>`).join('')}</select>
-            <div class="name"><span class="mono">${esc(e.sha.slice(0, 7))}</span><small>${esc(e.subject)}</small></div>
-          </div>`).join('')}
+  ledeEl.innerHTML = dirty
+    ? 'Working tree is dirty. Commit or Stash before Run — no silent auto-stash.'
+    : `Preview only until Run. Onto <span class="mono">${esc(team)}</span>.`;
+  listEl.innerHTML = entries.map((e, i) => `
+    <div class="list-row todo-row" data-todo-idx="${i}" draggable="false">
+      <div class="todo-move">
+        <button class="iconbtn framed" type="button" data-todo-up title="Move up" aria-label="Move up">${iconHTML('arrow-up', 'sm')}</button>
+        <button class="iconbtn framed" type="button" data-todo-down title="Move down" aria-label="Move down">${iconHTML('caret-down', 'sm')}</button>
       </div>
-      <div class="row-end todo-actions">
-        <button class="btn" type="button" data-close>Abort</button>
-        ${dirty ? `<button class="btn" type="button" data-edit-commit>Commit…</button>
-        <button class="btn" type="button" data-edit-stash>Stash</button>` : ''}
-        <button class="btn primary" type="submit" ${dirty ? 'disabled title="Commit or Stash first"' : ''}>Run</button>
-      </div>
-    </form>`);
-  const modal = el.sheetLayer.querySelector('.modal');
-  modal.querySelector('[data-edit-commit]')?.addEventListener('click', () => {
-    closeSheet();
-    openCommitSheet(lane);
-  });
-  modal.querySelector('[data-edit-stash]')?.addEventListener('click', () => {
-    closeSheet();
-    handleAction('stash', lane);
-  });
-  const listEl = modal.querySelector('[data-todo]');
+      <select class="todo-op" name="op-${i}">${ops.map((o) => `<option value="${o}"${o === 'pick' ? ' selected' : ''}>${o}</option>`).join('')}</select>
+      <div class="name"><span class="mono">${esc(e.sha.slice(0, 7))}</span><small>${esc(e.subject)}</small></div>
+    </div>`).join('');
+  if (runBtn) {
+    runBtn.disabled = dirty;
+    if (dirty) runBtn.title = 'Commit or Stash first';
+  }
   const moveRow = (from, to) => {
     if (to < 0 || to >= entries.length) return;
     const [row] = entries.splice(from, 1);
@@ -15056,23 +15574,30 @@ function openResetSheet(sha, subject, opts = {}) {
 async function openCreateTagSheet(sha) {
   const lane = requireSelectedLane();
   if (!lane) return;
-  let canSign = false;
-  try {
-    canSign = Boolean(await invoke('tag.signingAvailable', ...pin()));
-  } catch { /* hide signed */ }
+  const tabId = state.store.activeId;
+  const root = state.board?.root;
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="tag-title">
       <div class="eyebrow">${iconHTML('star', 'sm')}Create tag</div>
       <h1 id="tag-title">Tag ${esc(sha.slice(0, 7))}</h1>
-      <label>Name<input name="name" required placeholder="v1.2.3" /></label>
+      <label>Name<input name="name" required autofocus placeholder="v1.2.3" /></label>
       <label>Annotation (optional)<textarea name="message" rows="2" placeholder="Leave empty for a lightweight tag"></textarea></label>
-      ${canSign ? '<label class="check"><input type="checkbox" name="signed" /> Sign this tag (uses your configured signing key)</label>' : ''}
+      <div data-tag-sign-slot></div>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn primary" type="submit">Create tag</button>
       </div>
     </form>`);
+  const mySeq = sheetSeq;
   const form = el.sheetLayer.querySelector('form');
+  form.querySelector('[name=name]')?.focus();
+  invoke('tag.signingAvailable', ...pin()).then((canSign) => {
+    if (!canSign || mySeq !== sheetSeq || !form.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
+    const slot = form.querySelector('[data-tag-sign-slot]');
+    if (slot && !slot.childElementCount) {
+      slot.innerHTML = '<label class="check"><input type="checkbox" name="signed" /> Sign this tag (uses your configured signing key)</label>';
+    }
+  }).catch(() => {});
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const name = String(form.querySelector('[name=name]')?.value || '').trim();
