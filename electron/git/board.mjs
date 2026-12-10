@@ -12,6 +12,7 @@ import { assignColumns } from './graph-columns.mjs';
 import { BASELINE_KEY, LEGACY_TEAM_BRANCH_KEY, TEAM_BRANCH_KEY, manifestPath } from '../paths.mjs';
 import { probeOrigin, originSummaryFromUrl } from './remote-health.mjs';
 import { peekSquashConflict } from './conflict.mjs';
+import { followedBranches, followInfo } from './follow.mjs';
 
 /** SHA-256 of trimmed lowercase email for Gravatar (empty if no email). */
 export function emailAvatarHash(email) {
@@ -1052,12 +1053,13 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
   }
 
   const hasHeadSha = trees.some((t) => t.head && /^[0-9a-f]{7,64}$/i.test(t.head) && !/^0+$/.test(t.head));
-  const [refSnap, hasCommit, manifest, stashRaw, localCfg] = await Promise.all([
+  const [refSnap, hasCommit, manifest, stashRaw, localCfg, followed] = await Promise.all([
     readRefSnapshot(top),
     hasHeadSha ? Promise.resolve(true) : gitOk(['rev-parse', '--verify', '--quiet', 'HEAD'], top),
     loadManifest(manifestPath(trees[0].path)).catch(() => null),
     git(['stash', 'list', '--format=%gd%x1f%cr%x1f%s'], top).catch(() => ''),
     readLocalConfig(top),
+    followedBranches(top),
   ]);
   const [slotMap, shared] = await Promise.all([
     syncBoardSlots(top, trees, manifest),
@@ -1235,6 +1237,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       dirtyFiles,
       submodules,
       onTeamBranch: onTeam,
+      follow: index === 0 || onTeam ? null : followInfo(top, branch, followed),
       readiness,
       authorship: tip?.kind ?? 'human',
       tool: tip?.tool ?? null,

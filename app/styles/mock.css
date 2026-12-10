@@ -2433,6 +2433,44 @@ a.navitem.back {
   background: var(--primary-hover);
 }
 
+/* Follow main: [Pull][↻ main 3↓] reads as one control with two halves. */
+.btn-join {
+  display: inline-flex;
+  flex: none;
+}
+.btn-join > .btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.btn-join > .btn + .btn {
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.btn-join > .btn:hover,
+.btn-join > .btn.on,
+.btn-join > .btn.warn {
+  position: relative;
+}
+.btn.follow-seg {
+  gap: 5px;
+  padding-inline: 8px;
+  color: var(--ink-subtle);
+}
+.btn.follow-seg .mono {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.btn.follow-seg.on {
+  color: var(--primary-hover);
+  border-color: var(--primary);
+}
+.btn.follow-seg.warn {
+  color: var(--warning);
+  border-color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface-2));
+}
+
 .btn.ghost-danger {
   color: var(--danger);
   border-color: transparent;

@@ -16,6 +16,7 @@ import { watchRepo, stopWatch, stopAllWatches, isWatchingRepo, suppressWatch, re
 import { git } from './git/run.mjs';
 import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
 import * as ops from './git/ops.mjs';
+import { setFollow, syncFollowers } from './git/follow.mjs';
 import * as undo from './git/undo.mjs';
 import * as tags from './git/tags.mjs';
 import * as rebaseI from './git/rebase-i.mjs';
@@ -570,6 +571,14 @@ ipcMain.handle('repo.fetch', async (_e, rootArg, opts) => {
   if (!root) return { changed: false };
   return boardCoord.withMutation(root, async () => {
     const readRefs = () => git(['for-each-ref', 'refs/remotes/origin', '--format=%(refname)%09%(objectname)'], root).catch(() => '');
+    // Follow main runs after every fetch, even a failed one: a lane waiting on a dirty tree may be clean now.
+    const followAfterFetch = async () => {
+      const follow = await syncFollowers(root).catch((e) => { console.error('[plenum] follow main failed', e.message); return []; });
+      if (!follow.length) return null;
+      const board = await postRemoteBoard(root, { historyLimit: opts?.historyLimit });
+      if (board?.root) ensureRepoWatch(board.root);
+      return { changed: true, board, follow };
+    };
     const before = await readRefs();
     try {
       await Promise.race([
@@ -577,6 +586,8 @@ ipcMain.handle('repo.fetch', async (_e, rootArg, opts) => {
         new Promise((_, reject) => setTimeout(() => reject(new Error('fetch timeout')), 15000)),
       ]);
     } catch {
+      const follow = await followAfterFetch();
+      if (follow) return follow;
       if (opts?.checkOrigin) {
         const origin = await probeOrigin(root).catch(() => null);
         return { changed: false, origin };
@@ -584,6 +595,8 @@ ipcMain.handle('repo.fetch', async (_e, rootArg, opts) => {
       return { changed: false };
     }
     const after = await readRefs();
+    const follow = await followAfterFetch();
+    if (follow) return follow;
     if (before === after) {
       if (opts?.checkOrigin) {
         const url = (await git(['remote', 'get-url', 'origin'], root).catch(() => '')).trim();
@@ -955,6 +968,10 @@ ipcMain.handle('lane.pull', async (e, ...args) => {
     throw err;
   }
 });
+ipcMain.handle('lane.follow', (_e, ...args) => withMutatedRoot(async (root, laneIndex, on) => {
+  const follow = await setFollow(root, laneIndex, Boolean(on));
+  return { board: await postRemoteBoard(root), follow };
+}, ...args));
 ipcMain.handle('lane.rebase', async (e, ...args) => {
   try {
     return await withMutatedRoot((root, laneIndex, onto) => ops.rebaseLane(root, laneIndex, onto, {

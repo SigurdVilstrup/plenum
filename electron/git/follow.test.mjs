@@ -1,0 +1,118 @@
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { followedBranches, followInfo, resetFollowStatus, setFollow, syncFollowers } from './follow.mjs';
+import { detectOperation } from './conflict.mjs';
+import { gitIdentity, tmpDir } from './test-tmp.mjs';
+
+const sh = (args, cwd) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString();
+
+/** Repo + origin + lane `feat/x` at .worktrees/x, plus a second clone to push to main from. */
+function fixture() {
+  const root = tmpDir('fol-');
+  const bare = `${tmpDir('fol-bare-')}.git`;
+  fs.rmSync(bare, { recursive: true, force: true });
+  sh(['init', '-b', 'main', root]);
+  gitIdentity(root, sh);
+  fs.writeFileSync(path.join(root, 'a.txt'), 'one\ntwo\nthree\n');
+  sh(['add', '.'], root);
+  sh(['commit', '-m', 'base'], root);
+  sh(['init', '--bare', '-b', 'main', bare]);
+  sh(['remote', 'add', 'origin', bare], root);
+  sh(['push', '-u', 'origin', 'main'], root);
+  const lane = path.join(root, '.worktrees', 'x');
+  sh(['worktree', 'add', '-b', 'feat/x', lane, 'origin/main'], root);
+  gitIdentity(lane, sh);
+  const other = tmpDir('fol-other-');
+  fs.rmSync(other, { recursive: true, force: true });
+  sh(['clone', bare, other], root);
+  gitIdentity(other, sh);
+  const pushMain = (file, body) => {
+    fs.writeFileSync(path.join(other, file), body);
+    sh(['commit', '-am', `main: ${file}`], other);
+    sh(['push', 'origin', 'main'], other);
+    sh(['fetch', 'origin'], root);
+  };
+  fs.writeFileSync(path.join(other, 'b.txt'), '');
+  sh(['add', 'b.txt'], other);
+  return { root, lane, pushMain };
+}
+
+beforeEach(() => resetFollowStatus());
+
+test('not following: lane is left alone', async () => {
+  const { root, lane, pushMain } = fixture();
+  pushMain('b.txt', 'main\n');
+  assert.deepEqual(await syncFollowers(root), []);
+  assert.equal(fs.existsSync(path.join(lane, 'b.txt')), false);
+});
+
+test('follow: fast-forwards a lane with no own commits, stored in git config', async () => {
+  const { root, lane, pushMain } = fixture();
+  pushMain('b.txt', 'main\n');
+  const events = await setFollow(root, 1, true);
+  assert.deepEqual(events.map((e) => [e.branch, e.state, e.count]), [['feat/x', 'pulled', 1]]);
+  assert.equal(fs.readFileSync(path.join(lane, 'b.txt'), 'utf8'), 'main\n');
+  assert.deepEqual([...await followedBranches(lane)], ['feat/x']);
+  assert.equal(followInfo(fs.realpathSync(root), 'feat/x', await followedBranches(root)).state, 'pulled');
+  await setFollow(root, 1, false);
+  assert.equal((await followedBranches(root)).size, 0);
+});
+
+test('follow: never merges into a lane with its own commits, flags it once per main tip', async () => {
+  const { root, lane, pushMain } = fixture();
+  fs.writeFileSync(path.join(lane, 'c.txt'), 'lane\n');
+  sh(['add', 'c.txt'], lane);
+  sh(['commit', '-m', 'lane work'], lane);
+  const before = sh(['rev-parse', 'HEAD'], lane);
+  await setFollow(root, 1, true);
+  pushMain('b.txt', 'main\n');
+  const [ev] = await syncFollowers(root);
+  assert.deepEqual([ev.state, ev.count], ['diverged', 1]);
+  assert.equal(sh(['rev-parse', 'HEAD'], lane), before, 'no merge, no rebase');
+  assert.deepEqual(await syncFollowers(root), [], 'same main: no repeat');
+  pushMain('b.txt', 'main 2\n');
+  assert.equal((await syncFollowers(root))[0].count, 2, 'main moved again: flagged again');
+});
+
+test('follow: tracked changes wait, untracked files do not block', async () => {
+  const { root, lane, pushMain } = fixture();
+  await setFollow(root, 1, true);
+  pushMain('b.txt', 'main\n');
+  fs.writeFileSync(path.join(lane, 'a.txt'), 'edited\n');
+  assert.deepEqual(await syncFollowers(root), []);
+  assert.equal(fs.existsSync(path.join(lane, 'b.txt')), false);
+  sh(['checkout', 'a.txt'], lane);
+  fs.writeFileSync(path.join(lane, 'scratch.txt'), 'untracked\n');
+  assert.equal((await syncFollowers(root))[0].state, 'pulled');
+});
+
+test('follow: conflict is caught without touching the lane, pauses until main moves again', async () => {
+  const { root, lane, pushMain } = fixture();
+  fs.writeFileSync(path.join(lane, 'a.txt'), 'lane\n');
+  sh(['commit', '-am', 'lane edit'], lane);
+  const before = sh(['rev-parse', 'HEAD'], lane);
+  await setFollow(root, 1, true);
+  pushMain('a.txt', 'main\n');
+  const [ev] = await syncFollowers(root);
+  assert.equal(ev.state, 'paused');
+  assert.equal(ev.files, 1);
+  assert.equal(await detectOperation(lane), null);
+  assert.equal(sh(['rev-parse', 'HEAD'], lane), before);
+  assert.equal(sh(['status', '--porcelain'], lane), '');
+  assert.deepEqual(await syncFollowers(root), [], 'same main: no retry, no repeat toast');
+  fs.writeFileSync(path.join(lane, 'c.txt'), 'wip\n');
+  sh(['add', 'c.txt'], lane);
+  assert.deepEqual(await syncFollowers(root), [], 'dirty: waiting');
+  sh(['commit', '-m', 'wip'], lane);
+  assert.deepEqual(await syncFollowers(root), [], 'clean again on the same main: still no repeat toast');
+  pushMain('b.txt', 'more\n');
+  assert.equal((await syncFollowers(root))[0].state, 'paused', 'main moved: retried, still conflicts');
+});
+
+test('setFollow refuses Protected', async () => {
+  const { root } = fixture();
+  await assert.rejects(setFollow(root, 0, true), /Protected/);
+});

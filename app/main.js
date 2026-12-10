@@ -4295,6 +4295,89 @@ function boardBisecting() {
   return Boolean(state.board?.bisecting);
 }
 
+/** Follow main applies to lanes on their own branch: not Protected, detached, mid-operation, or on the team branch. */
+function canFollow(l) {
+  return Boolean(l && !l.isPrimary && l.branch && !l.detached && !l.onTeamBranch && !l.operation && !boardBisecting());
+}
+
+/** While following a lane that can just fast-forward, "Rebase onto…" is redundant. */
+function followHandlesBehind(l) {
+  return Boolean(l?.follow && !['diverged', 'paused', 'error'].includes(l.follow.state));
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** [Pull][↻ main 3↓]: off, following, waiting, or paused on a conflict. */
+function followSegHTML(l) {
+  if (!canFollow(l)) return '';
+  const team = state.board?.teamBranch || 'main';
+  const f = l.follow;
+  const behind = Number(l.behind) || 0;
+  const label = `<span class="mono">${esc(team)}${behind ? ` ${behind}↓` : ''}</span>`;
+  const seg = (cls, ico, act, title) => `<button class="btn follow-seg${cls ? ` ${cls}` : ''}" type="button" data-act="${act}" data-follow title="${esc(title)}" aria-label="${esc(title)}">${iconHTML(ico, 'sm')}${label}</button>`;
+  if (!f) {
+    return seg('', 'arrows-clockwise', 'follow', `Follow ${team}: after every fetch, pull new commits from ${team} when ${l.branch} can just fast-forward. Anything else is flagged, never merged.`);
+  }
+  if (f.state === 'paused') {
+    return seg('warn', 'warning-circle', 'followPull', `${team} conflicts with ${l.branch} in ${plural(f.files || 0, 'file')}. Click to pull and resolve. Right-click to stop following.`);
+  }
+  if (f.state === 'error') {
+    return seg('warn', 'warning-circle', 'followPull', `Couldn’t pull ${team}: ${f.message || 'git failed'}. Click to pull now. Right-click to stop following.`);
+  }
+  if (behind && f.state === 'diverged') {
+    return seg('on', 'git-merge', 'followPull', `${l.branch} has its own commits, so ${team} needs a merge or rebase. Plenum won’t do that on its own. Click to choose. Right-click to stop following.`);
+  }
+  if (behind && f.state === 'waiting') {
+    return seg('on', 'clock', 'follow', `Waiting: commit or stash your changes and ${team} pulls in on the next fetch. Click to stop following.`);
+  }
+  const last = f.state === 'pulled' && f.count ? ` Last pulled ${plural(f.count, 'commit')}.` : '';
+  return seg('on', 'arrows-clockwise', 'follow', `Following ${team}.${last} Click to stop.`);
+}
+
+async function toggleFollow(lane, on) {
+  const team = state.board?.teamBranch || 'main';
+  const tabId = beginOp('follow');
+  if (!tabId) return;
+  const root = state.board?.root;
+  try {
+    const res = await invoke('lane.follow', ...pin(lane.index, on));
+    if (!settleBoard(tabId, root, res?.board)) return;
+    if (res.follow?.length) toastFollowEvents(res.follow);
+    else if (on) toast(`${lane.branch} follows ${team}`, 'ok', { detail: `After every fetch, Plenum fast-forwards to ${team} when it can, and flags anything that needs a merge or rebase.` });
+    else toast(`${lane.branch} stopped following ${team}`, 'ok', { action: { label: 'Follow again', run: () => toggleFollow(laneByIndex(lane.index) || lane, true) } });
+  } finally {
+    endOp(tabId, 'follow');
+  }
+}
+
+/** Flagged lanes go through the normal Pull sheet: you pick merge or rebase, conflicts open the walk. */
+function pullTeamNow(lane) {
+  // Not ahead: 'merge' pulls origin/<team> and git fast-forwards ('ff-only' would pull the lane's own upstream).
+  return Number(lane.ahead) > 0 ? openPullChoiceSheet(lane) : pullWithMode(lane, 'merge');
+}
+
+function toastFollowEvents(events) {
+  for (const ev of events) {
+    const lane = laneByIndex(ev.laneIndex);
+    const team = ev.team || 'main';
+    if (ev.state === 'pulled') {
+      toast(`Pulled ${plural(ev.count, 'commit')} from ${team} into ${ev.branch}`, 'ok');
+    } else if (['diverged', 'paused', 'error'].includes(ev.state)) {
+      const msg = ev.state === 'diverged'
+        ? `${team} moved ${plural(ev.count, 'commit')} ahead of ${ev.branch}, which has its own commits. Pull when you’re ready; Plenum won’t merge or rebase on its own.`
+        : ev.state === 'paused'
+          ? `${team} conflicts with ${ev.branch} in ${plural(ev.files, 'file')}. Nothing changed.`
+          : `Couldn’t pull ${team} into ${ev.branch}: ${ev.message}`;
+      toast(msg, ev.state === 'diverged' ? '' : 'warn', {
+        actions: lane ? [
+          { label: ev.state === 'paused' ? 'Pull and resolve…' : 'Pull…', primary: true, run: () => pullTeamNow(laneByIndex(ev.laneIndex) || lane) },
+          { label: 'Stop following', run: () => toggleFollow(laneByIndex(ev.laneIndex) || lane, false) },
+        ] : null,
+      });
+    }
+  }
+}
+
 function gitActionsHTML(l) {
   // Fixed slots: Commit · Stash · Pop · Pull · Push (or Force push when diverged).
   const stashes = state.board?.stashCount || 0;
@@ -4332,7 +4415,9 @@ function gitActionsHTML(l) {
   const pullTitle = diverged
     ? `Diverged from ${esc(tip?.upstream || 'upstream')}. Pull would re-merge the old remote tip — Force push is usually right after a rebase.`
     : `${pullBehind ? `${pullBehind} behind ${esc(tip.upstream)}. ` : ''}Pull ${esc(l.name)} (ff-only)`;
-  a.push(`<button class="btn${pullBehind && !diverged ? ' primary' : ''}" type="button" data-act="pull" title="${pullTitle}">${iconHTML('cloud-arrow-down', 'sm')}Pull${pullBehind ? ` <span class="mono">${pullBehind}↓</span>` : ''}</button>`);
+  const pullBtn = `<button class="btn${pullBehind && !diverged ? ' primary' : ''}" type="button" data-act="pull" title="${pullTitle}">${iconHTML('cloud-arrow-down', 'sm')}Pull${pullBehind ? ` <span class="mono">${pullBehind}↓</span>` : ''}</button>`;
+  const followSeg = followSegHTML(l);
+  a.push(followSeg ? `<span class="btn-join">${pullBtn}${followSeg}</span>` : pullBtn);
   if (diverged) {
     const up = tip?.upstream || 'upstream';
     const ahead = tip?.upstreamAhead || 0;
@@ -4351,7 +4436,7 @@ function gitActionsHTML(l) {
       : `<button class="btn" type="button" data-act="push" disabled title="Nothing to push">${iconHTML('arrow-up', 'sm')}Push</button>`);
   }
   if (!l.isPrimary && l.readiness !== 'safe') {
-    if (l.behind) {
+    if (l.behind && !followHandlesBehind(l)) {
       a.push(`<button class="btn" type="button" data-act="rebase" title="Rebase onto a tip (default ${esc(state.board.teamRef)})">${iconHTML('arrow-counter-clockwise', 'sm')}Rebase onto…</button>`);
     } else if (l.ahead && !l.dirty) {
       a.push(`<button class="btn" type="button" data-act="finish" title="Finish this lane: pick merge target, stop, remove">${iconHTML('git-merge', 'sm')}Finish…</button>`);
@@ -4658,6 +4743,10 @@ function paintHeader() {
       handleAction(btn.dataset.act, l, btn.dataset.url);
     });
   });
+  el.laneHead.querySelector('[data-follow]')?.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    openLaneCtxMenu(e.clientX, e.clientY, l);
+  });
 }
 
 function openServicesMenu(anchor, lane) {
@@ -4759,6 +4848,8 @@ async function handleAction(act, lane, url) {
       if (lane.dirty > 0) setOpProgress('pull', 'stash');
       return pullWithMode(lane, 'ff-only');
     }
+    if (act === 'follow') return toggleFollow(lane, !lane.follow);
+    if (act === 'followPull') return pullTeamNow(lane);
     if (act === 'rebase') {
       if (laneDetached(lane) || boardBisecting()) {
         toast(boardBisecting() ? 'End bisect first' : 'Create a branch first', 'warn');
@@ -6637,6 +6728,11 @@ function openLaneCtxMenu(x, y, lane) {
   // sync
   addSep();
   add('Pull from remote', () => handleAction('pull', lane), { icon: 'cloud-arrow-down' });
+  if (canFollow(lane)) {
+    const team = state.board?.teamBranch || 'main';
+    add(lane.follow ? `Stop following ${team}` : `Follow ${team}`, () => toggleFollow(lane, !lane.follow), { icon: 'arrows-clockwise' });
+    if (Number(lane.behind) > 0) add(`Pull ${team}…`, () => pullTeamNow(lane), { icon: 'git-merge' });
+  }
   {
     const tip = laneBranchTip(lane);
     const canPush = tip ? branchHasPush(tip) : Boolean(lane.unpushed);
@@ -14664,6 +14760,7 @@ function triggerBackgroundFetch(tabId, root, fetchEpoch, { checkOrigin = false, 
   api.invoke('repo.fetch', root, { historyLimit, checkOrigin })
     .then((res) => {
       if (!res) return;
+      if (res.follow?.length && state.store.activeId === tabId) toastFollowEvents(res.follow);
       if ((nonWipSeqByTab.get(tabId) || 0) !== fetchEpoch || state.opsByTab.has(tabId)) return;
       if (res.changed && res.board) {
         settleBoard(tabId, root, res.board);

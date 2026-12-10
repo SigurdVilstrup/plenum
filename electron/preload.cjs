@@ -8,7 +8,7 @@ const ALLOWED = new Set([
   'board.get', 'stats.get', 'repo.refresh', 'repo.fetch', 'repo.doctor', 'repo.acceptManifest', 'repo.getManifest', 'repo.writeManifest', 'repo.migrateResources', 'repo.allowlistPort', 'repo.setTeamBranch', 'repo.setBaselines',
   'repo.clone', 'repo.init',
   'os.pickFolder', 'os.reveal', 'os.openExternal', 'os.openEditor', 'os.openTerminal', 'os.displayPath', 'os.platform', 'os.savePatch',
-  'lane.create', 'lane.remove', 'lane.commit', 'lane.stage', 'lane.unstage', 'lane.revert', 'lane.push', 'lane.pull',
+  'lane.create', 'lane.remove', 'lane.commit', 'lane.stage', 'lane.unstage', 'lane.revert', 'lane.push', 'lane.pull', 'lane.follow',
   'lane.rebase', 'lane.merge', 'lane.mergeBranch', 'lane.finish', 'lane.finishCleanup', 'lane.repair', 'lane.conflicts',
   'lane.amend', 'lane.reset', 'lane.revertCommit', 'lane.cherryPick', 'lane.checkoutCommit',
   'lane.branchAtCommit', 'lane.copyBranch', 'lane.rebaseInteractive', 'lane.rebaseRange',
