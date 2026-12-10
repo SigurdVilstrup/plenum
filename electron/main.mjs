@@ -7,7 +7,8 @@ import { loadRepoEnv } from './load-env.mjs';
 import { applyShellPath } from './shell-path.mjs';
 import { isPathUnderRepos } from './repo-favicon.mjs';
 import { loadStats } from './git/stats.mjs';
-import { listWorktrees, loadBoard, postRemoteBoard, loadCommitChanges, displayPath, setTeamBranch, setBaselines, assertOpenWorktree, resolveLaneContext, clearBoardRefCache } from './git/board.mjs';
+import { appendExcludeFor, removeExcludeLines } from './git/exclude.mjs';
+import { listWorktrees, loadBoard, postRemoteBoard, loadCommitChanges, loadCommitFacts, displayPath, setTeamBranch, setBaselines, assertOpenWorktree, resolveLaneContext, clearBoardRefCache } from './git/board.mjs';
 import { probeOrigin, originSummaryFromUrl } from './git/remote-health.mjs';
 import { createBoardCoordinator } from './git/board-coord.mjs';
 import { loadBranchOverview } from './git/branch-overview.mjs';
@@ -1309,6 +1310,15 @@ ipcMain.handle('lane.test', (_e, ...args) => withRoot(async (root, idx) => {
   }
 }, ...args));
 ipcMain.handle('commit.changes', (_e, ...args) => withRoot(loadCommitChanges, ...args));
+ipcMain.handle('commit.facts', (_e, ...args) => withRoot(loadCommitFacts, ...args));
+ipcMain.handle('repo.excludePaths', (_e, cwdArg, paths, ...rest) => withMutatedRoot(async (root) => {
+  const cwd = await assertOpenWorktree(root, cwdArg || root);
+  return appendExcludeFor(cwd, Array.isArray(paths) ? paths : []);
+}, ...rest));
+ipcMain.handle('repo.unexcludeLines', (_e, cwdArg, lines, ...rest) => withMutatedRoot(async (root) => {
+  const cwd = await assertOpenWorktree(root, cwdArg || root);
+  return removeExcludeLines(cwd, Array.isArray(lines) ? lines : []);
+}, ...rest));
 ipcMain.handle('file.diff', (_e, ...args) => withRoot(loadFileDiff, ...args));
 ipcMain.handle('file.workingDiff', async (_e, filePath, cwdArg, pin) => {
   const root = (pin && pin.__root) ? tabRoot(pin.__root) : activePath();

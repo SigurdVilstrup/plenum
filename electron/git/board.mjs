@@ -7,6 +7,7 @@ import { loadManifest, resourceSummary } from '../lane/manifest.mjs';
 import { laneStatus } from '../lane/status.mjs';
 import { baselineOwner, canonicalPath, getInstances, getProc, getLastTest, getResourceHints, getResourceNotices, getSelection, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
 import { buildResourceTree } from './resource-tree.mjs';
+import { commonDir, laneTestState, lookupTestTree } from '../lane/test-results.mjs';
 import { assignColumns } from './graph-columns.mjs';
 import { BASELINE_KEY, LEGACY_TEAM_BRANCH_KEY, TEAM_BRANCH_KEY, manifestPath } from '../paths.mjs';
 import { probeOrigin, originSummaryFromUrl } from './remote-health.mjs';
@@ -485,13 +486,38 @@ async function enrichDirtyFiles(cwd, files, { contentCounts = true } = {}) {
   });
 }
 
+/**
+ * Plain facts for the commit status bar: which branches contain it, whether the repo has a remote,
+ * and a recorded lane.test result for exactly this commit's tree.
+ */
+export async function loadCommitFacts(repoPath, sha) {
+  const cwd = path.resolve(repoPath);
+  const id = String(sha || '').trim();
+  if (!/^[0-9a-f]{7,40}$/i.test(id)) throw new Error('Invalid commit.');
+  const [refsRaw, tree, remotes, common] = await Promise.all([
+    git(['for-each-ref', '--contains', id, '--format=%(refname)', 'refs/heads', 'refs/remotes'], cwd),
+    git(['rev-parse', `${id}^{tree}`], cwd).then((s) => s.trim()),
+    git(['remote'], cwd).catch(() => ''),
+    commonDir(cwd).catch(() => null),
+  ]);
+  return {
+    sha: id,
+    refs: refsRaw.split('\n').map((l) => l.trim()).filter(Boolean),
+    hasRemote: Boolean(remotes.trim()),
+    test: lookupTestTree(common, tree),
+  };
+}
+
 /** Files changed in a commit, with +/- counts. */
 export async function loadCommitChanges(repoPath, sha) {
   const cwd = path.resolve(repoPath);
   const id = String(sha || '').trim();
   if (!/^[0-9a-f]{7,40}$/i.test(id)) throw new Error('Invalid commit.');
-  const metaRaw = (await git(['log', '-1', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct', id], cwd)).trim();
-  const [full, short, subject, author, ct] = metaRaw.split('\x1f');
+  // %B last: a body can hold anything, so split only the first seven separators off.
+  const metaRaw = (await git(['log', '-1', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct%x1f%ae%x1f%T%x1f%B', id], cwd));
+  const fields = metaRaw.split('\x1f');
+  const [full, short, subject, author, ct, email, tree] = fields;
+  const body = fields.slice(7).join('\x1f');
   if (!full) throw new Error('Invalid commit.');
   const authoredAt = parseInt(ct, 10) || 0;
   // name-status + numstat in parallel (git show drops numstat when both flags are set).
@@ -515,7 +541,11 @@ export async function loadCommitChanges(repoPath, sha) {
     const s = stats.get(file) || { added: 0, deleted: 0 };
     return { path: file, code, added: s.added, deleted: s.deleted };
   });
-  return { sha: full, short, subject, author, authoredAt, authoredAtUtc: formatWhenUtc(authoredAt), files };
+  const { kind, tool } = classifyAuthorship(author, email, body);
+  return {
+    sha: full, short, subject, author, email, avatarHash: emailAvatarHash(email), kind, tool, tree,
+    authoredAt, when: formatWhen(authoredAt), authoredAtUtc: formatWhenUtc(authoredAt), files,
+  };
 }
 
 async function hasBranchReflogWork(branch, cwd) {
@@ -1210,6 +1240,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       tool: tip?.tool ?? null,
       authorName: tip?.name ?? '',
       head: tree.head,
+      testState: laneTestState(tree.path, tree.head, dirtyFiles),
       prepared,
       // Saved resource selection (null = owns everything), so a stopped lane's strip can show it.
       ...(manifest?.resources ? { selection: getSelection(top, tree.path) } : {}),

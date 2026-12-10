@@ -116,6 +116,8 @@ import {
   usageTotalSummary,
 } from './lib/resource-usage.js';
 import { followWipChangesToLane } from './lib/changes-follow-lane.js';
+import { splitPath, uncommittableReason, deriveCommitFacts, wipChecks } from './lib/changes-panel.js';
+import { whoMarkHTML, dropBrokenAvatars } from './lib/author-avatar.js';
 
 const api = window.plenum;
 const isMac = api?.isMac ?? (api?.platform === 'darwin');
@@ -7299,19 +7301,97 @@ function renderDirtyTree(node, depth = 0, prefix = '', selectable = false, selec
     if (!collapsed) html += renderDirtyTree(child, depth + 1, key, selectable, selected, stageAction);
   }
   for (const f of node.files.sort((a, b) => a.name.localeCompare(b.name))) {
-    const kind = dirtyKind(f.code);
-    const on = state.filePane?.path === f.path ? ' on' : '';
-    const marked = selected.has(`f:${f.path}`);
-    const stageBtn = stageAction === 'stage'
-      ? `<button class="iconbtn fx-stage-act" type="button" data-stage-file="${esc(f.path)}" title="Stage" aria-label="Stage ${esc(f.name)}">${iconHTML('plus', 'sm')}</button>`
-      : stageAction === 'unstage'
-        ? `<button class="iconbtn fx-stage-act" type="button" data-unstage-file="${esc(f.path)}" title="Unstage" aria-label="Unstage ${esc(f.name)}">${iconHTML('minus', 'sm')}</button>`
-        : '';
-    html += `<div class="fx-file-row${marked ? ' selected' : ''}"${selectable ? ` data-select-file="${esc(f.path)}" tabindex="0" role="treeitem" aria-selected="${marked}"` : ''} style="${pad}"><button class="fx-file${on}" type="button" data-file="${esc(f.path)}" title="${esc(f.path)}"${on ? ' aria-current="true"' : ''}>
-      ${iconHTML('files', 'sm')}<span class="name">${esc(f.name)}</span>${formatStat(f)}<span class="mark ${kind}">${dirtyMark(f.code)}</span>
-    </button>${stageBtn}</div>`;
+    html += fileRowHTML(f, pad, `<span class="name">${esc(f.name)}</span>`, selectable, selected, stageAction);
   }
   return html;
+}
+
+/** One file row; tree and path views share it so selection, keyboard and staging behave the same. */
+function fileRowHTML(f, pad, nameHTML, selectable, selected, stageAction) {
+  const kind = dirtyKind(f.code);
+  const on = state.filePane?.path === f.path ? ' on' : '';
+  const marked = selected.has(`f:${f.path}`);
+  const junk = uncommittableReason(f.path, f.code);
+  const name = f.name || splitPath(f.path).name;
+  const stageBtn = stageAction === 'stage'
+    ? `<button class="iconbtn fx-stage-act" type="button" data-stage-file="${esc(f.path)}" title="Stage" aria-label="Stage ${esc(name)}">${iconHTML('plus', 'sm')}</button>`
+    : stageAction === 'unstage'
+      ? `<button class="iconbtn fx-stage-act" type="button" data-unstage-file="${esc(f.path)}" title="Unstage" aria-label="Unstage ${esc(name)}">${iconHTML('minus', 'sm')}</button>`
+      : '';
+  const title = junk ? `${f.path} · looks ${junk === 'local' ? 'local-only' : 'generated'}` : f.path;
+  return `<div class="fx-file-row${marked ? ' selected' : ''}${junk ? ' dimmed' : ''}"${selectable ? ` data-select-file="${esc(f.path)}" tabindex="0" role="treeitem" aria-selected="${marked}"` : ''} style="${pad}"><button class="fx-file${on}" type="button" data-file="${esc(f.path)}" title="${esc(title)}"${on ? ' aria-current="true"' : ''}>
+      ${iconHTML('files', 'sm')}${nameHTML}${formatStat(f)}<span class="mark ${kind}">${dirtyMark(f.code)}</span>
+    </button>${stageBtn}</div>`;
+}
+
+/** Path view: flat rows sorted by path, folder part dim and cut from the left. */
+function renderDirtyList(files, selectable = false, selected = new Set(), stageAction = null) {
+  return [...files].sort((a, b) => String(a.path).localeCompare(String(b.path))).map((f) => {
+    const { dir, name } = splitPath(f.path);
+    const nameHTML = `<span class="name fx-path">${dir ? `<span class="dir"><bdi>${esc(dir)}</bdi></span>` : ''}<span class="fn">${esc(name)}</span></span>`;
+    return fileRowHTML({ ...f, name }, 'padding-left:6px', nameHTML, selectable, selected, stageAction);
+  }).join('');
+}
+
+function changesView() {
+  return state.prefs?.changesView === 'path' ? 'path' : 'tree';
+}
+
+function renderFileList(files, selectable = false, selected = new Set(), stageAction = null) {
+  return changesView() === 'path'
+    ? renderDirtyList(files, selectable, selected, stageAction)
+    : renderDirtyTree(nestDirty(files), 0, '', selectable, selected, stageAction);
+}
+
+const CHANGES_VIEWS = [['tree', 'tree-view', 'Tree'], ['path', 'list-bullets', 'Path']];
+
+/** Uncommitted header: two icon buttons. */
+function changesViewIconsHTML() {
+  const v = changesView();
+  return `<div class="changes-view-icons" role="group" aria-label="File view">${CHANGES_VIEWS.map(([k, icon, label]) => `<button class="iconbtn${v === k ? ' on' : ''}" type="button" data-changes-view="${k}" title="${label} view" aria-label="${label} view" aria-pressed="${v === k}">${iconHTML(icon, 'sm')}</button>`).join('')}</div>`;
+}
+
+/** Commit file bar: text segmented control. */
+function changesViewSegHTML() {
+  const v = changesView();
+  return `<div class="file-pane-modes changes-seg" role="group" aria-label="File view">${CHANGES_VIEWS.map(([k, , label]) => `<button type="button" class="file-mode-btn${v === k ? ' on' : ''}" data-changes-view="${k}" aria-pressed="${v === k}">${label}</button>`).join('')}</div>`;
+}
+
+function bindChangesViewToggle() {
+  if (el.changes.dataset.viewBound) return;
+  el.changes.dataset.viewBound = '1';
+  el.changes.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-changes-view]');
+    if (!btn || !el.changes.contains(btn)) return;
+    e.preventDefault();
+    const next = btn.dataset.changesView === 'path' ? 'path' : 'tree';
+    if (next === changesView()) return;
+    state.prefs = { ...state.prefs, changesView: next };
+    paintChanges();
+    invoke('prefs.set', { changesView: next }).catch(() => {});
+  });
+}
+
+/** Upstream-behind count worth acting on (hidden when diverged: Pull would re-merge the old tip). */
+function laneUpstreamBehind(lane) {
+  const tip = laneBranchTip(lane);
+  if (!tip?.upstream || laneDivergedFromUpstream(lane)) return { behind: 0, upstream: '' };
+  return { behind: Number(tip.upstreamBehind) || 0, upstream: tip.upstream };
+}
+
+/** Quiet line of failing checks above the commit buttons; empty when nothing fails. */
+function wipChecksHTML(lane) {
+  const { behind, upstream } = laneUpstreamBehind(lane);
+  const checks = wipChecks({ testState: lane.testState || null, behind });
+  if (!checks.length) return '';
+  const icon = { tests: 'flask', behind: 'cloud-arrow-down' };
+  const title = {
+    tests: lane.testState === 'failed' ? 'Tests failed on exactly these files. Run again' : 'Files changed since the last test run. Run tests',
+    behind: `Pull ${behind} commit${behind === 1 ? '' : 's'} from ${upstream}`,
+  };
+  const label = (c) => (c.key === 'behind' ? `${behind} behind ${upstream}` : c.label);
+  return checks.map((c) => `<button type="button" class="wip-check ${c.tone}" data-wip-check="${c.key}" title="${esc(title[c.key])}">${iconHTML(icon[c.key], 'sm')}${esc(label(c))}</button>`)
+    .join('<span class="wip-check-sep" aria-hidden="true">·</span>');
 }
 
 function changesKey(view) {
@@ -7323,9 +7403,10 @@ function changesKey(view) {
     const lane = laneByIndex(view.laneIndex);
     const files = lane?.dirtyFiles || [];
     const selected = [...(state.selectedWipEntries.get(view.laneIndex) || [])].sort().join(',');
-    return `wip:${view.laneIndex}:${files.map((f) => `${f.path}:${f.code}:${f.added}:${f.deleted}`).join(';')}:${fold}:${paneKey}:${selected}`;
+    const checks = lane ? `${lane.testState || ''}:${laneUpstreamBehind(lane).behind}` : '';
+    return `wip:${view.laneIndex}:${files.map((f) => `${f.path}:${f.code}:${f.added}:${f.deleted}`).join(';')}:${fold}:${paneKey}:${selected}:${changesView()}:${checks}`;
   }
-  return `c:${view.sha}:${fold}:${paneKey}`;
+  return `c:${view.sha}:${fold}:${paneKey}:${changesView()}:${commitFactsSig()}`;
 }
 
 /** Tree identity without the open file — used to avoid full rebuild on file click (#154). */
@@ -7336,9 +7417,9 @@ function changesTreeKey(view) {
     const lane = laneByIndex(view.laneIndex);
     const files = lane?.dirtyFiles || [];
     const selected = [...(state.selectedWipEntries.get(view.laneIndex) || [])].sort().join(',');
-    return `wip:${view.laneIndex}:${files.map((f) => `${f.path}:${f.code}:${f.added}:${f.deleted}`).join(';')}:${fold}:${selected}`;
+    return `wip:${view.laneIndex}:${files.map((f) => `${f.path}:${f.code}:${f.added}:${f.deleted}`).join(';')}:${fold}:${selected}:${changesView()}`;
   }
-  return `c:${view.sha}:${fold}`;
+  return `c:${view.sha}:${fold}:${changesView()}`;
 }
 
 function syncOpenFileHighlight() {
@@ -8569,13 +8650,45 @@ function bindWipStageActions(lane) {
   el.changes.querySelector('[data-stage-all]')?.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    stagePaths([]);
+    const unstaged = (lane.dirtyFiles || []).filter((f) => dirtyIsUnstaged(f.code));
+    const keep = unstaged.filter((f) => !uncommittableReason(f.path, f.code));
+    // Greyed-out files stay out of "Stage all"; stage them one by one if they really belong.
+    // Never pass [] when something was skipped: [] means "everything" downstream.
+    if (keep.length === unstaged.length) stagePaths([]);
+    else if (keep.length) stagePaths(keep.map((f) => f.path));
+  });
+  el.changes.querySelector('[data-ignore-junk]')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    ignoreJunkFiles(lane);
   });
   el.changes.querySelector('[data-unstage-all]')?.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
     unstagePaths([]);
   });
+}
+
+async function ignoreJunkFiles(lane) {
+  const paths = (lane.dirtyFiles || []).filter((f) => uncommittableReason(f.path, f.code)).map((f) => f.path);
+  if (!paths.length) return;
+  try {
+    const added = await invoke('repo.excludePaths', lane.path, paths, ...pin());
+    await refresh();
+    if (!added?.length) return;
+    toast(`Ignored ${paths.length} file${paths.length === 1 ? '' : 's'} in this repo (all lanes)`, 'ok', {
+      detail: `Added to .git/info/exclude: ${added.join(', ')}`,
+      action: {
+        label: 'Undo',
+        run: async () => {
+          await invoke('repo.unexcludeLines', lane.path, added, ...pin());
+          await refresh();
+        },
+      },
+    });
+  } catch (err) {
+    toast(cleanIpcError(err, 'Could not ignore files'), 'bad');
+  }
 }
 
 function bindWipSectionResize() {
@@ -8620,16 +8733,22 @@ function bindWipSectionResize() {
 function renderWipSections(files, selected) {
   const staged = files.filter((f) => dirtyIsStaged(f.code));
   const unstaged = files.filter((f) => dirtyIsUnstaged(f.code));
+  const junk = unstaged.filter((f) => uncommittableReason(f.path, f.code));
   const heights = readWipSectionHeights();
   const body = (list, mode, empty) => (list.length
-    ? renderDirtyTree(nestDirty(list), 0, '', true, selected, mode)
+    ? renderFileList(list, true, selected, mode)
     : `<div class="fx-empty">${empty}</div>`);
+  const stageAllTitle = junk.length ? `Stage all (skips ${junk.length} greyed-out file${junk.length === 1 ? '' : 's'})` : 'Stage all';
+  const ignoreLine = junk.length
+    ? `<div class="fx-ignore-line">${junk.length} file${junk.length === 1 ? ' looks' : 's look'} local or generated · <button type="button" class="link-btn" data-ignore-junk title="${esc(`Hide in this repo (all lanes) via info/exclude: ${junk.map((f) => f.path).join(', ')}`)}">Ignore</button></div>`
+    : '';
   return `<div class="changes-split" data-wip-split>
     <div class="fx-section" role="group" aria-label="Unstaged" data-wip-section="unstaged" style="flex-basis:${heights.unstaged}px">
       <div class="fx-section-label">Unstaged · ${unstaged.length}
-        ${unstaged.length ? `<button class="iconbtn fx-stage-act" type="button" data-stage-all title="Stage all" aria-label="Stage all">${iconHTML('plus', 'sm')}</button>` : ''}
+        ${unstaged.length ? `<button class="iconbtn fx-stage-act" type="button" data-stage-all title="${esc(stageAllTitle)}" aria-label="${esc(stageAllTitle)}">${iconHTML('plus', 'sm')}</button>` : ''}
       </div>
       <div class="fx-scroll" data-wip-scroll="unstaged">${body(unstaged, 'stage', 'Nothing unstaged')}</div>
+      ${ignoreLine}
     </div>
     <div class="changes-split-resize" data-wip-resize role="separator" aria-orientation="horizontal" aria-label="Resize unstaged and staged" tabindex="0"></div>
     <div class="fx-section" role="group" aria-label="Staged" data-wip-section="staged" style="flex:1 1 ${heights.staged}px">
@@ -8639,6 +8758,71 @@ function renderWipSections(files, selected) {
       <div class="fx-scroll" data-wip-scroll="staged">${body(staged, 'unstage', 'Nothing staged')}</div>
     </div>
   </div>`;
+}
+
+/** Header toggle + quiet check line for the WIP panel, updated in place without remounting the tree. */
+function syncWipChrome(lane) {
+  if (!lane) return;
+  const icons = el.changes.querySelector('.changes-view-icons');
+  if (icons) icons.outerHTML = changesViewIconsHTML();
+  const checks = el.changes.querySelector('[data-wip-checks]');
+  if (checks) checks.innerHTML = wipChecksHTML(lane);
+}
+
+/** Ref state that can change a commit's facts (push, fetch, new lane, merge). */
+function commitFactsSig() {
+  const b = state.board;
+  if (!b) return '';
+  return `${(b.branches || []).map((x) => `${x.name}@${x.head || ''}`).join(',')}|${(b.lanes || []).map((l) => `${l.branch || ''}@${l.head || ''}`).join(',')}`;
+}
+
+function commitFactsHTML(facts) {
+  const { refs = [], hasRemote, test } = facts;
+  const lanes = (state.board?.lanes || []).map((l) => ({ name: l.name, branch: l.branch, protected: l.isPrimary }));
+  const d = deriveCommitFacts({ refs, lanes, protectedBranch: state.board?.teamBranch || '' });
+  const item = (icon, text, cls = '', title = '') => `<span class="fact ${cls}"${title ? ` title="${esc(title)}"` : ''}>${iconHTML(icon, 'sm')}<span class="fact-text">${esc(text)}</span></span>`;
+  const parts = [];
+  if (d.branch) parts.push(item(d.onProtected ? 'shield-check' : 'git-branch', d.branch, 'branch', d.onProtected ? 'On the protected branch' : `On ${d.branch}`));
+  else if (!refs.length) parts.push(item('git-commit', 'not on any branch', '', 'No branch contains this commit'));
+  if (hasRemote && refs.length) {
+    parts.push(d.pushed
+      ? item('cloud', 'pushed', '', 'A remote branch contains this commit')
+      : item('cloud-arrow-up', 'not pushed', 'ink', 'No remote branch contains this commit yet'));
+  }
+  if (test) parts.push(test.ok
+    ? item('flask', 'tests passed', '', 'lane.test passed on exactly this tree')
+    : item('flask', 'tests failed', 'danger', 'lane.test failed on exactly this tree'));
+  if (d.lanesBehind.length) {
+    const n = d.lanesBehind.length;
+    parts.push(item('stack', `${n} lane${n === 1 ? '' : 's'} behind`, 'warn end', `Not in: ${d.lanesBehind.join(', ')}`));
+  }
+  return parts.join('');
+}
+
+/** Load the status bar facts for the commit on screen. Stale replies (fast j/k) are dropped. */
+let commitFactsGen = 0;
+async function refreshCommitFacts(sha) {
+  const bar = el.changes.querySelector('[data-commit-facts]');
+  if (!bar || !sha) return;
+  const sig = `${sha}|${commitFactsSig()}`;
+  if (state.commitFacts?.sig === sig) {
+    bar.innerHTML = state.commitFacts.html;
+    return;
+  }
+  const gen = ++commitFactsGen;
+  try {
+    const facts = await invoke('commit.facts', ...pin(sha));
+    if (gen !== commitFactsGen || state.changes?.kind !== 'commit' || state.changes.sha !== sha) return;
+    const html = commitFactsHTML(facts || {});
+    state.commitFacts = { sig, html };
+    const live = el.changes.querySelector('[data-commit-facts]');
+    if (live) live.innerHTML = html;
+  } catch {
+    if (gen === commitFactsGen) {
+      const live = el.changes.querySelector('[data-commit-facts]');
+      if (live) live.innerHTML = '';
+    }
+  }
 }
 
 async function paintChanges({ skipFilePane = false } = {}) {
@@ -8655,9 +8839,12 @@ async function paintChanges({ skipFilePane = false } = {}) {
   // #154 Opening another file only changes the highlight + file pane — keep the tree mounted.
   const treeKey = changesTreeKey(view);
   const prevTreeKey = state.changesTreePaintKey || '';
+  bindChangesViewToggle();
   if (treeKey && treeKey === prevTreeKey && !el.changes.hidden && el.changes.querySelector('.changes-tree')) {
     state.changesPaintKey = key;
     syncOpenFileHighlight();
+    if (view.kind === 'wip') syncWipChrome(laneByIndex(view.laneIndex));
+    else if (view.kind === 'commit') refreshCommitFacts(view.sha);
     layout.remountChanges();
     const pane = activeFilePane();
     if (!pane) clearFileStage();
@@ -8722,6 +8909,7 @@ async function paintChanges({ skipFilePane = false } = {}) {
       if (statEl) statEl.outerHTML = statHtml;
       else if (statHtml) el.changes.querySelector('.changes-head [data-close-changes]')?.insertAdjacentHTML('beforebegin', statHtml);
       if (treeEl) treeEl.innerHTML = treeHtml;
+      syncWipChrome(lane);
       if (wipLaneChanged) {
         const ta = el.changes.querySelector('.commit-msg');
         if (ta) ta.value = laneCommitDraft(state.laneViews, lane.index, state.selectedLane, state.commitDraft);
@@ -8746,6 +8934,7 @@ async function paintChanges({ skipFilePane = false } = {}) {
       <div class="changes-head">
         <div class="title">Uncommitted<small>${esc(lane.name)} · ${fileLabel}</small></div>
         ${formatStat(totals)}
+        ${changesViewIconsHTML()}
         <button class="iconbtn" type="button" data-close-changes title="Close" aria-label="Close">${iconHTML('x')}</button>
       </div>
       <div class="changes-tree" role="tree">
@@ -8754,6 +8943,7 @@ async function paintChanges({ skipFilePane = false } = {}) {
       <div class="changes-foot">
         ${files.length ? `
           <textarea class="commit-msg" name="message" rows="2" placeholder="Commit message" aria-label="Commit message"></textarea>
+          <div class="wip-checks" data-wip-checks>${wipChecksHTML(lane)}</div>
           <div class="foot-actions">
             <button class="btn" type="button" data-stash>${iconHTML('stack', 'sm')}Stash</button>
             <button class="btn primary" type="button" data-commit title="Commit staged files">${iconHTML('git-commit', 'sm')}Commit <kbd>${MOD}↩</kbd></button>
@@ -8798,6 +8988,13 @@ async function paintChanges({ skipFilePane = false } = {}) {
       }
     };
     el.changes.querySelector('[data-commit]')?.addEventListener('click', doCommit);
+    el.changes.querySelector('[data-wip-checks]')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-wip-check]');
+      if (!btn) return;
+      const liveIdx = Number(el.changes.dataset.wipLane);
+      const curLane = (Number.isFinite(liveIdx) ? laneByIndex(liveIdx) : null) || lane;
+      handleAction(btn.dataset.wipCheck === 'tests' ? 'test' : 'pull', curLane);
+    });
     el.changes.querySelector('[data-stash]')?.addEventListener('click', () => {
       const liveIdx = Number(el.changes.dataset.wipLane);
       const curLane = (Number.isFinite(liveIdx) ? laneByIndex(liveIdx) : null) || laneByIndex(state.selectedLane) || lane;
@@ -8827,20 +9024,28 @@ async function paintChanges({ skipFilePane = false } = {}) {
     const token = view.sha;
     const renderCommit = (data) => {
       const files = data.files || [];
-      const tree = nestDirty(files);
       const totals = sumStats(files);
       const fileLabel = `${files.length} file${files.length === 1 ? '' : 's'}`;
       const rootPath = state.board?.root || '';
       const scroll = rememberChangesTreeScroll();
+      const gravatar = state.prefs.gravatar !== false;
+      const who = data.email ? `${data.author} <${data.email}>` : (data.author || '');
+      const whoTitle = [who, data.kind && data.kind !== 'human' ? data.tool : ''].filter(Boolean).join(' · ');
+      const isMerge = (state.board?.commits || []).find((c) => c.id === data.sha)?.isMerge;
       el.changes.innerHTML = `
-        <div class="changes-head">
-          <div class="title">${esc(data.subject || 'Commit')}<small>${esc(data.short)} · ${fileLabel} · ${esc(data.author || '')}${data.authoredAtUtc ? ` · ${esc(data.authoredAtUtc)}` : ''}</small></div>
-          ${formatStat(totals)}
+        <div class="changes-head commit-head">
+          <span class="commit-who" title="${esc(whoTitle)}">${whoMarkHTML(data, { gravatar, size: 32 })}</span>
+          <div class="title"><span class="subject" title="${esc(data.subject || '')}">${esc(data.subject || 'Commit')}</span><small>${esc(data.author || '')}${data.when ? ` · <span title="${esc(data.authoredAtUtc || '')}">${esc(data.when)}</span>` : ''} · <span class="mono">${esc(data.short)}</span></small></div>
           <button class="iconbtn" type="button" data-close-changes title="Close" aria-label="Close">${iconHTML('x')}</button>
         </div>
+        <div class="changes-filebar"${isMerge ? ' title="Changes against the first parent"' : ''}>
+          ${files.length ? `<span>${fileLabel}</span>${formatStat(totals)}${changesViewSegHTML()}` : '<span>No file changes</span>'}
+        </div>
         <div class="changes-tree" role="tree">
-          ${files.length ? renderDirtyTree(tree) : '<div class="fx-empty">No file changes</div>'}
-        </div>`;
+          ${files.length ? renderFileList(files) : ''}
+        </div>
+        <div class="changes-statusbar" data-commit-facts aria-live="polite"></div>`;
+      dropBrokenAvatars(el.changes.querySelector('.commit-head'));
       bindChangesTree(rootPath, {
         onFile: (filePath) => {
           state.filePane = { sha: token, path: filePath, mode: 'diff' };
@@ -8849,6 +9054,8 @@ async function paintChanges({ skipFilePane = false } = {}) {
       });
       layout.remountChanges();
       restoreChangesTreeScroll(scroll);
+      state.commitFacts = null;
+      refreshCommitFacts(token);
     };
     const rootKey = state.board?.root || '';
     const lruKey = `${rootKey}:${token}`;

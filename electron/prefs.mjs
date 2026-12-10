@@ -54,6 +54,7 @@ export function defaultPrefs() {
     graphColumns: defaultGraphColumns(),
     graphRefPriority: defaultGraphRefPriority(),
     forcePushMode: 'lease',
+    changesView: 'tree',
     resourcesBudgetBytes: null,
     showLaneResources: false,
     laneRunStrip: defaultLaneRunStrip(),
@@ -95,6 +96,7 @@ const ENUMS = {
   mergeTool: ['internal', 'opendiff', 'vscode', 'cursor', 'windsurf'],
   statsFame: ['mine', 'all'],
   forcePushMode: ['lease', 'force'],
+  changesView: ['tree', 'path'],
   cloneProtocol: ['https', 'ssh'],
 };
 const ABS_PATHS = ['editorPath', 'terminalPath', 'shellPath', 'cloneDefaultPath', 'lastCloneDir', 'diffToolPath', 'mergeToolPath'];
@@ -110,6 +112,7 @@ export function getPrefs(userDataDir) {
   delete merged.openLaneInEditor;
   if (!ENUMS.chroma.includes(merged.chroma)) merged.chroma = 'muted';
   if (!ENUMS.forcePushMode.includes(merged.forcePushMode)) merged.forcePushMode = 'lease';
+  if (!ENUMS.changesView.includes(merged.changesView)) merged.changesView = 'tree';
   merged.statsFameCategories = normalizeFameCategories(merged.statsFameCategories);
   const ver = Number(raw.version) || 1;
   // Collapse SHA on pre-#133 all-on prefs, and restore Author for v2 default prefs.

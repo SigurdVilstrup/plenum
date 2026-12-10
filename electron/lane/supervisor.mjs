@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isLanePrepared, listWorktrees } from '../git/board.mjs';
+import { isLanePrepared, listWorktrees, parseDirty } from '../git/board.mjs';
+import { git } from '../git/run.mjs';
+import { trackedFingerprint, withTestRecord } from './test-results.mjs';
 import {
   buildInstanceEnv,
   buildLaneEnv,
@@ -3628,8 +3630,15 @@ export async function test(root, laneOrPath, { timeoutMs = TEST_TIMEOUT_MS } = {
   const key = procKey(top, cwd);
   if (inflightTests.has(key)) throw new Error('test already in progress for this lane');
 
-  const run = (async () => {
-    if (!manifest?.test) throw new Error('lane.yaml has no test command');
+  if (!manifest?.test) throw new Error('lane.yaml has no test command');
+  const fingerprintAfter = async () => {
+    const [head, raw] = await Promise.all([
+      git(['rev-parse', 'HEAD'], cwd).then((s) => s.trim()).catch(() => ''),
+      git(['status', '--porcelain', '-uno'], cwd),
+    ]);
+    return trackedFingerprint(cwd, head, parseDirty(raw));
+  };
+  const run = withTestRecord(cwd, async () => {
 
     const child = spawnShellAsync(renderTemplate(String(manifest.test), ctx), {
       detached: true,
@@ -3688,7 +3697,7 @@ export async function test(root, laneOrPath, { timeoutMs = TEST_TIMEOUT_MS } = {
     };
     lastTests.set(key, result);
     return result;
-  })();
+  }, fingerprintAfter);
 
   inflightTests.set(key, run);
   try {

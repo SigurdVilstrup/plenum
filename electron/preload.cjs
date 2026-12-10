@@ -26,7 +26,7 @@ const ALLOWED = new Set([
   'reflog.list', 'reflog.recover',
   'bisect.status', 'bisect.start', 'bisect.mark', 'bisect.end',
   'submodule.status', 'submodule.init', 'submodule.update', 'submodule.sync', 'submodule.deinit',
-  'commit.changes', 'commit.formatPatch', 'file.workingDiff', 'file.workingShow',
+  'commit.changes', 'commit.facts', 'repo.excludePaths', 'repo.unexcludeLines', 'commit.formatPatch', 'file.workingDiff', 'file.workingShow',
   'file.diff', 'file.history', 'file.blame', 'file.show',
   'accounts.list', 'accounts.setHttps', 'accounts.removeHttps', 'accounts.ghSetup',
   'secrets.list', 'secrets.set', 'secrets.declare', 'secrets.rename', 'secrets.remove',

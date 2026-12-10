@@ -1,8 +1,7 @@
 /* Live graph. Escapes all git-sourced strings before innerHTML. */
 
 import { authorLabel } from './authorship-pill.js';
-import { authorHue, authorInitial, gravatarUrl } from './author-avatar.js';
-import { aiToolBadgeHTML } from './ai-tool-badge.js';
+import { whoMarkHTML, dropBrokenAvatars } from './author-avatar.js';
 import { visibleRefs, defaultGraphRefPriority, maxRefsForWidth, isShortRef } from './graph-refs.js';
 import { defaultGraphColumns, normalizeGraphColumns, visibleColumns } from './graph-columns-pref.js';
 
@@ -368,13 +367,7 @@ export function renderGraph(root, {
       ? `${c.author} <${c.email}>`
       : (c.author || c.email || '');
     const whoTitle = [whoName, tip && (c.tool || authorLabel[kind])].filter(Boolean).join(' · ');
-    const hue = authorHue(c.email || c.author);
-    const face = gravatar ? gravatarUrl(c.avatarHash) : '';
-    const img = face
-      ? `<img src="${esc(face)}" alt="" width="18" height="18" decoding="async" referrerpolicy="no-referrer" />`
-      : '';
-    const badge = kind !== 'human' ? aiToolBadgeHTML(c.tool) : '';
-    const who = `<span class="who-mark" aria-hidden="true"><span class="avatar" style="--avatar-hue:${hue}">${img}${esc(authorInitial(c.author))}</span>${badge}</span>`;
+    const who = whoMarkHTML({ ...c, kind }, { gravatar });
     const sha = esc(String(c.id || '').slice(0, 7));
     const on = selectedCommit === c.id ? ' active-commit' : '';
     const isCur = isCurrentCommit(c, { currentHead, currentBranch });
@@ -409,12 +402,7 @@ export function renderGraph(root, {
     rowsEl.dataset.gravatar = gravatar ? '1' : '0';
     rowsEl.dataset.historyHasMore = historyHasMore ? '1' : '0';
   }
-  // CSP blocks inline onerror; bind after paint. Cached 404s may already be complete.
-  rowsEl.querySelectorAll('.avatar img').forEach((img) => {
-    const drop = () => img.remove();
-    img.addEventListener('error', drop);
-    if (img.complete && !img.naturalWidth) drop();
-  });
+  dropBrokenAvatars(rowsEl);
   rowsEl.scrollTop = scrollTop;
 }
 
@@ -652,13 +640,7 @@ export function renderLinearHistory(root, {
       ? `${c.author} <${c.email}>`
       : (c.author || c.email || '');
     const whoTitle = [whoName, tip && (c.tool || authorLabel[kind])].filter(Boolean).join(' · ');
-    const hue = authorHue(c.email || c.author);
-    const face = gravatar ? gravatarUrl(c.avatarHash) : '';
-    const img = face
-      ? `<img src="${esc(face)}" alt="" width="18" height="18" decoding="async" referrerpolicy="no-referrer" />`
-      : '';
-    const badge = kind !== 'human' ? aiToolBadgeHTML(c.tool) : '';
-    const who = `<span class="who-mark" aria-hidden="true"><span class="avatar" style="--avatar-hue:${hue}">${img}${esc(authorInitial(c.author))}</span>${badge}</span>`;
+    const who = whoMarkHTML({ ...c, kind }, { gravatar });
     const sha = esc(String(c.id || '').slice(0, 7));
     const on = selectedCommit === c.id ? ' active-commit' : '';
     const isCur = isCurrentCommit(c, { currentHead, currentBranch });
@@ -683,9 +665,5 @@ export function renderLinearHistory(root, {
   });
 
   rowsEl.innerHTML = svg + parts.join('');
-  rowsEl.querySelectorAll('.avatar img').forEach((img) => {
-    const drop = () => img.remove();
-    img.addEventListener('error', drop);
-    if (img.complete && !img.naturalWidth) drop();
-  });
+  dropBrokenAvatars(rowsEl);
 }

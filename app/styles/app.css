@@ -2078,7 +2078,8 @@ html.feedback-redact .palette .item .path {
 /* Avatars / authorship faces - blank circle, hide photo + tool badge */
 html.feedback-redact .row .who .avatar,
 html.feedback-redact .authorship-pill .avatar,
-html.feedback-redact .lane-head .avatar {
+html.feedback-redact .lane-head .avatar,
+html.feedback-redact .changes-head .avatar {
   background: color-mix(in srgb, var(--surface-3) 88%, var(--hairline)) !important;
   border-color: transparent !important;
   color: transparent !important;
@@ -2088,6 +2089,8 @@ html.feedback-redact .lane-head .avatar {
 html.feedback-redact .row .who .avatar img,
 html.feedback-redact .authorship-pill .avatar img,
 html.feedback-redact .lane-head .avatar img,
+html.feedback-redact .changes-head .avatar img,
+html.feedback-redact .changes-head .ai-badge,
 html.feedback-redact .row .who .ai-badge,
 html.feedback-redact .row .who .who-mark,
 html.feedback-redact .row .who .icon,
@@ -3994,3 +3997,128 @@ body.is-row-resizing * {
     display: none;
   }
 }
+
+/* ---- Changes panel: commit header, file bar, status bar, Tree/Path, WIP checks ---- */
+.changes-head.commit-head { align-items: flex-start; }
+.changes-head .commit-who { flex: none; margin-top: 1px; }
+.changes-head .who-mark { position: relative; display: inline-block; width: 32px; height: 32px; }
+.changes-head .avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  color: color-mix(in srgb, hsl(var(--avatar-hue, 210) 42% 28%) 80%, var(--ink));
+  background: color-mix(in srgb, hsl(var(--avatar-hue, 210) 48% 58%) 28%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, hsl(var(--avatar-hue, 210) 40% 50%) 35%, var(--hairline));
+}
+.changes-head .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.changes-head .ai-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--surface-1);
+  box-shadow: 0 0 0 1.5px var(--surface-1);
+  pointer-events: none;
+}
+.changes-head .ai-badge.dark { background: #24292f; display: flex; align-items: center; justify-content: center; }
+.changes-head .ai-badge img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.changes-head .ai-badge.dark img { width: 70%; height: 70%; object-fit: contain; }
+.changes-head.commit-head .subject {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.changes-head .title small .mono { font-family: var(--mono); font-size: 11px; }
+
+.changes-view-icons { display: inline-flex; gap: 2px; }
+.changes-view-icons .iconbtn { width: 24px; height: 24px; color: var(--ink-tertiary); }
+.changes-view-icons .iconbtn[aria-pressed="true"] { background: var(--surface-2); color: var(--ink); }
+
+.changes-filebar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 11px;
+  color: var(--ink-tertiary);
+  flex-shrink: 0;
+}
+.changes-filebar .changes-seg { margin: 0 0 0 auto; }
+.changes-filebar .file-mode-btn { padding: 2px 8px; font-size: 10.5px; }
+
+.changes-statusbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+  padding: 0 12px;
+  border-top: 1px solid var(--hairline);
+  font-size: 11px;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.changes-statusbar .fact { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.changes-statusbar .fact .icon { width: 12px; height: 12px; flex: none; }
+.changes-statusbar .fact.branch { flex: 0 1 auto; }
+.changes-statusbar .fact.branch .fact-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.changes-statusbar .fact.ink { color: var(--ink-muted); }
+.changes-statusbar .fact.danger { color: var(--danger); }
+.changes-statusbar .fact.warn { color: var(--warning); }
+.changes-statusbar .fact.end { margin-left: auto; flex: none; }
+
+/* Path view: folder dim + cut from the left, filename kept whole */
+.fx-file .name.fx-path { display: flex; min-width: 0; }
+.fx-file .name.fx-path .dir {
+  flex: 0 1 auto;
+  min-width: 1.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  color: var(--ink-tertiary);
+}
+.fx-file .name.fx-path .dir bdi { direction: ltr; unicode-bidi: isolate; }
+.fx-file .name.fx-path .fn { flex: 0 0.01 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Untracked files that look local or generated */
+.fx-file-row.dimmed .fx-file:not(:hover):not(.on),
+.fx-file-row.dimmed .fx-file:not(:hover):not(.on) .mark { color: var(--ink-tertiary); }
+.fx-file-row.dimmed .fx-file:not(:hover):not(.on) .stat { opacity: 0.55; }
+.changes-tree .fx-ignore-line { padding: 2px 6px 4px; font-size: 11px; line-height: 16px; color: var(--ink-tertiary); flex-shrink: 0; }
+.changes-tree .fx-ignore-line .link-btn,
+.wip-check {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  cursor: default;
+}
+.changes-tree .fx-ignore-line .link-btn { color: var(--ink-subtle); text-decoration: underline; text-underline-offset: 2px; }
+.changes-tree .fx-ignore-line .link-btn:hover { color: var(--ink); }
+
+.changes-foot .wip-checks { display: flex; align-items: center; gap: 6px; font-size: 11px; min-height: 16px; margin-top: -2px; }
+.changes-foot .wip-checks:empty { display: none; }
+.wip-check { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+.wip-check .icon { width: 12px; height: 12px; }
+.wip-check.danger { color: var(--danger); }
+.wip-check.warn { color: var(--warning); }
+.wip-check:hover { text-decoration: underline; text-underline-offset: 2px; }
+.wip-check-sep { color: var(--hairline-strong); }

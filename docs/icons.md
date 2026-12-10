@@ -36,6 +36,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | New lane | `plus` | Section add control |
 | Stage file / all | `plus` | Unstaged section and file rows |
 | Unstage file / all | `minus` | Staged section and file rows |
+| Changes view: tree / path | `tree-view` / `list-bullets` | Commit + uncommitted panels; not `tree-structure` (worktree) or `list` (edit history) |
 | Branch / tip mark | `git-branch` | Local list rows |
 | Remote tip mark | `cloud-arrow-down` | |
 | Commits on a branch with no remote copy yet | `cloud-arrow-up` + count | Local list and graph pill only; plain ink. Disappears after the first push |
