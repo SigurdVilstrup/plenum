@@ -18,6 +18,7 @@ import {
   dependentLaneNames,
 } from '../electron/lane/supervisor.mjs';
 import { verifyLanes } from '../electron/lane/verify.mjs';
+import { laneUsageSummary, sampleUsage } from '../electron/lane/usage.mjs';
 import {
   buildOrigins,
   formatPortsOutput,
@@ -30,6 +31,7 @@ import { createLane, removeLane, repairLane } from '../electron/git/ops.mjs';
 export const USAGE = `Usage:
   plenum doctor [--migrate] [path]
   plenum status [path]
+  plenum usage [path]
   plenum up <lane> [--with a,b] [--force] [--wait] [path]
   plenum down <lane> [path]
   plenum test <lane> [path]
@@ -172,6 +174,28 @@ export function printHuman(cmd, data) {
     }
     return;
   }
+  if (cmd === 'usage') {
+    if (data.unsupported) {
+      console.log('Usage is not measured on Windows yet.');
+      return;
+    }
+    const num = (n) => (n == null ? '—' : n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`);
+    console.log(`${num(data.totalMemoryBytes)} of ${num(data.budgetBytes)} budget${data.overBudget ? '  OVER BUDGET' : ''}`);
+    const src = (s) => {
+      const procs = s.processes?.length ? `  (${s.processes.map((p) => (p.count > 1 ? `${p.name} ×${p.count}` : p.name)).join(', ')})` : '';
+      console.log(`    ${s.name.padEnd(16)} ${num(s.memoryBytes).padStart(8)}  ${s.cpuPercent ?? '—'}% cpu${procs}`);
+    };
+    for (const l of data.lanes) {
+      console.log(`  ${l.lane}${l.isPrimary ? ' (protected)' : ''}  ${num(l.memoryBytes)}  ${l.cpuPercent ?? 0}% cpu`);
+      l.sources.forEach(src);
+    }
+    if (data.shared.length) {
+      console.log('  shared');
+      data.shared.forEach(src);
+    }
+    if (!data.lanes.length && !data.shared.length) console.log('  Nothing running in any lane.');
+    return;
+  }
   if (cmd === 'up' || cmd === 'down') {
     if (!data) {
       console.log('not running');
@@ -310,6 +334,9 @@ export async function main(argv = process.argv) {
       };
       break;
     }
+    case 'usage':
+      out = laneUsageSummary(await sampleUsage(repoPath(rest[0])));
+      break;
     case 'up':
       out = await up(
         repoPath(rest[1]),

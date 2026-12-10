@@ -27,6 +27,7 @@ import {
   resourceOf,
 } from '../lane/supervisor.mjs';
 import { loadBoard } from '../git/board.mjs';
+import { laneUsageSummary, sampleUsage } from '../lane/usage.mjs';
 import { createLane, removeLane } from '../git/ops.mjs';
 import { git } from '../git/run.mjs';
 import { getAgentSettings } from '../agents/settings.mjs';
@@ -102,12 +103,13 @@ const TOOLS = [
   },
   {
     name: 'lane.status',
-    description: 'Compact board status by default (lanes, ports, URLs, running/readiness, shared). When lane.yaml declares resources, each running lane lists resources: [{ name, source: own|protected|baseline|shared, state }] and instances lists who runs what. Pass detail: true for full commits, branches, and dirtyFiles.',
+    description: 'Compact board status by default (lanes, ports, URLs, running/readiness, shared). Pass usage: true for memory and CPU per lane and where it comes from. When lane.yaml declares resources, each running lane lists resources: [{ name, source: own|protected|baseline|shared, state }] and instances lists who runs what. Pass detail: true for full commits, branches, and dirtyFiles.',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Repo root (default: cwd)' },
         detail: { type: 'boolean', description: 'Include commits, branches, and dirtyFiles (default: false)' },
+        usage: { type: 'boolean', description: 'Add memory and CPU per lane (takes about a second). Counts what Plenum started, processes working in the lane folder that it did not start (consoles, servers an agent ran), and Docker containers tied to the lane.' },
       },
     },
   },
@@ -369,9 +371,11 @@ export async function callTool(name, args = {}) {
       return textResult(await runTest(repoPath(args.path), laneIndex(args.lane)));
     case 'lane.status': {
       const board = await loadBoard(repoPath(args.path), args.detail ? undefined : { tier: 'local' });
-      if (args.detail) return textResult(board);
+      const usage = args.usage ? laneUsageSummary(await sampleUsage(board.root)) : null;
+      if (args.detail) return textResult(usage ? { ...board, usage } : board);
       const rows = board.manifestSummary?.resources?.length ? getInstances(board.root) : {};
-      return textResult(compactBoardStatus(board, instanceSummary(board.root, rows, board.lanes)));
+      const compact = compactBoardStatus(board, instanceSummary(board.root, rows, board.lanes));
+      return textResult(usage ? { ...compact, usage } : compact);
     }
     case 'lane.remove':
       return textResult(await removeLane(

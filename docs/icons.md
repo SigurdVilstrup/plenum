@@ -58,6 +58,8 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | Infrastructure details | `list` + caret | Ready checks, commands, Restart, Settings |
 | Test | `flask` | |
 | Terminal (lane run) | `terminal-window` | |
+| Processes working in a lane folder (Resources) | `folder-simple` | Started outside Plenum |
+| Containers tied to a lane (Resources) | `package` | |
 | Services menu | `globe-simple` (+ `caret-down`) | |
 | Run strip overflow (⋯) | `dots-three` | Settings → General → Lane run strip moves off-strip actions here |
 | Open service URL | `arrow-square-out` | |

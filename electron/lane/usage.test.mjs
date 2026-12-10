@@ -540,3 +540,73 @@ test('sampleUsage surfaces external:true resource instances in resources mode', 
   assert.equal(res.instances[0].rssBytes, 3000 * 1024);
   assert.equal(res.totalRssBytes, 3000 * 1024);
 });
+
+test('processName shortens comm paths and names versioned installs by their tool', async () => {
+  const { processName } = await import('./usage.mjs');
+  assert.equal(processName('/usr/local/bin/node'), 'node');
+  assert.equal(processName('/Users/x/.local/share/claude/versions/2.1.337'), 'claude');
+  assert.equal(processName('zsh'), 'zsh');
+});
+
+test('attributeByCwd: own folder wins, nested lanes take the longest path, children inherit, Plenum and counted pids stop it', async () => {
+  const { attributeByCwd } = await import('./usage.mjs');
+  const main = '/r';
+  const lane = '/r/.worktrees/a';
+  // 10 agent in main → 11 server started inside lane a → 12 its child in /tmp
+  // 20 Plenum app → 21 console shell in lane a; 22 Plenum helper (cwd /)
+  // 30 already-counted run → 31 its child in lane a
+  const { rows } = parsePsOutput([
+    '10 1 1000 1.0 01:00 /bin/claude',
+    '11 10 2000 2.0 01:00 /usr/bin/node',
+    '12 11 3000 0.0 01:00 /usr/bin/esbuild',
+    '20 1 9000 0.0 01:00 /Applications/Plenum.app/Contents/MacOS/Plenum',
+    '21 20 100 0.0 01:00 /bin/zsh',
+    '22 20 500 0.0 01:00 /Applications/Plenum.app/Contents/MacOS/Electron',
+    '30 1 700 0.0 01:00 /usr/bin/node',
+    '31 30 700 0.0 01:00 /usr/bin/node',
+  ].join('\n'));
+  const cwds = new Map([[10, main], [11, `${lane}/web`], [12, '/tmp'], [20, main], [21, lane], [22, '/'], [31, lane]]);
+  const out = attributeByCwd({ cwds, rows, lanePaths: [main, lane], skip: new Set([30, 31]) });
+  assert.deepEqual(out.get(main), { pids: [10], roots: [10] });
+  assert.deepEqual(out.get(lane), { pids: [11, 12, 21], roots: [11, 21] });
+});
+
+test('attributeContainers: compose working dir, creator pid label, then bind mount; claimed ids skipped', async () => {
+  const { attributeContainers } = await import('./usage.mjs');
+  const lanePaths = ['/r', '/r/.worktrees/a'];
+  const out = attributeContainers([
+    { id: 'aaa', name: 'pg', labels: { 'com.docker.compose.project.working_dir': '/r/.worktrees/a' }, mounts: [] },
+    { id: 'bbb', name: 'redis', labels: { 'com.example.creatorProcessId': '11' }, mounts: [] },
+    { id: 'ccc', name: 'web', labels: {}, mounts: ['/r/src'] },
+    { id: 'ddd', name: 'other', labels: {}, mounts: ['/elsewhere'] },
+    { id: 'eee', name: 'claimed', labels: { 'com.docker.compose.project.working_dir': '/r' }, mounts: [] },
+  ], { lanePaths, laneOfPid: new Map([[11, '/r/.worktrees/a']]), claimed: new Set(['eee']) });
+  assert.deepEqual(out.get('/r/.worktrees/a').map((c) => c.name), ['pg', 'redis']);
+  assert.deepEqual(out.get('/r').map((c) => c.name), ['web']);
+  assert.equal(out.size, 2);
+});
+
+test('sampleUsage counts processes in a lane folder and its containers toward the lane', async () => {
+  const { root, worktrees } = makeTempGitRepo({ branches: ['feat/side'] });
+  const wt = worktrees['feat/side'];
+  const res = await sampleUsage(root, {
+    psText: ['500 1 2048 3.0 02:00 /usr/bin/node', '501 500 1024 1.0 01:00 /usr/bin/esbuild'].join('\n'),
+    cwdText: `p500\nn${wt}\np501\nn/tmp\n`,
+    containers: [{ id: 'c1', name: 'db', labels: { 'com.docker.compose.project.working_dir': wt }, mounts: [], startedAt: Date.now() - 5000 }],
+    containerStats: new Map([['c1', { rssBytes: 10 * 1024 * 1024, cpuPercent: 0.5 }]]),
+  });
+  const lane = res.lanes.find((l) => l.path === wt);
+  assert.equal(lane.rssBytes, 3072 * 1024 + 10 * 1024 * 1024);
+  assert.equal(lane.cpuPercent, 4.5);
+  const outside = res.instances.find((i) => i.kind === 'outside');
+  assert.deepEqual(outside.processes.map((p) => p.name), ['node', 'esbuild']);
+  assert.equal(res.instances.find((i) => i.kind === 'containers').processes[0].name, 'db');
+  assert.equal(res.totalRssBytes, lane.rssBytes);
+});
+
+test('attributeByCwd never puts a container VM in a lane', async () => {
+  const { attributeByCwd } = await import('./usage.mjs');
+  const { rows } = parsePsOutput('40 1 9000000 5.0 01:00 /opt/homebrew/bin/limactl\n41 1 100 0.0 01:00 /bin/zsh');
+  const out = attributeByCwd({ cwds: new Map([[40, '/r'], [41, '/r']]), rows, lanePaths: ['/r'] });
+  assert.deepEqual(out.get('/r').pids, [41]);
+});

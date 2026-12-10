@@ -55,6 +55,8 @@ export function formatCpu(cpuPercent) {
 export function formatStartedBy(startedBy) {
   if (startedBy === 'user') return 'you';
   if (startedBy === 'external') return 'external';
+  if (startedBy === 'outside') return 'outside';
+  if (startedBy === 'docker') return 'Docker';
   if (startedBy === 'plenum' || !startedBy) return 'Plenum';
   return String(startedBy);
 }
@@ -179,7 +181,9 @@ function instanceOwnerLabel(inst) {
 }
 
 function instanceSubtitle(inst, startedByLabel) {
-  if (inst?.lane) return inst.lane;
+  // Rows Plenum didn't start say what they are: `feat/x · node ×3, esbuild`.
+  const names = (inst?.processes || []).map((p) => (p.count > 1 ? `${p.name} ×${p.count}` : p.name)).join(', ');
+  if (inst?.lane) return names ? `${inst.lane} · ${names}` : inst.lane;
   if (inst?.shared) {
     return inst.startedBy === 'external' ? 'shared · external' : `shared · started by ${startedByLabel}`;
   }

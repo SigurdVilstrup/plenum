@@ -12150,17 +12150,21 @@ function resourcesContentHTML() {
   const protName = (state.repoBoards.get(tab.path) || state.board)?.lanes?.find((l) => l.isPrimary)?.name;
   const rows = vm.instances.map((inst) => {
     // Legacy shared / run have no palette entry; keep their board icons here.
-    const ic = inst.resource === 'Infrastructure'
-      ? 'plugs-connected'
-      : inst.resource === 'run'
-        ? 'terminal-window'
-        : resourceIcon(icons[inst.resource]);
+    const ic = inst.kind === 'containers'
+      ? 'package'
+      : inst.kind === 'outside'
+        ? 'folder-simple'
+        : inst.resource === 'Infrastructure'
+          ? 'plugs-connected'
+          : inst.resource === 'run'
+            ? 'terminal-window'
+            : resourceIcon(icons[inst.resource]);
     // A heavy lane-owned service gets a next step; Protected's, shared ones and the shared backend only the share.
-    const heavyTip = `Uses ${Math.round(inst.budgetPercent)}% of the budget.${inst.lane && !inst.shared && inst.lane !== protName ? ' Does it need its own backend? Use Resources… on this lane.' : ''}`;
+    const heavyTip = `Uses ${Math.round(inst.budgetPercent)}% of the budget.${inst.lane && !inst.shared && !inst.kind && inst.lane !== protName ? ' Does it need its own backend? Use Resources… on this lane.' : ''}`;
     const heavyBadge = inst.heavy
       ? `<span class="usage-heavy-badge" data-heavy-badge title="${esc(heavyTip)}">Heavy</span>`
       : '';
-    const unmeasuredTip = !inst.measured ? 'Running outside Plenum’s process tree; memory and CPU could not be measured' : '';
+    const unmeasuredTip = !inst.measured ? (inst.kind === 'containers' ? 'Docker did not report stats for these containers' : 'Running outside Plenum’s process tree; memory and CPU could not be measured') : '';
     return `<div class="usage-row${inst.heavy ? ' hot' : ''}" data-usage-row data-resource="${esc(inst.resource)}" data-owner-label="${esc(inst.ownerLabel)}">
       <div class="usage-inst">
         <span class="usage-inst-icon">${iconHTML(ic)}</span>
@@ -12196,7 +12200,7 @@ function resourcesPageHTML() {
   return `<div class="res-head">
       <div>
         <h1>Resources</h1>
-        <p class="lede">Measured from each process tree. A shared service counts once.</p>
+        <p class="lede">Measured from each process tree, plus anything else working in a lane’s folder and Docker containers tied to a lane. A shared service counts once.</p>
       </div>
       <div class="res-toggle" data-resources-list-toggle-wrap>
         <button id="res-show-lane-resources" class="switch${show ? ' on' : ''}" type="button" role="switch" aria-checked="${show}" aria-label="Show numbers in the lane list" data-pref="showLaneResources"></button>

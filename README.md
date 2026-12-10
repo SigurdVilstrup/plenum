@@ -280,7 +280,7 @@ When the resources are valid, Start runs them instead of `run`. If the block is 
 | `lane.create` | Create a new lane |
 | `lane.up` / `lane.down` | Start or stop a lane's runner (`lane.up` takes `resources: ["web"]` to run only those) |
 | `lane.test` | Run the lane's `test` command |
-| `lane.status` | Compact board summary (`detail: true` for commits, branches, and dirty files); with `resources`, each running lane lists its `resources` and `instances` lists who runs what |
+| `lane.status` | Compact board summary (`detail: true` for commits, branches, and dirty files); with `resources`, each running lane lists its `resources` and `instances` lists who runs what; `usage: true` adds memory and CPU per lane: what Plenum started, other processes working in the lane folder (consoles, servers an agent ran), and Docker containers tied to the lane |
 | `lane.logs` | Tail a lane's run log |
 | `lane.remove` | Remove a lane |
 | `shared.status` / `up` / `down` / `logs` | Inspect, start, stop, and read logs for `shared:` infrastructure |
@@ -298,6 +298,7 @@ plenum repair <lane> [path]
 plenum up <lane> [path]        # lane 0 is protected
 plenum up <lane> --with web    # run only these resources, borrow the rest
 plenum status --json [path]
+plenum usage [path]            # memory and CPU per lane, and where it comes from
 plenum test <lane> [path]
 plenum verify --lanes 0,1 [path]
 plenum ports [lane] --write file.js --format js [path]
