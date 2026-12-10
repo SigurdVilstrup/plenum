@@ -12141,6 +12141,9 @@ function secretsPageHTML() {
     const sub = item.inRecipe
       ? (item.hasValue ? 'Listed in env.from' : 'Listed in env.from · missing value')
       : 'Not in env.from';
+    if (s.renamingKey === item.key) {
+      return `<form class="list-row secrets secrets-edit" data-secret-rename-form="${esc(item.key)}">${iconHTML('lock-key')}<div class="name"><span class="mono">${esc(item.key)}</span><small>${item.inRecipe ? 'Rename updates env.from too' : 'Rename'}</small></div><div class="acct-fields"><input class="input mono" name="key" value="${esc(item.key)}" aria-label="New name for ${esc(item.key)}" data-secret-rename-val autocomplete="off" spellcheck="false" required /></div>${status}<span class="row-actions"><button class="btn" type="button" data-secret-cancel>Cancel</button><button class="btn primary" type="submit">Rename</button></span></form>`;
+    }
     if (s.editingKey === item.key) {
       return `<form class="list-row secrets secrets-edit" data-secret-edit-form="${esc(item.key)}">${iconHTML('lock-key')}<div class="name"><span class="mono">${esc(item.key)}</span><small>${sub}</small></div><div class="acct-fields"><input class="input mono" name="value" type="password" placeholder="Enter value" aria-label="Value for ${esc(item.key)}" data-secret-edit-val autocomplete="off" required /></div>${status}<span class="row-actions"><button class="btn" type="button" data-secret-cancel>Cancel</button><button class="btn primary" type="submit">Save</button></span></form>`;
     }
@@ -12149,8 +12152,8 @@ function secretsPageHTML() {
       : 'Start / Test will refuse until set';
     const actions = item.hasValue
       ? (item.inRecipe
-        ? `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`
-        : `<span class="row-actions"><button class="btn primary" type="button" data-secret-declare="${esc(item.key)}">Use on Start / Test</button><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`)
+        ? `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-rename="${esc(item.key)}">Rename…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`
+        : `<span class="row-actions"><button class="btn primary" type="button" data-secret-declare="${esc(item.key)}">Use on Start / Test</button><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-rename="${esc(item.key)}">Rename…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`)
       : `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Set…</button></span>`;
     return `<div class="list-row secrets">${iconHTML('lock-key')}<div class="name"><span class="mono">${esc(item.key)}</span><small>${sub}</small></div><div class="detail">${detail}</div>${status}${actions}</div>`;
   };
@@ -12179,6 +12182,17 @@ function mergeEnvFromIntoLaneDraft(key) {
   rememberLaneDraft(lane);
 }
 
+function renameEnvFromInLaneDraft(from, to) {
+  const lane = state.lane;
+  if (!lane?.draft?.env) return;
+  const swap = (env) => {
+    if (Array.isArray(env?.from)) env.from = [...new Set(env.from.map((k) => (k === from ? to : k)))];
+  };
+  swap(lane.draft.env);
+  swap(lane.lastLoadedDraft?.env);
+  rememberLaneDraft(lane);
+}
+
 function bindSecrets(root) {
   root.querySelectorAll('[data-secrets-reload]').forEach((b) => b.addEventListener('click', () => loadSecrets()));
   root.querySelectorAll('[data-open-lane]').forEach((b) => b.addEventListener('click', () => openSettings('lane')));
@@ -12187,11 +12201,45 @@ function bindSecrets(root) {
     renderSettings();
     el.settingsBody.querySelector('[data-secret-edit-val]')?.focus();
   }));
-  root.querySelectorAll('[data-secret-cancel]').forEach((b) => b.addEventListener('click', () => {
-    const prevKey = state.secrets.editingKey;
+  root.querySelectorAll('[data-secret-rename]').forEach((b) => b.addEventListener('click', () => {
     state.secrets.editingKey = null;
+    state.secrets.renamingKey = b.dataset.secretRename;
     renderSettings();
-    if (prevKey) el.settingsBody.querySelector(`[data-secret-edit="${CSS.escape(prevKey)}"]`)?.focus();
+    const input = el.settingsBody.querySelector('[data-secret-rename-val]');
+    input?.focus();
+    input?.select();
+  }));
+  root.querySelector('[data-secret-rename-form]')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const from = f.dataset.secretRenameForm;
+    const to = (f.elements.key?.value ?? '').trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(to)) {
+      toast('Secret key must use letters, digits, and underscores (cannot start with a digit).', 'warn');
+      f.elements.key?.focus();
+      return;
+    }
+    const repoRoot = activeLaneRoot();
+    if (!repoRoot) return;
+    const btn = f.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const next = await invoke('secrets.rename', { from, to, root: repoRoot });
+      if (next?.declared) renameEnvFromInLaneDraft(from, to);
+      state.secrets = { root: repoRoot, loading: false, data: next, error: null, editingKey: null };
+      toast(next?.declared ? `Renamed ${from} → ${to} · env.from updated` : `Renamed ${from} → ${to}`, 'ok');
+      renderSettings();
+    } catch {
+      if (btn) btn.disabled = false;
+    }
+  });
+  root.querySelectorAll('[data-secret-cancel]').forEach((b) => b.addEventListener('click', () => {
+    const prevKey = state.secrets.editingKey ?? state.secrets.renamingKey;
+    const attr = state.secrets.editingKey != null ? 'data-secret-edit' : 'data-secret-rename';
+    state.secrets.editingKey = null;
+    state.secrets.renamingKey = null;
+    renderSettings();
+    if (prevKey) el.settingsBody.querySelector(`[${attr}="${CSS.escape(prevKey)}"]`)?.focus();
   }));
   root.querySelectorAll('[data-secret-edit-form]').forEach((f) => f.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -13577,11 +13625,8 @@ document.addEventListener('keydown', (e) => {
     else if (state.branchOverview.open) closeBranchOverview();
     else if (state.settings.open) {
       if (state.settings.page === 'statistics' && statsView.combining) cancelStatsCombine();
-      else if (state.settings.page === 'secrets' && state.secrets.editingKey != null) {
-        const prevKey = state.secrets.editingKey;
-        state.secrets.editingKey = null;
-        renderSettings();
-        el.settingsBody.querySelector(`[data-secret-edit="${CSS.escape(prevKey)}"]`)?.focus();
+      else if (state.settings.page === 'secrets' && (state.secrets.editingKey != null || state.secrets.renamingKey != null)) {
+        el.settingsBody.querySelector('[data-secret-cancel]')?.click();
       }
       else if (state.settings.page === 'setup') openSettings('lane');
       else closeSettings();

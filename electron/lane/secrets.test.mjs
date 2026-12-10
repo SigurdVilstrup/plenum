@@ -9,6 +9,7 @@ import {
   listKeys,
   readAvailableSecrets,
   remove,
+  rename,
   repoSecretHash,
   resolveManifestSecrets,
   secretsFilePath,
@@ -217,6 +218,21 @@ test('validateSecretKey and set reject invalid key names and empty or null-byte 
     }
     await assert.rejects(() => set(repo, 'VALID_KEY', '', { home, keyProvider }));
     await assert.rejects(() => set(repo, 'VALID_KEY', 'a\0b', { home, keyProvider }));
+  } finally {
+    cleanup();
+  }
+});
+
+test('rename moves the value to the new key and refuses missing source or taken target', async () => {
+  const { home, repo, cleanup } = makeTempEnv();
+  const keyProvider = makeFakeKeyProvider();
+  try {
+    await set(repo, 'OLD', 'v1', { home, keyProvider });
+    await set(repo, 'TAKEN', 'v2', { home, keyProvider });
+    await assert.rejects(() => rename(repo, 'NOPE', 'X', { home, keyProvider }), /No stored secret/);
+    await assert.rejects(() => rename(repo, 'OLD', 'TAKEN', { home, keyProvider }), /already exists/);
+    assert.deepEqual(await rename(repo, 'OLD', 'NEW', { home, keyProvider }), { keys: ['NEW', 'TAKEN'] });
+    assert.deepEqual(await getMap(repo, ['NEW', 'TAKEN'], { home, keyProvider }), { NEW: 'v1', TAKEN: 'v2' });
   } finally {
     cleanup();
   }

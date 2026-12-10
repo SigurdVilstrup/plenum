@@ -534,6 +534,24 @@ export async function appendEnvFromKey(repoPath, key) {
   return { appended: true, key: k, from };
 }
 
+/** Swap `fromKey` for `toKey` in env.from, in place. No-op when there is no recipe or the key isn't listed. */
+export async function renameEnvFromKey(repoPath, fromKey, toKey) {
+  const a = validateSecretKey(fromKey);
+  const b = validateSecretKey(toKey);
+  const root = path.resolve(repoPath);
+  let manifest;
+  try {
+    manifest = await loadManifest(manifestPath(root));
+  } catch (err) {
+    throw new Error(`Can’t parse lane.yaml: ${String(err?.message || err)}`);
+  }
+  const old = manifest?.env?.from || [];
+  if (!old.includes(a)) return { renamed: false };
+  const from = [...new Set(old.map((k) => (k === a ? b : k)))];
+  await writeManifest(root, { ...manifest, env: { from, copy: manifest.env?.copy || [], set: manifest.env?.set || {} } });
+  return { renamed: true, from };
+}
+
 function pmCmd(pm, script) {
   if (script === 'test' && pm === 'npm') return 'npm test';
   if (pm === 'npm') return `npm run ${script}`;

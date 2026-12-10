@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { doctor, acceptManifest, appendEnvFromKey, legacyResourcesMigration, migrateResources } from './doctor.mjs';
+import { doctor, acceptManifest, appendEnvFromKey, renameEnvFromKey, legacyResourcesMigration, migrateResources } from './doctor.mjs';
 import { loadManifest, validateResources } from './manifest.mjs';
 
 function sh(args, cwd) {
@@ -607,6 +607,21 @@ test('appendEnvFromKey appends names only, is idempotent, and refuses missing or
     assert.equal(again.appended, false);
     assert.deepEqual(again.from, ['DATABASE_URL', 'DEMO_PASSWORD']);
     assert.deepEqual((await loadManifest(path.join(root, '.plenum', 'lane.yaml'))).env.from, ['DATABASE_URL', 'DEMO_PASSWORD']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('renameEnvFromKey swaps the name in place and no-ops without a recipe or listing', async () => {
+  const root = fixtureRepo({ compose: false, makefile: false, apphost: false });
+  try {
+    assert.deepEqual(await renameEnvFromKey(root, 'A', 'B'), { renamed: false });
+    fs.mkdirSync(path.join(root, '.plenum'));
+    fs.writeFileSync(path.join(root, '.plenum', 'lane.yaml'), 'version: 1\nrun: npm run dev\nenv:\n  from:\n    - A\n    - OLD\n    - C\n');
+    assert.deepEqual(await renameEnvFromKey(root, 'MISSING', 'X'), { renamed: false });
+    const res = await renameEnvFromKey(root, 'OLD', 'NEW');
+    assert.equal(res.renamed, true);
+    assert.deepEqual((await loadManifest(path.join(root, '.plenum', 'lane.yaml'))).env.from, ['A', 'NEW', 'C']);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

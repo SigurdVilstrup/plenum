@@ -434,6 +434,30 @@ export async function remove(root, key, opts = {}) {
   });
 }
 
+/** Rename stored key `from` → `to` for `root`, keeping its value. Refuses if `to` already exists. */
+export async function rename(root, from, to, opts = {}) {
+  const fromKey = validateSecretKey(from);
+  const toKey = validateSecretKey(to);
+  const { home, keyProvider } = resolveOpts(opts);
+  const filePath = secretsFilePath(root, home);
+  const aad = repoSecretHash(root);
+
+  return withFileLock(`${filePath}.lock`, async () => {
+    const existing = await readStoreRecord(filePath);
+    if (!existing?.keys.includes(fromKey)) throw new Error(`No stored secret named ${fromKey}.`);
+    if (fromKey === toKey) return { keys: [...existing.keys].sort() };
+    if (existing.keys.includes(toKey)) throw new Error(`A secret named ${toKey} already exists.`);
+    const masterKey = await keyProvider.readMasterKey();
+    if (!masterKey) throw new Error('Secrets master key not found in OS secret store.');
+    const map = unsealMap(existing, masterKey, aad);
+    map[toKey] = map[fromKey];
+    delete map[fromKey];
+    const nextRecord = sealMap(map, masterKey, aad);
+    await writeStoreRecordAtomic(filePath, nextRecord);
+    return { keys: nextRecord.keys };
+  });
+}
+
 /** Resolve all `manifest.env.from` secrets for `root`, throwing `SECRETS_MISSING` if any are unset. */
 export async function resolveManifestSecrets(root, manifest, opts = {}) {
   const req = manifest?.env?.from || [];

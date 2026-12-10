@@ -29,7 +29,7 @@ import { listGhRepos } from './git/gh-repos.mjs';
 import * as supervisor from './lane/supervisor.mjs';
 import { sampleUsage } from './lane/usage.mjs';
 import * as terminal from './lane/terminal.mjs';
-import { doctor, acceptManifest, writeManifest, appendEnvFromKey, migrateResources } from './lane/doctor.mjs';
+import { doctor, acceptManifest, writeManifest, appendEnvFromKey, renameEnvFromKey, migrateResources } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
 import * as secrets from './lane/secrets.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
@@ -905,6 +905,16 @@ ipcMain.handle('secrets.declare', async (_e, payload) => {
   return boardCoord.withMutation(root, async () => {
     await writeRecipe(root, () => appendEnvFromKey(root, payload?.key));
     return secretsState(root);
+  });
+});
+ipcMain.handle('secrets.rename', async (_e, payload) => {
+  const root = tabRoot(payload?.root);
+  if (!root) throw new Error('No repository open.');
+  return boardCoord.withMutation(root, async () => {
+    await secrets.rename(root, payload?.from, payload?.to);
+    let declared = false;
+    await writeRecipe(root, async () => { declared = (await renameEnvFromKey(root, payload.from, payload.to)).renamed; });
+    return { ...(await secretsState(root)), declared };
   });
 });
 ipcMain.handle('secrets.remove', async (_e, payload) => {

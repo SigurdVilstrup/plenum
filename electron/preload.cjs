@@ -29,7 +29,7 @@ const ALLOWED = new Set([
   'commit.changes', 'commit.formatPatch', 'file.workingDiff', 'file.workingShow',
   'file.diff', 'file.history', 'file.blame', 'file.show',
   'accounts.list', 'accounts.setHttps', 'accounts.removeHttps', 'accounts.ghSetup',
-  'secrets.list', 'secrets.set', 'secrets.declare', 'secrets.remove',
+  'secrets.list', 'secrets.set', 'secrets.declare', 'secrets.rename', 'secrets.remove',
   'prefs.get', 'prefs.set', 'git.identity.get', 'git.identity.set',
   'feedback.capture', 'feedback.save', 'feedback.send', 'feedback.sendViaGh', 'feedback.ghAvailable',
   'feedback.checkin', 'feedback.queue', 'feedback.retry',
