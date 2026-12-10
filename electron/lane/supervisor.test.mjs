@@ -397,7 +397,7 @@ test('readLogs tails durable file and keeps content after down', async () => {
     let logs = { lines: [] };
     for (let i = 0; i < 80; i++) {
       logs = supervisor.readLogs(root, 1);
-      if (logs.lines.some((l) => l.includes('hello-log'))) break;
+      if (logs.lines.some((l) => l.includes('hello-log')) && logs.lines.some((l) => l.includes('warn-line'))) break;
       await new Promise((r) => setTimeout(r, 25));
     }
     assert.ok(logs.running);
