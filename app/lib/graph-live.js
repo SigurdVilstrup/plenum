@@ -10,6 +10,8 @@ const maxRefsForWidthSafe = (w) => maxRefsForWidth(w);
 const ROW = 30;
 const COL_X0 = 14;
 const COL_W = 24;
+/** Theme tokens exist for lanes 0–4; wrap higher graph columns onto those. */
+const LANE_COLOR_COUNT = 5;
 /** Default `--graph-svg-w` on `.graph`. Column is resizable; canvas grows without scaling lanes. */
 export const GRAPH_SVG_W = 136;
 
@@ -20,7 +22,17 @@ export function graphSvgWidth(root) {
   return Number.isFinite(n) && n >= 40 ? n : GRAPH_SVG_W;
 }
 
-const laneColor = (c) => `var(--lane-${c})`;
+/** Absolute lane x — never clamp. Narrow SVG clips (overflow:hidden); wider reveals more. */
+export function laneX(lane) {
+  const n = Number(lane);
+  return COL_X0 + (Number.isFinite(n) && n > 0 ? n : 0) * COL_W;
+}
+
+const laneColor = (c) => {
+  const n = Number(c);
+  const i = Number.isFinite(n) ? ((Math.trunc(n) % LANE_COLOR_COUNT) + LANE_COLOR_COUNT) % LANE_COLOR_COUNT : 0;
+  return `var(--lane-${i})`;
+};
 /** WIP node + stem: warning for dirty worktrees, danger when Protected is dirty. */
 const wipStroke = (c) => (c?.danger
   ? 'color-mix(in srgb, var(--danger) 65%, var(--ink-muted))'
@@ -185,7 +197,7 @@ function buildGraphSvgParts({
   let nodes = '';
   if (!showSvg) return { edges, nodes, width, svgH };
   const index = new Map(commits.map((c, i) => [c.id, i]));
-  const x = (lane) => COL_X0 + Math.min(lane, 4) * COL_W;
+  const x = laneX;
   const y = (i) => layout[i].cy;
 
   commits.forEach((c, i) => {

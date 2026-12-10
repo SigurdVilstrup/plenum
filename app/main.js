@@ -7599,7 +7599,8 @@ function applyGraphCommitSelection(selectedCommit) {
   row.classList.add('active-commit');
   const commit = state.board?.commits?.find((c) => c.id === selectedCommit);
   if (commit && Number.isFinite(commit.lane)) {
-    row.style.setProperty('--row-lane', `var(--lane-${commit.lane})`);
+    const laneTone = ((Math.trunc(commit.lane) % 5) + 5) % 5;
+    row.style.setProperty('--row-lane', `var(--lane-${laneTone})`);
   }
 }
 

@@ -1,8 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutGraphRows } from './graph-live.js';
+import { layoutGraphRows, laneX } from './graph-live.js';
 
 const ROW = 30;
+
+test('laneX keeps columns beyond 4 distinct (no clamp onto the last visible slot)', () => {
+  assert.equal(laneX(0), 14);
+  assert.equal(laneX(4), 110);
+  assert.equal(laneX(5), 134);
+  assert.equal(laneX(6), 158);
+  assert.notEqual(laneX(4), laneX(5));
+});
 
 test('layoutGraphRows spaces commits evenly with no divider gaps', () => {
   const commits = [
@@ -29,6 +37,66 @@ test('graphColumns: WIP on an up-to-date tip stays straight; diverged base moves
   // main advanced: m sits on column 0 above the WIP's parent.
   const m = { id: 'm', lane: 0, parents: ['a'] };
   assert.deepEqual(graphColumns([wip, m, a, b]), [1, 0, 0, 0]);
+});
+
+test('renderGraph paints high graph columns at their own x instead of stacking on column 4', async () => {
+  const { renderGraph } = await import('./graph-live.js');
+  const rowsEl = { innerHTML: '', scrollTop: 0, querySelectorAll: () => [] };
+  const root = {
+    querySelector: () => rowsEl,
+    // Wide enough that columns 4 and 5 both fit in the canvas.
+    style: { getPropertyValue: (k) => (k === '--graph-svg-w' ? '200px' : '') },
+  };
+  // Fake getComputedStyle for graphSvgWidth(root).
+  const prev = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => ({ getPropertyValue: (k) => (k === '--graph-svg-w' ? '200px' : '') });
+  try {
+    renderGraph(root, {
+      commits: [
+        {
+          id: 'side5',
+          lane: 5,
+          parents: ['base'],
+          subject: 'side tip',
+          author: 'Ada',
+          email: 'a@a',
+          when: '1m',
+          refs: [{ name: 'feat/wide', worktree: true }],
+          isTip: true,
+        },
+        {
+          id: 'side4',
+          lane: 4,
+          parents: ['base'],
+          subject: 'other tip',
+          author: 'Ada',
+          email: 'a@a',
+          when: '1m',
+          refs: [{ name: 'feat/edge', worktree: true }],
+          isTip: true,
+        },
+        {
+          id: 'base',
+          lane: 0,
+          parents: [],
+          subject: 'base',
+          author: 'Ada',
+          email: 'a@a',
+          when: '2m',
+          refs: [{ name: 'main', primary: true }],
+          isTip: true,
+        },
+      ],
+      selectedLane: 0,
+      labelsWidth: 220,
+    });
+  } finally {
+    globalThis.getComputedStyle = prev;
+  }
+  // Distinct node x for columns 4 and 5 — previously both clamped to 110.
+  assert.match(rowsEl.innerHTML, /cx="110"/);
+  assert.match(rowsEl.innerHTML, /cx="134"/);
+  assert.match(rowsEl.innerHTML, /stroke="var\(--lane-0\)"/); // lane 5 wraps onto --lane-0
 });
 
 test('renderGraph draws a warning-coloured dashed WIP stem to its parent', async () => {
