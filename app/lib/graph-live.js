@@ -28,6 +28,18 @@ export function laneX(lane) {
   return COL_X0 + (Number.isFinite(n) && n > 0 ? n : 0) * COL_W;
 }
 
+/**
+ * Child → parent SVG path. Elbows turn on the child's side of the parent so a
+ * parent above its child (date-order after rebase) never shoots past row 0 into
+ * the header — that looked like a missing commit you couldn't scroll to.
+ */
+export function edgePath(cx, cy, px, py, row = ROW) {
+  if (cx === px) return `M${cx} ${cy} V${py}`;
+  const dir = py === cy ? 1 : Math.sign(py - cy); // +1 parent below (usual), -1 parent above
+  const yTurn = py - dir * row;
+  return `M${cx} ${cy} V${yTurn} C${cx} ${yTurn + dir * row * 0.6}, ${px} ${py - dir * row * 0.6}, ${px} ${py}`;
+}
+
 const laneColor = (c) => {
   const n = Number(c);
   const i = Number.isFinite(n) ? ((Math.trunc(n) % LANE_COLOR_COUNT) + LANE_COLOR_COUNT) % LANE_COLOR_COUNT : 0;
@@ -224,13 +236,7 @@ function buildGraphSvgParts({
         : laneColor(c.lane === 0 && parent.lane !== 0 ? parent.lane : c.lane);
       const cx = x(gcol[i]);
       const px = x(gcol[p]);
-      let d;
-      if (cx === px) {
-        d = `M${cx} ${y(i)} V${y(p)}`;
-      } else {
-        const yTurn = y(p) - ROW;
-        d = `M${cx} ${y(i)} V${yTurn} C${cx} ${yTurn + ROW * 0.6}, ${px} ${y(p) - ROW * 0.6}, ${px} ${y(p)}`;
-      }
+      const d = edgePath(cx, y(i), px, y(p));
       edges += `<path class="edge${dim}" d="${d}" stroke="${color}"${dash}/>`;
     });
   });

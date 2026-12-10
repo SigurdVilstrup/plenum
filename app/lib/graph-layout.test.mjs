@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutGraphRows, laneX } from './graph-live.js';
+import { layoutGraphRows, laneX, edgePath } from './graph-live.js';
 
 const ROW = 30;
 
@@ -10,6 +10,24 @@ test('laneX keeps columns beyond 4 distinct (no clamp onto the last visible slot
   assert.equal(laneX(5), 134);
   assert.equal(laneX(6), 158);
   assert.notEqual(laneX(4), laneX(5));
+});
+
+test('edgePath turns on the child side of the parent (never past the tip into the header)', () => {
+  // Same column: straight vertical either way.
+  assert.equal(edgePath(14, 15, 14, 75), 'M14 15 V75');
+  assert.equal(edgePath(14, 75, 14, 15), 'M14 75 V15');
+
+  // Usual: child above parent → turn one row above the parent.
+  assert.equal(
+    edgePath(38, 15, 14, 75),
+    'M38 15 V45 C38 63, 14 57, 14 75',
+  );
+
+  // After rebase/date-order: parent above child → turn one row *below* the parent.
+  // Old bug used yTurn = py - ROW (= -15) and drew dashed lines into the header.
+  const up = edgePath(38, 75, 14, 15);
+  assert.equal(up, 'M38 75 V45 C38 27, 14 33, 14 15');
+  assert.doesNotMatch(up, /V-/); // never turn above y=0 into the header
 });
 
 test('layoutGraphRows spaces commits evenly with no divider gaps', () => {
@@ -37,6 +55,60 @@ test('graphColumns: WIP on an up-to-date tip stays straight; diverged base moves
   // main advanced: m sits on column 0 above the WIP's parent.
   const m = { id: 'm', lane: 0, parents: ['a'] };
   assert.deepEqual(graphColumns([wip, m, a, b]), [1, 0, 0, 0]);
+});
+
+test('renderGraph does not draw elbow edges above the first row when a parent sits above its child', async () => {
+  const { renderGraph } = await import('./graph-live.js');
+  const rowsEl = { innerHTML: '', scrollTop: 0, querySelectorAll: () => [] };
+  const root = { querySelector: () => rowsEl };
+  // Newest-first date-order after rebase: main tip first, then an older unpushed
+  // side tip whose parent is that main tip (parent index < child index).
+  renderGraph(root, {
+    commits: [
+      {
+        id: 'mainTip',
+        lane: 0,
+        parents: ['base'],
+        subject: 'main tip',
+        author: 'Ada',
+        email: 'a@a',
+        when: '1m',
+        refs: [{ name: 'main', primary: true }],
+        isTip: true,
+      },
+      {
+        id: 'sideTip',
+        lane: 1,
+        parents: ['mainTip'],
+        subject: 'rebased side tip',
+        author: 'Ada',
+        email: 'a@a',
+        when: '2m',
+        refs: [{ name: 'feat/side', worktree: true }],
+        isTip: true,
+        unpushed: true,
+      },
+      {
+        id: 'base',
+        lane: 0,
+        parents: [],
+        subject: 'base',
+        author: 'Ada',
+        email: 'a@a',
+        when: '3m',
+        refs: [],
+      },
+    ],
+    selectedLane: 1,
+    currentHead: 'sideTip',
+    currentBranch: 'feat/side',
+    labelsWidth: 220,
+  });
+  const html = rowsEl.innerHTML;
+  // Elbow from side → main turns at y=45 (between them), never at y=-15.
+  assert.match(html, /d="M38 45 V45 C38 27, 14 33, 14 15"/);
+  assert.doesNotMatch(html, /V-15/);
+  assert.doesNotMatch(html, /d="[^"]*V-\d/);
 });
 
 test('renderGraph paints high graph columns at their own x instead of stacking on column 4', async () => {
