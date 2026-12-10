@@ -54,6 +54,27 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('- Plenum exports `PLENUM_LANE`, `PLENUM_OFFSET`, `PLENUM_SLOTS` (when `ports.slots` is set), plus `PLENUM_PORT_<NAME>` and `PLENUM_URL_<NAME>` for every `ports.expose` entry. Use `env.set` for repo-specific renames or `{port.<name>}` / `{url.<name>}` / `{ports.<name>.all}` / `{urls.<name>.all}` templates.');
   lines.push('- If a hit is intentional and must stay fixed, allowlist it under `.plenum/port-allowlist` instead of fighting it.');
   lines.push('- Keep `.plenum/lane.yaml` (and `.plenum/port-allowlist` if used) tracked in git; ignore local markers (`.plenum/prepared`, `.plenum/applied-migrations`) in `.gitignore` — never ignore all of `.plenum/`.');
+  lines.push('- Credentials: prefer `env.from` + Settings → Secrets (see Secrets & env below). Never invent a credentials MCP tool, never print secret values, and do not treat a missing `.env` as a broken setup when `env.from` is in use.');
+  lines.push('');
+  lines.push('## Secrets & env');
+  lines.push('');
+  lines.push('Two separate mechanisms — do not conflate them:');
+  lines.push('- **`env.copy`**: on lane create / Repair / Open as lane, Plenum copies listed **existing** files from Protected into the lane at the same relative path (e.g. `.env`). It does **not** invent those files or write Settings secrets into them. If a listed source is missing on Protected, create/repair fails.');
+  lines.push('- **`env.from`**: `lane.yaml` lists **key names only**. Values live encrypted on this machine in **Settings → Secrets** (not in the worktree, not in git, not in MCP). On `lane.up` / `lane.test` / shared / resource start, Plenum injects those keys into the **process environment** of the commands it spawns. Apps started outside Plenum do not get them unless a copied `.env` (or similar) is already on disk.');
+  lines.push('- Prefer **`env.from`** for passwords and API tokens so lanes work without a root `.env`. Use **`env.copy`** only when the stack truly needs untracked files present in each worktree.');
+  lines.push('- MCP never returns secret values. `manifest.reference` documents the schema. If Start/Test fails for missing secrets, ask the user to set the named keys in Settings → Secrets.');
+  const envFrom = Array.isArray(proposed.env?.from)
+    ? proposed.env.from.map((k) => String(k || '').trim()).filter(Boolean)
+    : [];
+  if (envFrom.length) {
+    lines.push(`- This recipe declares \`env.from\`: ${envFrom.map((k) => `\`${k}\``).join(', ')}.`);
+  }
+  const envCopy = Array.isArray(proposed.env?.copy)
+    ? proposed.env.copy.map((p) => String(p || '').trim()).filter(Boolean)
+    : [];
+  if (envCopy.length) {
+    lines.push(`- This recipe declares \`env.copy\`: ${envCopy.map((p) => `\`${p}\``).join(', ')} (must exist on Protected).`);
+  }
   lines.push('');
   lines.push('## Recipe snapshot');
   lines.push('');
@@ -118,7 +139,7 @@ export function buildAgentPrompt(ctx = {}) {
     lines.push(`- Missing from \`.gitignore\`: ${missingIgnores.map((p) => `\`${p}\``).join(', ')}`);
   }
   if (missingSecrets.length) {
-    lines.push(`- Missing \`env.from\` secrets on this machine (${missingSecrets.map((k) => `\`${k}\``).join(', ')}): ask the user to set their values in Settings → Secrets (never invent a credentials MCP tool or read \`.env\` contents).`);
+    lines.push(`- **Missing \`env.from\` values on this machine**: ${missingSecrets.map((k) => `\`${k}\``).join(', ')}. Ask the user to set them in Settings → Secrets — do not invent values, dig \`.env\` contents for credentials, or invent a secrets MCP tool.`);
   }
   lines.push('');
   lines.push('## Port hits to fix or allowlist');
@@ -165,8 +186,9 @@ export function buildAgentPrompt(ctx = {}) {
   const apiExample = ctx.isVite ? 'VITE_API_URL' : 'API_URL';
   lines.push(`3. Keep frontends pointing at backends via env (e.g. \`${apiExample}\` → \`http://localhost:{port.api}\`), not fixed localhost ports.`);
   lines.push('4. Aspire / docker-compose: pin host ports from env; use `shared: { run, ready, stop }` for shared DBs/infra (runs once in Protected with clean env, survives lane `down`) and `data.pending` / `data.apply` when shared schema migrations can drift. For a multi-app stack, describe the slices as `resources:` with `needs:` (mark infra `shared: true`; optional `protected: shared` lets lanes borrow from a running Protected instead of a separate baseline; see `manifest.reference`) so a lane runs only the resources it changes and borrows the rest. Start a partial stack with `plenum up <lane> --with web` or MCP `lane.up { resources: ["web"] }`; `lane.status` then shows each resource as own, protected, baseline or shared.');
-  lines.push('5. Preserve existing line endings (`CRLF`/`LF`) and run the repo formatter before committing.');
-  lines.push('6. Confirm without Plenum: usual start still works. Confirm parallel lanes with `plenum verify --lanes 0,1`.');
+  lines.push('5. For credentials needed at Start/Test: declare names under `env.from` and have the user set values in Settings → Secrets; start via MCP `lane.up` / `lane.test` (or the board) so injection happens. Do not rely on a missing-root-`.env` copy for that.');
+  lines.push('6. Preserve existing line endings (`CRLF`/`LF`) and run the repo formatter before committing.');
+  lines.push('7. Confirm without Plenum: usual start still works. Confirm parallel lanes with `plenum verify --lanes 0,1`.');
   lines.push('');
   lines.push('## Done when');
   lines.push('');

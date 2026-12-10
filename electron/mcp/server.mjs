@@ -48,7 +48,7 @@ const TOOLS = [
   },
   {
     name: 'lane.create',
-    description: 'Create a feature lane (worktree + prereq/setup + env copy), or with existing: true open a branch that already exists as a lane.',
+    description: 'Create a feature lane (worktree + prereq/setup + env.copy of listed files from Protected). Does not invent .env files or inject Settings → Secrets — those env.from values are applied later on lane.up / lane.test. Or with existing: true open a branch that already exists as a lane.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -61,7 +61,7 @@ const TOOLS = [
   },
   {
     name: 'lane.up',
-    description: 'Start the lane run command under the supervisor. When lane.yaml declares resources, pass resources to pick the ones this lane runs itself (the rest are borrowed from a running instance); omit it to use the lane\'s saved choice, or all of them the first time. The result can carry warnings ({ code, message }) while the lane still runs: switch-failed (a changed set could not be applied; the lane keeps running as before) and resources-invalid (the resources block is invalid, so the run command started instead). lane.status lists them per lane.',
+    description: 'Start the lane run command under the supervisor. Injects env.from secrets from Settings → Secrets into the process env (values never returned here). When lane.yaml declares resources, pass resources to pick the ones this lane runs itself (the rest are borrowed from a running instance); omit it to use the lane\'s saved choice, or all of them the first time. The result can carry warnings ({ code, message }) while the lane still runs: switch-failed (a changed set could not be applied; the lane keeps running as before) and resources-invalid (the resources block is invalid, so the run command started instead). lane.status lists them per lane.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -88,7 +88,7 @@ const TOOLS = [
   },
   {
     name: 'lane.test',
-    description: 'Run the lane test command.',
+    description: 'Run the lane test command. Injects env.from secrets from Settings → Secrets into the process env (values never returned here).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -172,7 +172,7 @@ const TOOLS = [
   },
   {
     name: 'manifest.reference',
-    description: 'Return the authoritative .plenum/lane.yaml schema, supported YAML subset, template helpers, and auto-exported PLENUM_* env variables for this Plenum version.',
+    description: 'Return the authoritative .plenum/lane.yaml schema (including env.copy vs env.from secrets), supported YAML subset, template helpers, and auto-exported PLENUM_* env variables for this Plenum version. Secret values are never included.',
     inputSchema: {
       type: 'object',
       properties: {},

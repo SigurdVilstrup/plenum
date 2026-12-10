@@ -64,7 +64,9 @@ The desktop app writes `~/.plenum/bin/plenum` on launch. Any MCP client can use:
 }
 ```
 
-Tools: `repo.doctor`, `lane.create`, `lane.up`, `lane.down`, `lane.test`, `lane.status`, `lane.remove`. Defaults (Settings → Agents → What agents may do) allow start/stop/test/create; remove is Allow; writing `.plenum/lane.yaml` is Never. Agents never get `force`, and only write a manifest in a repo that has none. After `repo.doctor`, always read and follow `agentPrompt` — writing the recipe does not wire the app.
+Tools: `repo.doctor`, `lane.create`, `lane.up`, `lane.down`, `lane.test`, `lane.status`, `lane.remove`, `manifest.reference`. Defaults (Settings → Agents → What agents may do) allow start/stop/test/create; remove is Allow; writing `.plenum/lane.yaml` is Never. Agents never get `force`, and only write a manifest in a repo that has none. After `repo.doctor`, always read and follow `agentPrompt` — writing the recipe does not wire the app.
+
+Secrets: `env.copy` copies existing files from Protected into a lane on create/repair; `env.from` lists key names only — values live in Settings → Secrets and are injected into process env on Start/Test (not written as `.env`, never returned by MCP). Prefer `env.from` for credentials. See `agentPrompt` / `manifest.reference`.
 
 ## Skills
 
