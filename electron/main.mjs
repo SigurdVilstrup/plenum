@@ -16,7 +16,7 @@ import { watchRepo, stopWatch, stopAllWatches, isWatchingRepo, suppressWatch, re
 import { git } from './git/run.mjs';
 import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
 import * as ops from './git/ops.mjs';
-import { setFollow, syncFollowers } from './git/follow.mjs';
+import { autoPull, setFollow, syncFollowers } from './git/follow.mjs';
 import * as undo from './git/undo.mjs';
 import * as tags from './git/tags.mjs';
 import * as rebaseI from './git/rebase-i.mjs';
@@ -571,9 +571,11 @@ ipcMain.handle('repo.fetch', async (_e, rootArg, opts) => {
   if (!root) return { changed: false };
   return boardCoord.withMutation(root, async () => {
     const readRefs = () => git(['for-each-ref', 'refs/remotes/origin', '--format=%(refname)%09%(objectname)'], root).catch(() => '');
-    // Follow main runs after every fetch, even a failed one: a lane waiting on a dirty tree may be clean now.
+    // Auto-pull and follow main run after every fetch, even a failed one: a lane waiting on a dirty tree may be clean now.
     const followAfterFetch = async () => {
-      const follow = await syncFollowers(root).catch((e) => { console.error('[plenum] follow main failed', e.message); return []; });
+      const pulled = await autoPull(root).catch((e) => { console.error('[plenum] auto-pull failed', e.message); return []; });
+      const followed = await syncFollowers(root).catch((e) => { console.error('[plenum] follow main failed', e.message); return []; });
+      const follow = [...pulled, ...followed];
       if (!follow.length) return null;
       const board = await postRemoteBoard(root, { historyLimit: opts?.historyLimit });
       if (board?.root) ensureRepoWatch(board.root);

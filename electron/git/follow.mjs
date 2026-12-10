@@ -102,6 +102,31 @@ export async function syncFollowers(root, { only = null } = {}) {
   return events;
 }
 
+/**
+ * Auto-pull: after a fetch, every checkout strictly behind its own upstream fast-forwards, so nobody
+ * commits on top of a stale branch. Never merges; a checkout with unpushed commits, mid-operation,
+ * or with local edits git would overwrite is left alone. Caller holds the board mutation lock.
+ */
+export async function autoPull(root) {
+  const ctx = await resolveRepoContext(root);
+  const events = [];
+  for (const lane of ctx.lanes) {
+    if (!lane.branch || await detectOperation(lane.path)) continue;
+    const up = (await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], lane.path).catch(() => '')).trim();
+    // Only the branch's own remote copy: a lane cut from origin/main tracks it, and that's Follow main's job.
+    if (!up.endsWith(`/${lane.branch}`)) continue;
+    const count = Number((await git(['rev-list', '--count', 'HEAD..@{u}'], lane.path).catch(() => '')).trim()) || 0;
+    if (!count || !(await gitOk(['merge-base', '--is-ancestor', 'HEAD', '@{u}'], lane.path))) continue;
+    try {
+      await git(['merge', '--ff-only', '--quiet', '@{u}'], lane.path);
+      events.push({ laneIndex: lane.index, branch: lane.branch, team: up, state: 'pulled', count });
+    } catch {
+      // Overlapping local edits or a busy index: try again after the next fetch.
+    }
+  }
+  return events;
+}
+
 /** Tests only. */
 export function resetFollowStatus() {
   status.clear();

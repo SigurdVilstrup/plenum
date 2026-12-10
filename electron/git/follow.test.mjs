@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { followedBranches, followInfo, resetFollowStatus, setFollow, syncFollowers } from './follow.mjs';
+import { autoPull, followedBranches, followInfo, resetFollowStatus, setFollow, syncFollowers } from './follow.mjs';
 import { detectOperation } from './conflict.mjs';
 import { gitIdentity, tmpDir } from './test-tmp.mjs';
 
@@ -115,4 +115,28 @@ test('follow: conflict is caught without touching the lane, pauses until main mo
 test('setFollow refuses Protected', async () => {
   const { root } = fixture();
   await assert.rejects(setFollow(root, 0, true), /Protected/);
+});
+
+test('auto-pull: fast-forwards a checkout behind its own upstream, keeping unrelated local edits', async () => {
+  const { root, pushMain } = fixture();
+  fs.writeFileSync(path.join(root, 'a.txt'), 'edited\n');
+  sh(['add', 'a.txt'], root);
+  pushMain('b.txt', 'main\n');
+  const events = await autoPull(root);
+  assert.deepEqual(events.map((e) => [e.branch, e.team, e.state, e.count]), [['main', 'origin/main', 'pulled', 1]]);
+  assert.equal(fs.readFileSync(path.join(root, 'b.txt'), 'utf8'), 'main\n');
+  assert.equal(fs.readFileSync(path.join(root, 'a.txt'), 'utf8'), 'edited\n');
+  assert.deepEqual(await autoPull(root), [], 'up to date: nothing');
+});
+
+test('auto-pull: never merges into a checkout with unpushed commits or overlapping edits', async () => {
+  const { root, pushMain } = fixture();
+  pushMain('a.txt', 'main\n');
+  fs.writeFileSync(path.join(root, 'a.txt'), 'mine\n');
+  assert.deepEqual(await autoPull(root), [], 'overlapping edit: skipped');
+  assert.equal(fs.readFileSync(path.join(root, 'a.txt'), 'utf8'), 'mine\n');
+  sh(['commit', '-am', 'local'], root);
+  const before = sh(['rev-parse', 'HEAD'], root);
+  assert.deepEqual(await autoPull(root), [], 'diverged: skipped');
+  assert.equal(sh(['rev-parse', 'HEAD'], root), before);
 });
