@@ -8,7 +8,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { manifestPath } from '../paths.mjs';
 import { doctor, acceptManifest } from '../lane/doctor.mjs';
-import { manifestReference } from '../lane/manifest.mjs';
+import { loadManifest, manifestReference } from '../lane/manifest.mjs';
+import { getMap, validateSecretKey } from '../lane/secrets.mjs';
 import {
   up,
   down,
@@ -27,6 +28,7 @@ import {
 } from '../lane/supervisor.mjs';
 import { loadBoard } from '../git/board.mjs';
 import { createLane, removeLane } from '../git/ops.mjs';
+import { git } from '../git/run.mjs';
 import { getAgentSettings } from '../agents/settings.mjs';
 import { refusal } from '../agents/gate.mjs';
 
@@ -171,8 +173,21 @@ const TOOLS = [
     },
   },
   {
+    name: 'secrets.get',
+    description:
+      'Return env.from secret values from Settings → Secrets for interactive testing (e.g. sign-in). Requires Settings → Agents → Expose secret values to agents = Allow (default Never). Pass explicit key or keys listed in this repo\'s env.from — never returns undeclared keys or a bulk dump. Do not echo values in chat, logs, or commits; prefer lane.up / lane.test process injection when that is enough.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Repo root or lane worktree (default: cwd). Resolved to the Protected/primary root for the secrets store.' },
+        key: { type: 'string', description: 'One env.from secret name to read' },
+        keys: { type: 'array', items: { type: 'string' }, description: 'env.from secret names to read (max 32; combined with key when both set)' },
+      },
+    },
+  },
+  {
     name: 'manifest.reference',
-    description: 'Return the authoritative .plenum/lane.yaml schema (including env.copy vs env.from secrets), supported YAML subset, template helpers, and auto-exported PLENUM_* env variables for this Plenum version. Secret values are never included.',
+    description: 'Return the authoritative .plenum/lane.yaml schema (including env.copy vs env.from secrets), supported YAML subset, template helpers, and auto-exported PLENUM_* env variables for this Plenum version. Does not include secret values; use secrets.get when Agents → Expose secret values is Allow.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -204,6 +219,32 @@ function clampLogLines(raw) {
   const n = raw == null ? 200 : Number(raw);
   if (!Number.isFinite(n) || n < 1) return 200;
   return Math.min(1000, Math.floor(n));
+}
+
+/** Secrets are stored per Protected/primary root; resolve worktrees via git-common-dir. */
+async function resolveSecretsRoot(root) {
+  try {
+    const common = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root)).trim();
+    if (common && path.basename(common) === '.git') return path.dirname(common);
+  } catch { /* non-git fixture */ }
+  return root;
+}
+
+/** Explicit key names only — never an implicit dump of all env.from. */
+function parseSecretGetKeys(args) {
+  const raw = [];
+  if (args?.key != null && String(args.key).trim()) raw.push(String(args.key));
+  if (Array.isArray(args?.keys)) {
+    for (const k of args.keys) {
+      if (k != null && String(k).trim()) raw.push(String(k));
+    }
+  }
+  const keys = [...new Set(raw.map((k) => validateSecretKey(k)))];
+  if (!keys.length) {
+    throw new Error('secrets.get requires key or keys (explicit env.from names; it never returns all secrets).');
+  }
+  if (keys.length > 32) throw new Error('secrets.get accepts at most 32 keys per call.');
+  return keys;
 }
 
 /**
@@ -348,6 +389,24 @@ export async function callTool(name, args = {}) {
       return textResult(await sharedDown(repoPath(args.path)));
     case 'shared.logs':
       return textResult(readSharedLogs(repoPath(args.path), { maxLines: clampLogLines(args.lines) }));
+    case 'secrets.get': {
+      const top = await resolveSecretsRoot(repoPath(args.path));
+      const requested = parseSecretGetKeys(args);
+      if (!fs.existsSync(manifestPath(top))) {
+        throw new Error('No .plenum/lane.yaml — declare secret names under env.from before reading them.');
+      }
+      const manifest = await loadManifest(manifestPath(top));
+      const allowed = new Set(
+        (manifest.env?.from || []).map((k) => String(k || '').trim()).filter(Boolean),
+      );
+      const undeclared = requested.filter((k) => !allowed.has(k));
+      if (undeclared.length) {
+        throw new Error(
+          `Refused: ${undeclared.join(', ')} ${undeclared.length === 1 ? 'is' : 'are'} not listed in env.from. Add the name in .plenum/lane.yaml (Settings → Lane) first.`,
+        );
+      }
+      return textResult(await getMap(top, requested));
+    }
     case 'manifest.reference':
       return textResult(manifestReference());
     default:

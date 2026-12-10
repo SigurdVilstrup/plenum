@@ -10102,6 +10102,7 @@ const SETTINGS_PAGES = {
         ${settingsRow('tree-structure', 'Create lanes', '<span class="mono">lane.create</span>', '', sw('create', 'Create lanes'), 'Lets agents create worktrees from the team branch.')}
         ${settingsRow('warning-circle', 'Remove lanes', '<span class="mono">lane.remove</span>', '', sel('remove', 'Remove lanes'), 'Agents can remove lanes that are safe to remove. Unsafe ones stay with you on the board.')}
         ${settingsRow('files', 'Write lane setup', '<span class="mono">repo.doctor</span>', '', sel('writeSetup', 'Write lane setup'), 'Lets an agent create .plenum/lane.yaml in a repo that has none. It never replaces one.')}
+        ${settingsRow('lock-key', 'Expose secret values to agents', '<span class="mono">secrets.get</span>', 'Start/Test still inject without exposing values. Allow puts values into MCP.', sel('readSecrets', 'Expose secret values to agents'), 'Lets an agent read env.from values for interactive testing (sign-in, curl). Prefer leaving this off.')}
       </div>`;
   },
 };
@@ -12230,7 +12231,7 @@ async function loadAgents() {
   if (!api) {
     if (!state.agents) {
       state.agents = {
-        settings: { version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never' },
+        settings: { version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never', readSecrets: 'never' },
         launcher: { path: isWindows ? '~/.plenum/bin/plenum.cmd' : '~/.plenum/bin/plenum', shown: isWindows ? '~/.plenum/bin/plenum.cmd' : '~/.plenum/bin/plenum', onPath: true, linkPath: isWindows ? '~/.plenum/bin' : '/usr/local/bin/plenum' },
         clients: [],
       };
@@ -12407,7 +12408,7 @@ function secretsPageHTML() {
   const b = state.repoBoards.get(t.path);
   const s = state.secrets;
   const activeRoot = activeLaneRoot();
-  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts or Tests. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — values stay encrypted on this machine.</p>`;
+  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts or Tests. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — values stay encrypted on this machine. MCP can read them only if Agents → Expose secret values is Allow.</p>`;
   const repoHead = (summary = '') =>
     `<div class="group-head lane-env-head"><div>${esc(t.title)}<small class="mono">${esc(b?.displayRoot || activeRoot || t.path)}</small></div>${summary}</div>`;
   if ((s.loading && !s.data) || (activeRoot && s.root !== activeRoot)) {

@@ -6,11 +6,13 @@ import { defaultAgentSettings } from './settings.mjs';
 const d = defaultAgentSettings();
 const TAIL = ' The user can change this in Plenum → Settings → Agents.';
 
-test('defaults allow run, create, remove and reads; refuse write', () => {
+test('defaults allow run, create, remove and reads; refuse write and secrets.get', () => {
   for (const n of ['lane.up', 'lane.down', 'lane.test', 'lane.create', 'lane.remove', 'lane.status', 'repo.doctor']) {
     assert.equal(refusal(n, {}, d), null, n);
   }
   assert.equal(refusal('repo.doctor', { write: true }, d), 'Refused: writing lane setup is turned off for agents.' + TAIL);
+  assert.match(refusal('secrets.get', { key: 'X' }, d), /reading secrets is turned off/);
+  assert.equal(refusal('secrets.get', { key: 'X' }, { ...d, readSecrets: 'allow' }), null);
 });
 
 test('switches off refuse with a message naming the setting', () => {

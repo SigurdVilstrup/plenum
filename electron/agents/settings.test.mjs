@@ -8,7 +8,9 @@ import { defaultAgentSettings, getAgentSettings, setAgentSettings } from './sett
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-agents-'));
 
 test('missing file gives defaults', () => {
-  assert.deepEqual(getAgentSettings(tmp()), { version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never' });
+  assert.deepEqual(getAgentSettings(tmp()), {
+    version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never', readSecrets: 'never',
+  });
 });
 
 test('set then get round-trips and creates the folder', () => {

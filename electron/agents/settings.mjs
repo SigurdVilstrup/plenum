@@ -5,11 +5,11 @@ import { RUN_HOME, env } from '../paths.mjs';
 export const agentsHome = () => env('HOME', RUN_HOME);
 
 export function defaultAgentSettings() {
-  return { version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never' };
+  return { version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never', readSecrets: 'never' };
 }
 
 const BOOLS = ['run', 'create'];
-const ENUMS = { remove: ['allow', 'never'], writeSetup: ['allow', 'never'] };
+const ENUMS = { remove: ['allow', 'never'], writeSetup: ['allow', 'never'], readSecrets: ['allow', 'never'] };
 
 const file = (home) => path.join(home, 'agents.json');
 

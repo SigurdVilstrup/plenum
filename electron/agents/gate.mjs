@@ -26,5 +26,8 @@ export function refusal(name, args, settings) {
   if (name === 'repo.doctor' && args?.write && settings.writeSetup !== 'allow') {
     return 'Refused: writing lane setup is turned off for agents.' + TAIL;
   }
+  if (name === 'secrets.get' && settings.readSecrets !== 'allow') {
+    return 'Refused: reading secrets is turned off for agents. Set Expose secret values to agents to Allow in Plenum → Settings → Agents (Start/Test still inject secrets into lane processes without exposing them).';
+  }
   return null;
 }

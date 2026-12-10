@@ -46,14 +46,14 @@ test('switched-off tools stay in tools/list', async () => {
   try {
     setAgentSettings({ run: false, create: false, remove: 'never' }, HOME);
     const res = await handleMessage({ jsonrpc: '2.0', id: 10, method: 'tools/list' });
-    assert.equal(res.result.tools.length, 13);
+    assert.equal(res.result.tools.length, 14);
     assert.deepEqual(res.result.tools.map((t) => t.name), toolNames());
   } finally {
     resetSettings();
   }
 });
 
-test('tools/list returns the 13 PRODUCT tool names', async () => {
+test('tools/list returns the 14 PRODUCT tool names', async () => {
   const names = toolNames();
   assert.deepEqual(names, [
     'repo.doctor',
@@ -68,6 +68,7 @@ test('tools/list returns the 13 PRODUCT tool names', async () => {
     'shared.up',
     'shared.down',
     'shared.logs',
+    'secrets.get',
     'manifest.reference',
   ]);
 
@@ -449,7 +450,7 @@ test('lane.status lists each lane\'s warnings (code and message); lane.up names 
   assert.match(up.description, /resources-invalid/);
 });
 
-test('manifest.reference documents env.from; repo.doctor and lane.up never expose secret values and have no secrets MCP tool', async () => {
+test('manifest.reference documents env.from; doctor/up never leak values; secrets.get is gated', async () => {
   const { setDefaultKeyProviderForTests, set: setSecret } = await import('../lane/secrets.mjs');
   let masterKey = Buffer.alloc(32, 5);
   const prevHome = process.env.HOME;
@@ -473,10 +474,11 @@ test('manifest.reference documents env.from; repo.doctor and lane.up never expos
     '',
   ].join('\n'));
   try {
-    assert.equal(toolNames().some((n) => n.startsWith('secrets.')), false);
+    assert.equal(toolNames().includes('secrets.get'), true);
     const refRes = await callMsg('manifest.reference', {});
     const refJson = JSON.parse(refRes.result.content[0].text);
     assert.ok('env.from' in refJson.keys);
+    assert.match(refJson.keys['env.from'], /secrets\.get|Expose secret values/);
 
     await setSecret(r.root, 'API_TOKEN', 'mcp-hidden-secret-value');
     const docRes = await callMsg('repo.doctor', { path: r.root });
@@ -492,9 +494,43 @@ test('manifest.reference documents env.from; repo.doctor and lane.up never expos
     const testRes = await callMsg('lane.test', { path: r.root, lane: 1 });
     assert.equal(testRes.result.isError, true);
     assert.match(testRes.result.content[0].text, /MISSING_TOKEN/);
+
+    const denied = await callMsg('secrets.get', { path: r.root, key: 'API_TOKEN' });
+    assert.equal(denied.result.isError, true);
+    assert.match(denied.result.content[0].text, /reading secrets is turned off/);
+    assert.equal(denied.result.content[0].text.includes('mcp-hidden-secret-value'), false);
+
+    setAgentSettings({ readSecrets: 'allow' }, HOME);
+    const noKey = await callMsg('secrets.get', { path: r.root });
+    assert.equal(noKey.result.isError, true);
+    assert.match(noKey.result.content[0].text, /requires key or keys/);
+
+    const undeclared = await callMsg('secrets.get', { path: r.root, key: 'OTHER_SECRET' });
+    assert.equal(undeclared.result.isError, true);
+    assert.match(undeclared.result.content[0].text, /not listed in env\.from/);
+    assert.equal(undeclared.result.content[0].text.includes('mcp-hidden-secret-value'), false);
+
+    await setSecret(r.root, 'OTHER_SECRET', 'should-not-leak');
+    const stillUndeclared = await callMsg('secrets.get', { path: r.root, key: 'OTHER_SECRET' });
+    assert.equal(stillUndeclared.result.isError, true);
+    assert.equal(stillUndeclared.result.content[0].text.includes('should-not-leak'), false);
+
+    const ok = await callMsg('secrets.get', { path: r.root, key: 'API_TOKEN' });
+    assert.equal(ok.result.isError, undefined);
+    const payload = JSON.parse(ok.result.content[0].text);
+    assert.deepEqual(payload, { API_TOKEN: 'mcp-hidden-secret-value' });
+
+    const viaWt = await callMsg('secrets.get', { path: r.wt, key: 'API_TOKEN' });
+    assert.equal(viaWt.result.isError, undefined);
+    assert.deepEqual(JSON.parse(viaWt.result.content[0].text), { API_TOKEN: 'mcp-hidden-secret-value' });
+
+    const missing = await callMsg('secrets.get', { path: r.root, keys: ['MISSING_TOKEN'] });
+    assert.equal(missing.result.isError, true);
+    assert.match(missing.result.content[0].text, /MISSING_TOKEN/);
   } finally {
     setDefaultKeyProviderForTests(null);
     process.env.HOME = prevHome;
+    resetSettings();
     await r.rm();
   }
 });

@@ -99,7 +99,8 @@ test('buildAgentPrompt always explains env.copy vs env.from and lists declared k
   assert.match(text, /Settings → Secrets/);
   assert.match(text, /does \*\*not\*\* invent those files/);
   assert.match(text, /process environment/);
-  assert.match(text, /MCP never returns secret values/);
+  assert.match(text, /secrets\.get/);
+  assert.match(text, /Expose secret values to agents/);
   assert.match(text, /This recipe declares `env\.from`: `DEMO_PASSWORD`, `DATABASE_URL`/);
   assert.match(text, /This recipe declares `env\.copy`: `\.env`/);
   assert.match(text, /Missing `env\.from` values on this machine.*`DEMO_PASSWORD`/);
