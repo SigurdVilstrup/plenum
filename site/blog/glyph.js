@@ -32,6 +32,7 @@
     var href = link.getAttribute('href') || '';
     var kind = href.indexOf('lane-resources') !== -1 ? 'lane-resources'
       : href.indexOf('fast-git') !== -1 ? 'fast-git'
+      : href.indexOf('stays-on-your-machine') !== -1 ? 'stays-local'
       : '';
     if (!kind) return;
     var box = document.querySelector('[data-glyph-box="' + kind + '"]') || link;
@@ -330,6 +331,66 @@
     disc(ctx, cx, cy, maxR * 0.04, WHITE, isThumb ? 1 : 0.85);
   }
 
+  // Sealed ring with one gate: data orbits inside and turns back at the wall;
+  // a single dot (the update check) goes out through the gap and returns.
+  function drawStaysLocal(ctx, w, h, t, isThumb) {
+    var cx = w / 2;
+    var cy = h / 2;
+    var R = Math.min(w, h) * (isThumb ? 0.4 : 0.46);
+    var lw = isThumb ? 1.35 : 2.1;
+    var gateA = -Math.PI / 2;
+    var gateW = isThumb ? 0.2 : 0.13;
+
+    if (!isThumb) drawStarfield(ctx, w, h, t, 3.1);
+    disc(ctx, cx, cy, R, CORE, 0.05);
+
+    // The wall: closed except for the gate, plus a faint inner track.
+    arc(ctx, cx, cy, R, gateA + gateW, gateA - gateW + Math.PI * 2, WHITE, 0.62, lw * 1.15);
+    var ia = t * 0.06;
+    arc(ctx, cx, cy, R * 0.82, ia, ia + 4.6, WHITE, 0.14, lw * 0.6);
+    arc(ctx, cx, cy, R * 0.82, ia + Math.PI, ia + Math.PI + 1.1, BLUE, 0.3, lw * 0.6);
+
+    // Data: drifts out toward the wall, lights it, turns back.
+    var n = isThumb ? 7 : 11;
+    for (var i = 0; i < n; i++) {
+      var a = t * (0.16 + (i % 3) * 0.05) * (i % 2 ? -1 : 1) + (i * Math.PI * 2) / n;
+      var reach = 0.5 + 0.5 * Math.sin(t * (0.55 + i * 0.07) + i * 1.9);
+      var r = R * (0.32 + 0.58 * reach);
+      var px = cx + Math.cos(a) * r;
+      var py = cy + Math.sin(a) * r;
+      var near = Math.max(0, (reach - 0.82) / 0.18);
+      if (near > 0) arc(ctx, cx, cy, R, a - 0.22, a + 0.22, BLUE, 0.9 * near, lw * 1.6);
+      disc(ctx, px, py, lw * (i % 4 === 0 ? 1.5 : 1.05), i % 4 === 0 ? BLUE : WHITE, 0.55 + 0.35 * reach);
+    }
+
+    // Gate traffic: out through the gap and back, then quiet.
+    var period = 7;
+    var p = ((t % period) + period) % period / period;
+    var gx = cx + Math.cos(gateA) * R;
+    var gy = cy + Math.sin(gateA) * R;
+    line(ctx, gx, gy - lw * 3, gx, gy - R * (isThumb ? 0.18 : 0.3), WHITE, 0.18, lw * 0.6);
+    if (p < 0.6) {
+      var q = Math.sin((p / 0.6) * Math.PI);
+      var dy = R * (0.36 + (isThumb ? 0.78 : 0.92) * q);
+      disc(ctx, cx, cy - dy, lw * 1.6, BLUE, 0.95);
+      disc(ctx, cx, cy - dy, lw * 3.4, BLUE, 0.16);
+    }
+
+    // Keyhole core: the Keychain.
+    var k = R * 0.2;
+    disc(ctx, cx, cy, k, CORE, 0.2);
+    circle(ctx, cx, cy, k, BLUE, 0.85, lw * 1.1);
+    disc(ctx, cx, cy - k * 0.18, k * 0.26, WHITE, 0.92);
+    ctx.beginPath();
+    ctx.moveTo(cx - k * 0.12, cy - k * 0.1);
+    ctx.lineTo(cx + k * 0.12, cy - k * 0.1);
+    ctx.lineTo(cx + k * 0.2, cy + k * 0.48);
+    ctx.lineTo(cx - k * 0.2, cy + k * 0.48);
+    ctx.closePath();
+    fill(ctx, WHITE, 0.92);
+    ctx.fill();
+  }
+
   var items = [];
   for (var i = 0; i < canvases.length; i++) {
     var canvas = canvases[i];
@@ -378,6 +439,8 @@
       it.ctx.clearRect(0, 0, it.w, it.h);
       if (it.kind === 'fast-git') {
         drawFastGit(it.ctx, it.w, it.h, t, it.isThumb);
+      } else if (it.kind === 'stays-local') {
+        drawStaysLocal(it.ctx, it.w, it.h, t, it.isThumb);
       } else {
         drawLaneResources(it.ctx, it.w, it.h, t, it.isThumb);
       }

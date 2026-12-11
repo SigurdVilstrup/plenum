@@ -15,6 +15,18 @@ fs.mkdirSync(env.HOME, { recursive: true });
 fs.rmSync(path.join(SHOT, 'userdata'), { recursive: true, force: true });
 fs.rmSync(path.join(env.HOME, '.plenum'), { recursive: true, force: true });
 
+// Secrets need a Keychain; give the demo HOME its own unlocked one so the real login keychain is never touched.
+if (process.platform === 'darwin') {
+  const kc = path.join(env.HOME, 'Library/Keychains/demo.keychain-db');
+  fs.mkdirSync(path.dirname(kc), { recursive: true });
+  fs.mkdirSync(path.join(env.HOME, 'Library/Preferences'), { recursive: true });
+  if (!fs.existsSync(kc)) run('security', ['create-keychain', '-p', 'demo', 'demo.keychain']);
+  run('security', ['list-keychains', '-d', 'user', '-s', 'demo.keychain']);
+  run('security', ['default-keychain', '-d', 'user', '-s', 'demo.keychain']);
+  run('security', ['unlock-keychain', '-p', 'demo', 'demo.keychain']);
+  run('security', ['set-keychain-settings', 'demo.keychain']);
+}
+
 run('node', [here('build.mjs')]);
 run('node', [here('lanes.mjs')]);
 
@@ -42,7 +54,7 @@ const dataUrl = (f) => `data:image/png;base64,${fs.readFileSync(f).toString('bas
 const tab = (id, name) => ({ id, path: path.join(SHOT, name), title: name, icon: 'folder-simple', iconManual: false, favicon: dataUrl(path.join(SHOT, name, 'favicon.png')), faviconRel: null });
 const tabs = [tab('11111111-1111-4111-8111-111111111111', 'harbor'), tab('22222222-2222-4222-8222-222222222222', 'trestle')];
 fs.writeFileSync(path.join(ud, 'tabs.json'), JSON.stringify({ tabs, activeId: tabs[0].id, recents: [] }, null, 2));
-fs.writeFileSync(path.join(ud, 'prefs.json'), JSON.stringify({ version: 3, theme: 'dark', tourDone: true }, null, 2));
+fs.writeFileSync(path.join(ud, 'prefs.json'), JSON.stringify({ version: 3, theme: 'dark', tourDone: true, cloneDefaultPath: '/Users/maya/Dev' }, null, 2));
 
 // Playwright (CDP client only; no browsers are downloaded for connectOverCDP).
 if (!fs.existsSync(path.join(SHOT, 'node_modules/playwright-core'))) {

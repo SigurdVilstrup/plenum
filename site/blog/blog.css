@@ -7,12 +7,15 @@
   --blue: #7a84e0;
   --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  --measure: 640px; /* reading column, same as Get started */
 }
 
 * { box-sizing: border-box; }
 html {
   color-scheme: dark;
   scroll-behavior: smooth;
+  /* Same reserved scrollbar space on every page, so the header never jumps. */
+  scrollbar-gutter: stable;
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -29,7 +32,12 @@ body {
   margin: 0;
   min-height: 100vh;
   max-width: 100%;
-  background: var(--canvas);
+  /* The landing page's glow, kept faint. */
+  background:
+    radial-gradient(1100px 600px at 18% -140px, rgba(94, 106, 210, .09), transparent 70%) no-repeat,
+    radial-gradient(900px 500px at 92% 120px, rgba(61, 154, 139, .04), transparent 70%) no-repeat,
+    linear-gradient(180deg, #070811 0, var(--canvas) 640px) no-repeat,
+    var(--canvas);
   color: var(--ink);
   font-family: var(--font);
   font-size: 14px;
@@ -51,14 +59,14 @@ code {
 
 /* Matches site/index.html topbar */
 header.site-head {
-  position: relative;
-  z-index: 2;
+  position: sticky;
+  top: 0;
+  z-index: 50;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 20px 20px 12px;
+  /* Full width so the glass bar can reach the window edges; content keeps the 1140px column. */
+  padding: 20px max(20px, calc((100% - 1140px) / 2)) 12px;
   font-size: 13px;
 }
 .brand {
@@ -68,10 +76,40 @@ header.site-head {
   color: var(--ink);
   font-weight: 600;
   font-size: 15px;
+  line-height: 22px;
   letter-spacing: -0.01em;
   border-radius: 6px;
 }
 .mark { width: 22px; height: 22px; }
+@media (min-width: 960px) {
+  header.site-head { padding-top: 16px; padding-bottom: 8px; }
+}
+
+/* Glass bar (nav.js adds .is-scrolled). Invisible at the top of the page, so the header
+   looks flat there; once you scroll it becomes a pill that runs nearly edge to edge. */
+header.site-head::before {
+  content: '';
+  position: absolute;
+  inset: 8px 12px 0;
+  z-index: -1;
+  border-radius: 999px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .035), rgba(255, 255, 255, .008) 60%),
+    rgba(14, 15, 20, .2);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .09),
+    inset 0 0 0 1px rgba(255, 255, 255, .04),
+    0 8px 24px rgba(0, 0, 0, .16);
+  opacity: 0;
+  transform: scaleX(.985);
+}
+header.site-head.is-scrolled::before { opacity: 1; transform: none; }
+header.site-head.nav-ready::before { transition: opacity .3s ease, transform .45s cubic-bezier(.3, .7, .2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  header.site-head.nav-ready::before { transition: none; }
+}
 .nav-end { display: flex; align-items: center; gap: 10px; }
 .gh, .docs {
   display: inline-flex;
@@ -79,15 +117,17 @@ header.site-head {
   justify-content: center;
   height: 34px;
   border-radius: 8px;
-  color: var(--ink);
+  color: #8a8f98;
 }
 .gh { width: 34px; }
 .docs { padding: 0 10px; font-size: 13px; font-weight: 500; }
-.gh:hover, .docs:hover { background: rgba(255, 255, 255, .05); }
+.gh:hover, .docs:hover { color: var(--ink); background: rgba(255, 255, 255, .04); }
+.docs[aria-current="page"] { color: var(--ink); }
 .gh svg { display: block; width: 18px; height: 18px; }
 .nav-dl {
   display: none;
   align-items: center;
+  gap: 7px;
   height: 34px;
   padding: 0 12px;
   border-radius: 8px;
@@ -97,6 +137,7 @@ header.site-head {
   font-weight: 600;
 }
 .nav-dl:hover { background: #fff; }
+.nav-dl .apple { width: 13px; height: 13px; margin-top: -2px; }
 .is-mac .nav-dl-mac, .not-desktop .nav-dl-other, html:not(.js) .nav-dl-mac { display: inline-flex; }
 
 main.wrap {
@@ -118,7 +159,7 @@ main.wrap {
 }
 .foot-inner {
   width: 100%;
-  max-width: 560px;
+  max-width: var(--measure);
   margin: 0 auto;
   padding-top: 24px;
   border-top: 1px solid var(--hairline);
@@ -160,14 +201,14 @@ html:not(.js) .foot-dl-mac {
 /* Horizontally centered narrow reading view + off-keel right ToC */
 .layout {
   display: grid;
-  grid-template-columns: 1fr minmax(0, 560px) 1fr;
+  grid-template-columns: 1fr minmax(0, var(--measure)) 1fr;
   gap: 0;
   align-items: start;
 }
 
 .col {
   width: 100%;
-  max-width: 560px;
+  max-width: var(--measure);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -519,6 +560,26 @@ pre.cmd {
   word-break: break-word;
 }
 
+/* Back to the blog: left rail, mirrors the ToC */
+nav.back-nav {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: end;
+  margin-right: 44px;
+  width: 180px;
+  position: sticky;
+  top: 80px;
+  display: flex;
+  justify-content: flex-end;
+  font-size: 12px;
+}
+nav.back-nav a { display: inline-flex; align-items: center; gap: 4px; color: #8b9098; padding: 2px 0; }
+nav.back-nav a:hover { color: var(--ink); }
+nav.back-nav svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s ease; }
+nav.back-nav a:hover svg { transform: translateX(-2px); }
+.layout:has(> nav.back-nav) > article.prose,
+.layout:has(> nav.back-nav) > aside.toc { grid-row: 1; }
+
 /* Floating right Table of Contents (off-keel beside centered prose) */
 aside.toc {
   grid-column: 3;
@@ -526,7 +587,7 @@ aside.toc {
   margin-left: 44px;
   width: 180px;
   position: sticky;
-  top: 28px;
+  top: 80px;
   z-index: 2;
   border-left: 1px solid var(--hairline);
   padding-left: 14px;
@@ -557,8 +618,11 @@ aside.toc {
 }
 
 @media (max-width: 900px) {
-  .layout { grid-template-columns: minmax(0, 560px); justify-content: center; gap: 28px; }
+  .layout { grid-template-columns: minmax(0, var(--measure)); justify-content: center; gap: 28px; }
   article.prose, aside.toc { grid-column: 1; margin-left: 0; width: 100%; }
+  nav.back-nav { grid-column: 1; position: static; justify-self: start; margin: 0; width: auto; }
+  .layout:has(> nav.back-nav) > article.prose,
+  .layout:has(> nav.back-nav) > aside.toc { grid-row: auto; }
   aside.toc {
     position: static;
     border-left: 0;
@@ -589,3 +653,5 @@ aside.toc {
     padding: 12px 0 0;
   }
 }
+
+.foot-note a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }

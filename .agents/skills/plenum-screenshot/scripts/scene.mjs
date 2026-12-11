@@ -18,25 +18,33 @@ const need = [4300, 4301, 4400, 4701, 4379, 4432];
 await page.getByRole('button', { name: 'Skip' }).click({ timeout: 1500 }).catch(() => {});
 await sel('[data-lane="0"]').click();
 await wait(800);
-await sel('.lane-block.selected [data-act="up"]').click();
-await wait(8000);
+if (await page.locator('.lane-block.selected [data-act="up"]').count()) {
+  await sel('.lane-block.selected [data-act="up"]').click();
+  await wait(8000);
+}
 await sel('[data-lane]:has-text("feat/oauth")').click(); // the lane with WIP
 await wait(800);
-await sel('.lane-block.selected [data-act="up"]').click();
-// First Start with no saved selection opens the Start guide — leave web checked,
-// uncheck backend so Plenum starts one shared backend for the lane.
-await page.waitForSelector('.start-guide', { timeout: 8000 });
-await wait(400);
-const backendBox = sel('.start-guide [data-sg-res="backend"]');
-if (await backendBox.isChecked()) await backendBox.click();
-await page.waitForFunction(() => {
-  const line = document.querySelector('.start-guide [data-sg-row="backend"] [data-sg-line]');
-  return line && /shared backend/i.test(line.textContent || '');
-}, { timeout: 8000 });
-await sel('.start-guide [data-sg-start]').click();
-await page.waitForSelector('.start-guide', { state: 'detached', timeout: 8000 }).catch(() => {});
-await wait(7000);
-if ((await pressed('.lane-block.selected [data-act="logs"]')) !== 'true') await sel('.lane-block.selected [data-act="logs"]').click();
+if (await page.locator('.lane-block.selected [data-act="up"]').count()) {
+  await sel('.lane-block.selected [data-act="up"]').click();
+  // First Start with no saved selection opens the Start guide — leave web checked,
+  // uncheck backend so Plenum starts one shared backend for the lane.
+  const guide = await page.waitForSelector('.start-guide', { timeout: 8000 }).catch(() => null);
+  if (guide) {
+    await wait(400);
+    const backendBox = sel('.start-guide [data-sg-res="backend"]');
+    if (await backendBox.isChecked()) await backendBox.click();
+    await page.waitForFunction(() => {
+      const line = document.querySelector('.start-guide [data-sg-row="backend"] [data-sg-line]');
+      return line && /shared backend/i.test(line.textContent || '');
+    }, { timeout: 8000 }).catch(() => {});
+    await sel('.start-guide [data-sg-start]').click();
+    await page.waitForSelector('.start-guide', { state: 'detached', timeout: 8000 }).catch(() => {});
+  }
+  await wait(7000);
+}
+if ((await pressed('.lane-block.selected [data-act="logs"]')) !== 'true') {
+  await sel('.lane-block.selected [data-act="logs"]').click().catch(() => {});
+}
 for (const name of ['WORKTREES', 'REMOTE']) {
   const b = sel(`button.branch-toggle:has-text("${name}")`);
   if ((await b.getAttribute('aria-expanded')) === 'true') await b.click();
@@ -64,5 +72,5 @@ if (grow) {
 const out = listening();
 const missing = need.filter((p) => !out.includes(`:${p} `));
 console.log(missing.length ? `MISSING ports: ${missing.join(', ')}` : 'scene ready: infra, protected stack, shared baseline backend, and feat/oauth web are listening');
-await browser.close();
+// Do not browser.close() — over CDP that quits Electron.
 process.exit(missing.length ? 1 : 0);

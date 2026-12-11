@@ -1,0 +1,165 @@
+/* Guides: loaded after /blog/blog.css, which supplies header, footer, prose and the right-hand ToC. */
+
+:root { --muted: #8b9098; }
+
+/* Same reading column as the blog (--measure in blog.css). */
+.guide-layout {
+  grid-template-columns: 1fr minmax(0, var(--measure)) 1fr;
+}
+
+/* Guide page: guide list on the left, mirroring the ToC on the right */
+nav.guide-nav {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: end;
+  margin-right: 44px;
+  width: 180px;
+  position: sticky;
+  top: 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  border-right: 1px solid var(--hairline);
+  padding-right: 14px;
+  text-align: right;
+}
+.guide-nav .nav-title { font-weight: 500; }
+.guide-nav a { line-height: 1.35; padding: 2px 0; color: var(--muted); }
+.guide-nav a:hover { color: var(--blue); }
+.guide-nav a[aria-current="page"] { color: var(--ink); font-weight: 500; }
+.guide-layout article.prose { grid-row: 1; }
+.guide-layout aside.toc { grid-row: 1; }
+
+/*
+  Media floats in the column — no card chrome.
+  Captions sit as plain text under the asset (not a bar on the video).
+*/
+figure.media {
+  margin: 10px 0 0;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: transparent;
+}
+figure.media > video,
+figure.media > img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+figure.media > svg.diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 4px 0;
+}
+figure.media figcaption {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  margin-top: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+figure.media .ver {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #6e737a;
+}
+
+kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border: 1px solid var(--hairline);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}
+.path { font-weight: 500; }
+
+.guide-layout .prose p a { color: var(--blue); }
+.guide-layout .prose p a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.prose p.go { margin-top: 8px; }
+.prose p.go a { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
+.prose p.go a:hover { text-decoration: none; }
+.prose p.go .pager-arrow { width: 14px; height: 14px; stroke: var(--blue); }
+.prose p.go a:hover .pager-arrow { transform: translateX(2px); }
+
+/* Prev / next: two cards, arrow on the outer edge */
+.pager {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 8px;
+}
+.pager a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  color: var(--ink);
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.pager a:hover { border-color: #3a3b40; background: rgba(255, 255, 255, 0.02); }
+.pager a > span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pager small { font-size: 12px; color: var(--muted); }
+.pager strong { font-size: 14px; font-weight: 500; line-height: 1.3; }
+.pager .next { grid-column: 2; justify-content: flex-end; text-align: right; }
+.pager-arrow {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform .15s ease, stroke .15s ease;
+}
+.pager a:hover .pager-arrow { stroke: var(--ink); }
+.pager .prev:hover .pager-arrow { transform: translateX(-2px); }
+.pager .next:hover .pager-arrow { transform: translateX(2px); }
+@media (max-width: 560px) {
+  .pager { grid-template-columns: 1fr; }
+  .pager .next { grid-column: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  svg.diagram *, svg.diagram { animation: none !important; transition: none !important; }
+}
+
+@media (max-width: 900px) {
+  .guide-layout {
+    grid-template-columns: minmax(0, var(--measure));
+    justify-content: center;
+    gap: 28px;
+  }
+  nav.guide-nav {
+    grid-column: 1;
+    grid-row: auto;
+    position: static;
+    justify-self: stretch;
+    width: 100%;
+    margin: 0;
+    text-align: left;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+    padding: 0 0 12px;
+  }
+  .guide-nav .nav-title { flex-basis: 100%; }
+  .guide-layout article.prose,
+  .guide-layout aside.toc { grid-row: auto; }
+}

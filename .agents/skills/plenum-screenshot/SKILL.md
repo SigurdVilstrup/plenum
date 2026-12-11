@@ -63,3 +63,7 @@ Always **look at the result** (`Read` site/board.jpg) before committing. Commit 
 - Scene (what's running, what's collapsed, window size): `scripts/scene.mjs`. First Start on oauth goes through the Start guide (web only → shared baseline backend).
 
 Keep the repo fictional and generic. No customer names, real emails, or local paths in commits (the harbor addresses are `@harbor.dev`).
+
+## Guide loops
+
+Short MP4 loops for plenum.sh/guides come from the same demo app (`record.mjs`, `clips.mjs`, `record-all.sh`, `sheet.sh`). How to script, direct, record and review them: `.agents/skills/plenum-guide-video/SKILL.md`.

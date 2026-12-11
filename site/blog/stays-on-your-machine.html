@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plenum — Why Plenum stays on your machine</title>
+<meta name="description" content="How Plenum stores secrets: AES-256-GCM per repo, a master key in your macOS Keychain, values injected at process start and masked in everything Plenum shows. Plus the short list of things that can leave your Mac.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/blog/blog.css?v=20261211i">
+<style>a:focus-visible,button:focus-visible,.nav-dl:focus-visible{outline:2px solid var(--blue);outline-offset:3px;border-radius:4px}</style>
+<script>
+(function (c) {
+  c.add('js');
+  var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+  var ua = navigator.userAgent || '';
+  var mobile = /Android|iPhone|iPad|iPod/i.test(ua) || (navigator.maxTouchPoints > 1 && /mac/i.test(p));
+  var mac = /mac/i.test(p) && !/iPhone|iPad|iPod/i.test(ua) && !(navigator.maxTouchPoints > 1);
+  if (mac) c.add('is-mac');
+  else if (!mobile && (/win|linux/i.test(p) || /Windows|Linux/i.test(ua))) c.add('is-other');
+  else c.add('not-desktop');
+})(document.documentElement.classList);
+</script>
+</head>
+<body>
+<header class="site-head">
+  <a class="brand" href="/"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" class="mark" aria-hidden="true">
+  <defs>
+    <linearGradient id="plenum-forge" gradientUnits="userSpaceOnUse" x1="32" y1="6" x2="32" y2="58">
+      <stop offset="0%" stop-color="#8b93e8"/>
+      <stop offset="48%" stop-color="#5e6ad2"/>
+      <stop offset="100%" stop-color="#3f48a8"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#plenum-forge)" d="M12.50,6.00 L11.24,6.29 L9.98,6.97 L8.91,8.13 L8.23,10.27 L8.23,12.01 L8.91,14.05 L9.88,15.22 L11.63,16.09 L12.99,16.28 L30.74,16.19 L32.58,16.57 L33.55,17.16 L53.54,17.16 L51.50,16.38 L41.22,16.38 L38.99,15.60 L37.63,14.44 L36.75,12.99 L36.17,9.78 L35.40,8.13 L34.33,7.07 L32.49,6.19 L31.42,6.00 Z M10.07,15.31 L11.04,15.90 L12.99,16.28 L30.74,16.19 L32.00,16.38 L33.75,17.25 L34.72,18.22 L35.49,19.68 L35.78,21.04 L35.69,22.88 L35.20,24.24 L34.13,25.60 L32.68,26.47 L31.81,26.66 L12.99,26.66 L11.63,26.96 L10.17,27.83 L37.72,27.83 L38.99,26.96 L40.73,26.47 L51.60,26.47 L53.05,26.08 L54.22,25.31 L55.28,23.85 L55.67,22.69 L55.77,20.84 L55.09,18.71 L53.44,17.06 L51.50,16.38 L41.22,16.38 L39.76,15.99 L38.60,15.31 Z M33.55,25.99 L31.81,26.66 L12.99,26.66 L11.92,26.86 L9.98,27.93 L9.01,29.09 L8.23,31.32 L8.43,33.75 L9.01,35.01 L9.88,35.98 L11.14,36.75 L12.79,37.14 L31.22,37.14 L32.39,37.43 L33.65,38.21 L53.63,38.21 L52.57,37.63 L51.40,37.34 L40.73,37.34 L39.47,37.04 L38.31,36.46 L37.14,35.49 L36.27,34.23 L35.78,32.58 L35.88,30.74 L36.56,29.09 L37.63,27.83 L39.47,26.76 L40.73,26.47 L51.60,26.47 L53.15,25.99 Z M10.46,36.37 L11.14,36.75 L12.79,37.14 L31.22,37.14 L32.10,37.34 L33.84,38.31 L35.10,39.86 L35.69,41.41 L35.78,43.54 L35.40,45.00 L34.52,46.36 L33.55,47.13 L32.00,47.72 L12.31,47.81 L11.24,48.10 L10.27,48.69 L38.01,48.69 L39.28,47.91 L40.83,47.52 L51.79,47.52 L53.83,46.75 L54.99,45.49 L55.67,43.84 L55.67,41.31 L54.90,39.47 L53.25,37.92 L51.40,37.34 L40.73,37.34 L39.47,37.04 L38.21,36.37 Z M33.94,46.84 L32.78,47.52 L31.13,47.81 L11.82,47.91 L9.98,48.88 L8.72,50.53 L8.23,52.47 L8.52,54.80 L9.10,55.96 L10.27,57.13 L11.63,57.81 L12.60,58.00 L31.13,58.00 L32.10,57.81 L33.26,57.32 L34.72,56.06 L35.59,54.41 L36.27,50.82 L37.04,49.56 L38.50,48.30 L40.83,47.52 L51.79,47.52 L53.63,46.84 Z"/>
+  </svg>Plenum</a>
+  <div class="nav-end">
+    <a class="docs" href="/guides/">Get started</a>
+    <a class="docs" href="/blog/" aria-current="page">Blog</a>
+    <a class="gh" href="https://github.com/SigurdVilstrup/plenum" target="_blank" rel="noopener noreferrer" aria-label="Plenum on GitHub" title="GitHub">
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg>
+    </a>
+    <a class="nav-dl nav-dl-mac" href="/updates/Plenum.dmg" title="Download for Mac with Apple silicon"><svg class="apple" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Download</a>
+    <a class="nav-dl nav-dl-other" href="/#download">Download</a>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="layout">
+    <nav class="back-nav" aria-label="Blog">
+      <a href="/blog/"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>Blog</a>
+    </nav>
+
+    <article class="prose">
+      <header class="title-block">
+        <div class="meta-line">
+          <time datetime="2026-12-11">2026-12-11</time>
+          <span class="meta-rel">next release</span>
+        </div>
+        <h1>Why Plenum stays on your machine</h1>
+        <p class="subtitle">How your secrets are stored, how they reach your code without touching a file, and the short list of things that can leave your Mac.</p>
+      </header>
+
+      <div class="glyph-hero is-bg" data-glyph-box="stays-local" data-side="left" aria-hidden="true">
+        <canvas data-glyph="stays-local" data-size="hero"></canvas>
+      </div>
+
+      <div class="lead">
+        <p>Plenum runs your app, your tests and, if you let it, your agents. All of them need credentials. The easy answer is a <code>.env</code> file in every worktree, which is also how secrets end up in commits, in synced folders, and in front of any agent that lists the directory.</p>
+        <p>Plenum keeps one encrypted store per repo instead, sealed with <strong>AES-256-GCM</strong> under a key that lives in your <strong>macOS Keychain</strong>. Values reach a process only when it starts, and Plenum masks them in everything it shows back to you or an agent. There is no Plenum server and no account, so nobody at Plenum can see your secrets. There's nowhere for them to go.</p>
+      </div>
+
+      <section class="sec" id="stored">
+        <h2>How a secret is stored</h2>
+        <p>When you save a secret in <strong>Settings › Secrets</strong>, Plenum:</p>
+        <ol>
+          <li>The first time, generates a random 256-bit master key and puts it in your login Keychain as <em>Plenum Lane Secrets</em>. It is never written anywhere else.</li>
+          <li>Decrypts the repo's existing secrets, adds yours, and encrypts the whole set again with a fresh random 12-byte nonce.</li>
+          <li>Binds the ciphertext to the repo by passing a SHA-256 of the repo's path in as authenticated data. A file copied over another repo's won't decrypt, and any edited byte fails the GCM check.</li>
+          <li>Writes it to <code>~/.plenum/secrets/</code>, readable only by you (<code>0600</code> in a <code>0700</code> folder), through a temp file and a rename, so a crash mid-save can't leave half a file.</li>
+        </ol>
+
+        <figure class="fig">
+          <pre class="cmd">{
+  "version": 1,
+  "keys": ["DATABASE_URL", "STRIPE_KEY"],
+  "agentKeys": [],
+  "iv": "q3J0n0mV…",
+  "tag": "Hk9bW2xa…",
+  "ciphertext": "Zm9yZWlnbi…"
+}</pre>
+          <figcaption><strong>Figure 1:</strong> One repo's secrets file. Names are readable, so Plenum can tell you which ones are missing without unlocking anything. Values only exist inside the ciphertext.</figcaption>
+        </figure>
+
+        <p>On its own the file is a lock without a key. Copy <code>~/.plenum</code> to another Mac, sync it, or back it up, and it stays sealed. One honest limit: like any Keychain item, the key is protected from copying and from anyone without your login, but software you run as yourself can ask the Keychain too. It is not a wall against malware already on your machine, and nothing that runs as you can be.</p>
+      </section>
+
+      <section class="sec" id="inject">
+        <h2>How it reaches your code</h2>
+        <p><code>.plenum/lane.yaml</code> lists names only, under <code>env.from</code>. When a lane starts, runs its tests, or runs a command for an agent, Plenum reads the key from the Keychain, decrypts just the names that lane asks for, and hands them to the new process as environment variables. Nothing is written to a <code>.env</code>, to <code>lane.yaml</code>, or anywhere in the worktree. If a value is missing, Start and Test stop and tell you which one.</p>
+
+        <figure class="fig">
+          <div class="pipe">
+            <div class="pipe-row">
+              <div class="pipe-label now">A secret's whole trip</div>
+              <div class="pipe-steps">
+                <span class="node">Keychain key</span>
+                <span class="arr hi">&rarr;</span>
+                <span class="node">decrypt <code>env.from</code> names</span>
+                <span class="arr hi">&rarr;</span>
+                <span class="node hi">process env</span>
+                <span class="arr hi">&rarr;</span>
+                <span class="node">output as <code>[secret:NAME]</code></span>
+              </div>
+            </div>
+          </div>
+          <figcaption><strong>Figure 2:</strong> Decrypted at spawn, held in the process's memory, masked on the way back out.</figcaption>
+        </figure>
+      </section>
+
+      <section class="sec" id="masked">
+        <h2>What you and agents see</h2>
+        <p>Everything Plenum shows or returns goes through a redactor first: the lane log, the terminal, <code>lane.test</code> and <code>lane.exec</code> results over MCP, and the CLI's output. It catches the value as printed, base64-encoded, URL-encoded and JSON-escaped, plus bearer and basic auth headers, and writes <code>[secret:NAME]</code> in its place.</p>
+        <p>It has limits, and Settings names them. Values under 8 characters, or only digits, aren't masked, because hiding them would also hide port numbers and years. Log files on disk keep exactly what your process printed; only what Plenum shows is masked. And the redactor is there for accidents, like a test that dumps its environment or a stack trace with a connection string in it. Code that sets out to leak a value can print it backwards.</p>
+      </section>
+
+      <section class="sec" id="agents">
+        <h2>When agents get the value</h2>
+        <p>Agents use secrets by name. They run <code>lane.test</code> or <code>lane.exec</code> and refer to <code>$DATABASE_URL</code>; the process gets the value, the agent gets <code>[secret:DATABASE_URL]</code>. For the rare case where an agent needs the value itself, such as signing in to a test account by hand, <code>secrets.get</code> answers only when two switches are on.</p>
+
+        <table class="metrics">
+          <thead>
+            <tr><th>Gate</th><th>Default</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Settings › Agents › Expose secret values to agents</td><td>Never</td></tr>
+            <tr><td>Settings › Secrets › Agents can read, per key</td><td>Off</td></tr>
+            <tr><td>Keys an agent can ask for</td><td>Only names in <code>env.from</code>, 32 per call, never a full dump</td></tr>
+            <tr><td>Force-start, force-remove</td><td>Never available to agents</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="sec" id="leaves">
+        <h2>What can leave your Mac</h2>
+        <p>No account, no analytics, no crash-reporting SDK, and Electron's crash reporter is never started. A test in the repo fails if one gets added. This is the whole list of what goes over the network:</p>
+
+        <table class="metrics">
+          <thead>
+            <tr><th>What</th><th>Where</th><th>When</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Update check</td><td><code>plenum.sh/updates/</code></td><td>Routinely. Downloads release metadata; sends nothing about your repos.</td></tr>
+            <tr><td>Avatars</td><td><code>gravatar.com</code></td><td>While you browse history: a SHA-256 hash of each commit email. Turn off in Settings › Appearance.</td></tr>
+            <tr><td>Feedback</td><td>GitHub, as an issue</td><td>Only when you send it, through your own <code>gh</code> login or a prefilled issue in your browser. Your comment plus app version, OS, locale and window size. No screenshot, nothing from your repo, no Plenum server.</td></tr>
+            <tr><td>Git</td><td>Your remotes</td><td>When you push, pull or fetch. Plain git.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="sec" id="check">
+        <h2>Check it yourself</h2>
+        <p>The source is public. These tests cover the storage, masking and agent gates above, and the no-telemetry rule:</p>
+        <pre class="cmd">node --test electron/lane/secrets.test.mjs electron/lane/redact.test.mjs electron/agents/gate.test.mjs electron/mcp/server.test.mjs scripts/public-claims.test.mjs</pre>
+        <p>To see the key itself, open Keychain Access and search for <em>Plenum Lane Secrets</em>.</p>
+      </section>
+    </article>
+
+    <aside class="toc" aria-label="On this page">
+      <span class="toc-title">On this page</span>
+      <a href="#stored" class="active">How a secret is stored</a>
+      <a href="#inject">How it reaches your code</a>
+      <a href="#masked">What you and agents see</a>
+      <a href="#agents">When agents get the value</a>
+      <a href="#leaves">What can leave your Mac</a>
+      <a href="#check">Check it yourself</a>
+    </aside>
+  </div>
+</main>
+<footer class="site-foot">
+  <div class="foot-inner">
+    <p class="foot-lead">Run parallel lanes on your Mac.</p>
+    <a class="foot-dl foot-dl-mac" href="/updates/Plenum.dmg">Download for macOS</a>
+    <a class="foot-dl foot-dl-other" href="/#download">Get Plenum</a>
+    <p class="foot-note">Free · <a href="https://github.com/SigurdVilstrup/plenum" target="_blank" rel="noopener noreferrer">source-available</a></p>
+  </div>
+</footer>
+<script src="/blog/glyph.js?v=20261211a" defer></script>
+<script>
+(function () {
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc a[href^="#"]'));
+  var secs = links.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  if (!secs.length || !('IntersectionObserver' in window)) return;
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      links.forEach(function (a) {
+        a.classList.toggle('active', a.getAttribute('href') === '#' + e.target.id);
+      });
+    });
+  }, { rootMargin: '-15% 0px -70% 0px' });
+  secs.forEach(function (s) { io.observe(s); });
+})();
+</script>
+<script src="/blog/nav.js?v=20261211b" defer></script>
+</body>
+</html>
