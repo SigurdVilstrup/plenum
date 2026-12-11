@@ -2433,14 +2433,17 @@ a.navitem.back {
   background: var(--primary-hover);
 }
 
-/* Follow main: [Pull][↻ main 3↓] reads as one control with two halves. */
+/* [Pull][▾][↻ main 3↓] reads as one control. */
 .btn-join {
   display: inline-flex;
   flex: none;
 }
-.btn-join > .btn:first-child {
+.btn-join > .btn:first-child:not(:last-child) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
+}
+.btn-join > .btn:not(:first-child):not(:last-child) {
+  border-radius: 0;
 }
 .btn-join > .btn + .btn {
   margin-left: -1px;
@@ -2469,6 +2472,54 @@ a.navitem.back {
   color: var(--warning);
   border-color: var(--warning);
   background: color-mix(in srgb, var(--warning) 10%, var(--surface-2));
+}
+
+.btn.pull-caret {
+  padding-inline: 5px;
+  color: var(--ink-subtle);
+}
+/* Auto-pull on: one glowing tail circles the Pull control. Amber and slower while waiting on local changes. */
+@property --auto-a {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+.btn-join.sync {
+  position: relative;
+  border-radius: var(--radius-md);
+  --auto-c: var(--primary);
+}
+.btn-join.sync.auto-wait {
+  --auto-c: var(--warning);
+}
+.btn-join.sync::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 2;
+  padding: 2px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(from var(--auto-a), transparent 0 45%, color-mix(in srgb, var(--auto-c) 40%, transparent) 75%, var(--auto-c) 97%, transparent 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  filter: drop-shadow(0 0 3px var(--auto-c)) drop-shadow(0 0 6px color-mix(in srgb, var(--auto-c) 60%, transparent));
+  animation: auto-pull-orbit 2.4s linear infinite;
+}
+.btn-join.sync.auto-wait::after {
+  animation-duration: 5s;
+}
+@keyframes auto-pull-orbit {
+  to { --auto-a: 360deg; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn-join.sync::after {
+    animation: none;
+    padding: 1px;
+    background: color-mix(in srgb, var(--auto-c) 70%, transparent);
+    filter: none;
+  }
 }
 
 .btn.ghost-danger {

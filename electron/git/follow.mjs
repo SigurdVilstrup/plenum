@@ -7,20 +7,50 @@ import { git, gitOk } from './run.mjs';
 import { resolveRepoContext } from './board.mjs';
 import { detectOperation } from './conflict.mjs';
 
-const KEY_RE = /^branch\.(.+)\.plenumfollow$/i;
+const KEY_RE = /^branch\.(.+)\.plenum(follow|autopull)$/i;
 /** `${top}\0${branch}` → { state, count, files, message, tip }. In memory only: a restart retries once. */
 const status = new Map();
+/** Auto-pull's own memory: only "waiting" (local edits in the way), which refs can't tell us. */
+const waiting = new Set();
 const key = (top, branch) => `${top}\0${branch}`;
 
-export async function followedBranches(cwd) {
-  const raw = await git(['config', '--local', '--get-regexp', '^branch\\..*\\.plenumfollow$'], cwd).catch(() => '');
-  const out = new Set();
+/** One config read for both opt-ins: { follow: Set, autoPull: Set } of branch names. */
+export async function configuredBranches(cwd) {
+  const raw = await git(['config', '--local', '--get-regexp', '^branch\\..*\\.plenum(follow|autopull)$'], cwd).catch(() => '');
+  const out = { follow: new Set(), autoPull: new Set() };
   for (const line of raw.split(/\r?\n/)) {
     const [k, v] = line.trim().split(/\s+/, 2);
     const m = k && KEY_RE.exec(k);
-    if (m && v === 'true') out.add(m[1]);
+    if (m && v === 'true') out[m[2].toLowerCase() === 'follow' ? 'follow' : 'autoPull'].add(m[1]);
   }
   return out;
+}
+
+export async function followedBranches(cwd) {
+  return (await configuredBranches(cwd)).follow;
+}
+
+/** Board shape for auto-pull: null when off. Ahead/behind/upstream come from live refs in the renderer. */
+export function autoPullInfo(top, branch, autoPulled) {
+  if (!branch || !autoPulled?.has(branch)) return null;
+  return { waiting: waiting.has(key(top, branch)) };
+}
+
+/** Opt a lane's branch in or out of auto-pull. Protected and the team branch are welcome: that's where it matters most. */
+export async function setAutoPull(root, laneIndex, on) {
+  const ctx = await resolveRepoContext(root);
+  const lane = ctx.lanes.find((l) => l.index === Number(laneIndex));
+  if (!lane) throw new Error('Lane not found.');
+  if (!lane.branch) throw new Error('Check out a branch on this lane first.');
+  const k = `branch.${lane.branch}.plenumAutoPull`;
+  waiting.delete(key(ctx.top, lane.branch));
+  if (!on) {
+    await git(['config', '--unset', k], ctx.top).catch(() => {});
+    return [];
+  }
+  await git(['config', k, 'true'], ctx.top);
+  // No fetch here: pulls whatever the last fetch already brought in.
+  return autoPull(root, { only: lane.branch });
 }
 
 /** Board shape for one lane: null when not following. */
@@ -103,25 +133,30 @@ export async function syncFollowers(root, { only = null } = {}) {
 }
 
 /**
- * Auto-pull: after a fetch, every checkout strictly behind its own upstream fast-forwards, so nobody
- * commits on top of a stale branch. Never merges; a checkout with unpushed commits, mid-operation,
+ * Auto-pull (opt-in per branch): after a fetch, a checkout strictly behind its own upstream fast-forwards,
+ * so nobody commits on top of a stale branch. Never merges; a checkout with unpushed commits, mid-operation,
  * or with local edits git would overwrite is left alone. Caller holds the board mutation lock.
  */
-export async function autoPull(root) {
+export async function autoPull(root, { only = null } = {}) {
   const ctx = await resolveRepoContext(root);
+  const opted = (await configuredBranches(ctx.top)).autoPull;
   const events = [];
   for (const lane of ctx.lanes) {
-    if (!lane.branch || await detectOperation(lane.path)) continue;
+    if (!lane.branch || !opted.has(lane.branch) || (only && lane.branch !== only)) continue;
+    const k = key(ctx.top, lane.branch);
     const up = (await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], lane.path).catch(() => '')).trim();
     // Only the branch's own remote copy: a lane cut from origin/main tracks it, and that's Follow main's job.
-    if (!up.endsWith(`/${lane.branch}`)) continue;
+    if (!up.endsWith(`/${lane.branch}`)) { waiting.delete(k); continue; }
     const count = Number((await git(['rev-list', '--count', 'HEAD..@{u}'], lane.path).catch(() => '')).trim()) || 0;
-    if (!count || !(await gitOk(['merge-base', '--is-ancestor', 'HEAD', '@{u}'], lane.path))) continue;
+    if (!count || !(await gitOk(['merge-base', '--is-ancestor', 'HEAD', '@{u}'], lane.path))) { waiting.delete(k); continue; }
+    if (await detectOperation(lane.path)) { waiting.add(k); continue; }
     try {
       await git(['merge', '--ff-only', '--quiet', '@{u}'], lane.path);
+      waiting.delete(k);
       events.push({ laneIndex: lane.index, branch: lane.branch, team: up, state: 'pulled', count });
     } catch {
       // Overlapping local edits or a busy index: try again after the next fetch.
+      waiting.add(k);
     }
   }
   return events;
@@ -130,4 +165,5 @@ export async function autoPull(root) {
 /** Tests only. */
 export function resetFollowStatus() {
   status.clear();
+  waiting.clear();
 }

@@ -4315,9 +4315,8 @@ function followSegHTML(l) {
   const behind = Number(l.behind) || 0;
   const label = `<span class="mono">${esc(team)}${behind ? ` ${behind}↓` : ''}</span>`;
   const seg = (cls, ico, act, title) => `<button class="btn follow-seg${cls ? ` ${cls}` : ''}" type="button" data-act="${act}" data-follow title="${esc(title)}" aria-label="${esc(title)}">${iconHTML(ico, 'sm')}${label}</button>`;
-  if (!f) {
-    return seg('', 'arrows-clockwise', 'follow', `Follow ${team}: after every fetch, pull new commits from ${team} when ${l.branch} can just fast-forward. Anything else is flagged, never merged.`);
-  }
+  // Off: no chip. Follow is switched on from the lane menu, so the row next to Pull isn't about main.
+  if (!f) return '';
   if (f.state === 'paused') {
     return seg('warn', 'warning-circle', 'followPull', `${team} conflicts with ${l.branch} in ${plural(f.files || 0, 'file')}. Click to pull and resolve. Right-click to stop following.`);
   }
@@ -4332,6 +4331,71 @@ function followSegHTML(l) {
   }
   const last = f.state === 'pulled' && f.count ? ` Last pulled ${plural(f.count, 'commit')}.` : '';
   return seg('on', 'arrows-clockwise', 'follow', `Following ${team}.${last} Click to stop.`);
+}
+
+/**
+ * Auto-pull status for the Pull button: { cls, title }. On = a primary line circling the Pull icon;
+ * waiting = amber. Off = nothing (turned on from the ▾ menu).
+ */
+function autoPullState(l) {
+  const a = l?.autoPull;
+  if (!a || !l.branch) return null;
+  const tip = laneBranchTip(l);
+  const up = tip?.upstream || '';
+  if (!up) return { cls: 'auto-on', title: `Auto-pull is on and starts once ${l.branch} is pushed: it has no remote branch of its own yet.` };
+  const behind = tip.upstreamBehind || 0;
+  if (behind && (tip.upstreamAhead || 0) > 0) return { cls: 'auto-on', title: `Auto-pull is on but can’t fast-forward: ${l.branch} has commits ${up} doesn’t. Plenum won’t merge on its own.` };
+  if (behind && a.waiting) return { cls: 'auto-wait', title: `Auto-pull is waiting: local changes are in the way of ${up}. Commit or stash them and it pulls on the next fetch.` };
+  return { cls: 'auto-on', title: `Auto-pull is on: after every fetch, ${l.branch} fast-forwards to ${up} when it can.` };
+}
+
+/** Auto-pull on and a background fetch (+ pull) running: Pull shows the normal busy spinner. */
+const autoPulling = () => fetchingByRoot.has(state.board?.root);
+
+function paintPullSync() {
+  const on = autoPulling();
+  const manual = state.opsByTab.get(state.store.activeId)?.act === 'pull';
+  document.querySelectorAll('.btn-join.sync > [data-act="pull"]').forEach((b) => {
+    if (on) b.classList.add('busy');
+    else if (!manual) b.classList.remove('busy');
+  });
+}
+
+/** ▾ next to Pull: pull now, and the opt-ins (auto-pull, follow main) as checkboxes. */
+function openPullMenu(anchor, lane) {
+  const r = anchor.getBoundingClientRect();
+  const { menu, add, addSep } = ctxMenuAt(r.left, r.bottom + 4);
+  menu.setAttribute('role', 'menu');
+  const check = (on) => {
+    const item = menu.lastElementChild;
+    item.setAttribute('role', 'menuitemcheckbox');
+    item.setAttribute('aria-checked', String(on));
+  };
+  add('Pull now', () => handleAction('pull', lane), { icon: 'cloud-arrow-down' });
+  addSep();
+  add('Auto-pull after fetch', () => toggleAutoPull(lane, !lane.autoPull), lane.autoPull ? { icon: 'check' } : false);
+  check(Boolean(lane.autoPull));
+  if (canFollow(lane)) {
+    const team = state.board?.teamBranch || 'main';
+    add(`Follow ${team}`, () => toggleFollow(lane, !lane.follow), lane.follow ? { icon: 'check' } : false);
+    check(Boolean(lane.follow));
+  }
+  attachCtxMenu(menu);
+}
+
+async function toggleAutoPull(lane, on) {
+  const tabId = beginOp('autoPull');
+  if (!tabId) return;
+  const root = state.board?.root;
+  try {
+    const res = await invoke('lane.autoPull', ...pin(lane.index, on));
+    if (!settleBoard(tabId, root, res?.board)) return;
+    if (res.follow?.length) toastFollowEvents(res.follow);
+    else if (on) toast(`Auto-pull on for ${lane.branch}`, 'ok', { detail: 'After every fetch, Plenum fast-forwards it from its remote when it can. It never merges.' });
+    else toast(`Auto-pull off for ${lane.branch}`, 'ok', { action: { label: 'Turn on again', run: () => toggleAutoPull(laneByIndex(lane.index) || lane, true) } });
+  } finally {
+    endOp(tabId, 'autoPull');
+  }
 }
 
 async function toggleFollow(lane, on) {
@@ -4415,9 +4479,11 @@ function gitActionsHTML(l) {
   const pullTitle = diverged
     ? `Diverged from ${esc(tip?.upstream || 'upstream')}. Pull would re-merge the old remote tip — Force push is usually right after a rebase.`
     : `${pullBehind ? `${pullBehind} behind ${esc(tip.upstream)}. ` : ''}Pull ${esc(l.name)} (ff-only)`;
-  const pullBtn = `<button class="btn${pullBehind && !diverged ? ' primary' : ''}" type="button" data-act="pull" title="${pullTitle}">${iconHTML('cloud-arrow-down', 'sm')}Pull${pullBehind ? ` <span class="mono">${pullBehind}↓</span>` : ''}</button>`;
-  const followSeg = followSegHTML(l);
-  a.push(followSeg ? `<span class="btn-join">${pullBtn}${followSeg}</span>` : pullBtn);
+  const auto = autoPullState(l);
+  const pullBtn = `<button class="btn${pullBehind && !diverged ? ' primary' : ''}${auto && autoPulling() ? ' busy' : ''}" type="button" data-act="pull" title="${auto ? `${esc(auto.title)} ` : ''}${pullTitle}">${iconHTML('cloud-arrow-down', 'sm')}Pull${pullBehind ? ` <span class="mono">${pullBehind}↓</span>` : ''}</button>`;
+  const caret = `<button class="btn pull-caret" type="button" data-act="pullMenu" data-follow aria-haspopup="menu" aria-label="Pull options" title="Pull options: auto-pull, follow ${esc(state.board?.teamBranch || 'main')}">${iconHTML('caret-down', 'sm')}</button>`;
+  const sync = auto ? ` sync ${auto.cls}` : '';
+  a.push(`<span class="btn-join${sync}">${pullBtn}${caret}${followSegHTML(l)}</span>`);
   if (diverged) {
     const up = tip?.upstream || 'upstream';
     const ahead = tip?.upstreamAhead || 0;
@@ -4740,6 +4806,7 @@ function paintHeader() {
   el.laneHead.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
+      if (btn.dataset.act === 'pullMenu') return openPullMenu(btn, l);
       handleAction(btn.dataset.act, l, btn.dataset.url);
     });
   });
@@ -6728,6 +6795,9 @@ function openLaneCtxMenu(x, y, lane) {
   // sync
   addSep();
   add('Pull from remote', () => handleAction('pull', lane), { icon: 'cloud-arrow-down' });
+  if (lane.branch && !lane.detached) {
+    add(lane.autoPull ? 'Turn off auto-pull' : 'Turn on auto-pull', () => toggleAutoPull(lane, !lane.autoPull), { icon: 'cloud-arrow-down' });
+  }
   if (canFollow(lane)) {
     const team = state.board?.teamBranch || 'main';
     add(lane.follow ? `Stop following ${team}` : `Follow ${team}`, () => toggleFollow(lane, !lane.follow), { icon: 'arrows-clockwise' });
@@ -14762,6 +14832,7 @@ function triggerBackgroundFetch(tabId, root, fetchEpoch, { checkOrigin = false, 
   if (!force && Date.now() - (lastFetchAt.get(root) || 0) <= 20000) return;
   lastFetchAt.set(root, Date.now());
   fetchingByRoot.add(root);
+  paintPullSync();
   const historyLimit = state.historyLimit || 120;
   api.invoke('repo.fetch', root, { historyLimit, checkOrigin })
     .then((res) => {
@@ -14784,6 +14855,7 @@ function triggerBackgroundFetch(tabId, root, fetchEpoch, { checkOrigin = false, 
     .catch(() => { /* background fetch fails silently */ })
     .finally(() => {
       fetchingByRoot.delete(root);
+      paintPullSync();
     });
 }
 

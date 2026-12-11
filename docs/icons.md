@@ -145,6 +145,7 @@ All icons added for resources and usage were vendored from `@phosphor-icons/core
 | Star on GitHub (prompt) | `star` | Outline Star control after a Good rating on the sticky toast; accounts still use `github-logo` |
 | Filter / search | `magnifying-glass` | |
 | Select / confirm / current | `check-circle` | |
+| Menu checkbox on (Auto-pull, Follow main) | `check` | Pull ▾ menu; off leaves the slot empty |
 | Close / dismiss | `x` | |
 | Expand accordion | `caret-right` / `caret-down` | |
 | Refresh / update ready | `arrows-clockwise` | |

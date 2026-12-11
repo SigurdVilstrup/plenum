@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { autoPull, followedBranches, followInfo, resetFollowStatus, setFollow, syncFollowers } from './follow.mjs';
+import { autoPull, autoPullInfo, configuredBranches, followedBranches, followInfo, resetFollowStatus, setAutoPull, setFollow, syncFollowers } from './follow.mjs';
 import { detectOperation } from './conflict.mjs';
 import { gitIdentity, tmpDir } from './test-tmp.mjs';
 
@@ -117,8 +117,42 @@ test('setFollow refuses Protected', async () => {
   await assert.rejects(setFollow(root, 0, true), /Protected/);
 });
 
+test('auto-pull: off by default, nothing moves', async () => {
+  const { root, pushMain } = fixture();
+  pushMain('b.txt', 'main\n');
+  assert.deepEqual(await autoPull(root), []);
+  assert.equal(fs.existsSync(path.join(root, 'b.txt')), false);
+});
+
+test('auto-pull: turning it on pulls right away; off stops it', async () => {
+  const { root, pushMain } = fixture();
+  pushMain('b.txt', 'main\n');
+  const events = await setAutoPull(root, 0, true);
+  assert.deepEqual(events.map((e) => [e.branch, e.team, e.state, e.count]), [['main', 'origin/main', 'pulled', 1]]);
+  assert.deepEqual(autoPullInfo(fs.realpathSync(root), 'main', (await configuredBranches(root)).autoPull), { waiting: false });
+  await setAutoPull(root, 0, false);
+  assert.equal((await configuredBranches(root)).autoPull.size, 0);
+  pushMain('b.txt', 'again\n');
+  assert.deepEqual(await autoPull(root), []);
+  assert.equal(fs.readFileSync(path.join(root, 'b.txt'), 'utf8'), 'main\n');
+});
+
+test('auto-pull: a branch tracking origin/main is not its own remote; follow and auto-pull are kept apart', async () => {
+  const { root, lane, pushMain } = fixture();
+  await setAutoPull(root, 1, true);
+  await setFollow(root, 1, true);
+  pushMain('b.txt', 'main\n');
+  assert.deepEqual(await autoPull(root), [], 'feat/x tracks origin/main: Follow main handles that');
+  const opt = await configuredBranches(lane);
+  assert.deepEqual([[...opt.follow], [...opt.autoPull]], [['feat/x'], ['feat/x']]);
+  assert.deepEqual((await syncFollowers(root)).map((e) => e.state), ['pulled']);
+  await setAutoPull(root, 1, false);
+  assert.deepEqual([...await followedBranches(root)], ['feat/x'], 'turning auto-pull off leaves follow on');
+});
+
 test('auto-pull: fast-forwards a checkout behind its own upstream, keeping unrelated local edits', async () => {
   const { root, pushMain } = fixture();
+  await setAutoPull(root, 0, true);
   fs.writeFileSync(path.join(root, 'a.txt'), 'edited\n');
   sh(['add', 'a.txt'], root);
   pushMain('b.txt', 'main\n');
@@ -131,9 +165,11 @@ test('auto-pull: fast-forwards a checkout behind its own upstream, keeping unrel
 
 test('auto-pull: never merges into a checkout with unpushed commits or overlapping edits', async () => {
   const { root, pushMain } = fixture();
+  await setAutoPull(root, 0, true);
   pushMain('a.txt', 'main\n');
   fs.writeFileSync(path.join(root, 'a.txt'), 'mine\n');
   assert.deepEqual(await autoPull(root), [], 'overlapping edit: skipped');
+  assert.deepEqual(autoPullInfo(fs.realpathSync(root), 'main', new Set(['main'])), { waiting: true });
   assert.equal(fs.readFileSync(path.join(root, 'a.txt'), 'utf8'), 'mine\n');
   sh(['commit', '-am', 'local'], root);
   const before = sh(['rev-parse', 'HEAD'], root);

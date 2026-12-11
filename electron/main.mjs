@@ -16,7 +16,7 @@ import { watchRepo, stopWatch, stopAllWatches, isWatchingRepo, suppressWatch, re
 import { git } from './git/run.mjs';
 import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
 import * as ops from './git/ops.mjs';
-import { autoPull, setFollow, syncFollowers } from './git/follow.mjs';
+import { autoPull, setAutoPull, setFollow, syncFollowers } from './git/follow.mjs';
 import * as undo from './git/undo.mjs';
 import * as tags from './git/tags.mjs';
 import * as rebaseI from './git/rebase-i.mjs';
@@ -972,6 +972,10 @@ ipcMain.handle('lane.pull', async (e, ...args) => {
 });
 ipcMain.handle('lane.follow', (_e, ...args) => withMutatedRoot(async (root, laneIndex, on) => {
   const follow = await setFollow(root, laneIndex, Boolean(on));
+  return { board: await postRemoteBoard(root), follow };
+}, ...args));
+ipcMain.handle('lane.autoPull', (_e, ...args) => withMutatedRoot(async (root, laneIndex, on) => {
+  const follow = await setAutoPull(root, laneIndex, Boolean(on));
   return { board: await postRemoteBoard(root), follow };
 }, ...args));
 ipcMain.handle('lane.rebase', async (e, ...args) => {
