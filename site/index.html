@@ -343,7 +343,7 @@
         <li><h3>Lanes you can run</h3><p>Each lane is its own checkout with its own ports, sharing untouched backends for <a class="why-link" href="/blog/lane-resources.html">37.5% less RAM and 61% fewer processes</a>.</p></li>
         <li><h3>A real overview</h3><p>Every lane in one view: drift against main, uncommitted files, and last commit — refreshed in <a class="why-link" href="/blog/fast-git.html">72 ms (8.8x faster cold load)</a>.</p></li>
         <li><h3>New lane, ready to run</h3><p>A fresh worktree usually means copying .env and fixing port clashes. A lane gets its own ports and pulls secrets from one encrypted store on your Mac, shared by every lane.</p></li>
-        <li><h3>Agents get the same setup</h3><p>Over MCP, your agent can create a lane, start it, and run its tests with your secrets. It never reads them.</p></li>
+        <li><h3>Agents get the same setup</h3><p>Over MCP, your agent can create a lane, start it, and run its tests with your secrets. It only sees the values if you turn that on in Settings.</p></li>
       </ul>
       </div></div>
     </div>
