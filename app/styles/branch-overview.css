@@ -16,12 +16,16 @@
   display: grid;
   grid-template-columns: var(--rail-w, 300px) 1fr;
   flex: 1;
+  /* Match Settings: canvas band so the active tab keeps melting. */
+  background: var(--canvas);
+  padding-top: 12px;
 }
 
 .branch-overview-nav {
   position: relative;
   width: var(--rail-w, 300px);
   border-right: 1px solid var(--hairline);
+  border-top: 1px solid var(--hairline);
   background: var(--surface-1);
   overflow: hidden;
   display: flex;
@@ -62,6 +66,7 @@
   overflow: auto;
   min-width: 0;
   width: 100%;
+  border-top: 1px solid var(--hairline);
 }
 
 .branch-overview-body h1 {

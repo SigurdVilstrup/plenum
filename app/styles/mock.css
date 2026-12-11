@@ -3199,12 +3199,17 @@ button.ref.current:hover,
   min-height: 0;
   min-width: 0;
   width: 100%;
+  /* Canvas band under the titlebar so the active-tab silhouette keeps melting
+     (same role as #lane-head on the board). */
+  background: var(--canvas);
+  padding-top: 12px;
 }
 
 .settings-nav {
   position: relative;
   width: var(--rail-w, 300px);
   border-right: 1px solid var(--hairline);
+  border-top: 1px solid var(--hairline);
   background: var(--surface-1);
   overflow: hidden;
   display: flex;
@@ -3266,6 +3271,7 @@ a.navitem {
   overflow: auto;
   min-width: 0;
   width: 100%;
+  border-top: 1px solid var(--hairline);
 }
 
 .settings-body h1 {
