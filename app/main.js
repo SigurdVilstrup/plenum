@@ -10173,7 +10173,7 @@ const SETTINGS_PAGES = {
         ${settingsRow('tree-structure', 'Create lanes', '<span class="mono">lane.create</span>', '', sw('create', 'Create lanes'), 'Lets agents create worktrees from the team branch.')}
         ${settingsRow('warning-circle', 'Remove lanes', '<span class="mono">lane.remove</span>', '', sel('remove', 'Remove lanes'), 'Agents can remove lanes that are safe to remove. Unsafe ones stay with you on the board.')}
         ${settingsRow('files', 'Write lane setup', '<span class="mono">repo.doctor</span>', '', sel('writeSetup', 'Write lane setup'), 'Lets an agent create .plenum/lane.yaml in a repo that has none. It never replaces one.')}
-        ${settingsRow('lock-key', 'Expose secret values to agents', '<span class="mono">secrets.get</span>', 'Start/Test still inject without exposing values. Allow puts values into MCP.', sel('readSecrets', 'Expose secret values to agents'), 'Lets an agent read env.from values for interactive testing (sign-in, curl). Prefer leaving this off.')}
+        ${settingsRow('lock-key', 'Expose secret values to agents', '<span class="mono">secrets.get</span>', 'Start/Test still inject without exposing values. Allow puts values into MCP.', sel('readSecrets', 'Expose secret values to agents'), 'Lets an agent read env.from values for interactive testing (sign-in, curl), one key at a time: turn on Agents can read per key in Settings → Secrets. Prefer leaving this off.')}
       </div>`;
   },
 };
@@ -12483,7 +12483,7 @@ function secretsPageHTML() {
   const b = state.repoBoards.get(t.path);
   const s = state.secrets;
   const activeRoot = activeLaneRoot();
-  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts or Tests. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — values stay encrypted on this machine. MCP can read them only if Agents → Expose secret values is Allow.</p>`;
+  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts or Tests. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — values stay encrypted on this machine. Agents can read a value over MCP only when Agents → Expose secret values is Allow and that key has Agents can read on.</p>`;
   const repoHead = (summary = '') =>
     `<div class="group-head lane-env-head"><div>${esc(t.title)}<small class="mono">${esc(b?.displayRoot || activeRoot || t.path)}</small></div>${summary}</div>`;
   if ((s.loading && !s.data) || (activeRoot && s.root !== activeRoot)) {
@@ -12492,9 +12492,17 @@ function secretsPageHTML() {
   if (s.error) {
     return `${head}${repoHead()}<div class="list">${settingsRow('warning-circle', 'Could not load secrets', '', esc(s.error), '<button class="btn" type="button" data-secrets-reload>Retry</button>')}</div>`;
   }
-  const data = s.data || { envFrom: [], storedKeys: [], storeError: null, manifestError: null };
+  const data = s.data || { envFrom: [], storedKeys: [], agentKeys: [], storeError: null, manifestError: null };
   const envFrom = data.envFrom || [];
   const stored = new Set(data.storedKeys || []);
+  const agentKeys = new Set(data.agentKeys || []);
+  const agentSwitch = (key) => {
+    const on = agentKeys.has(key);
+    const tip = data.agentsMayRead
+      ? 'Lets an agent read this value with secrets.get.'
+      : 'Expose secret values to agents is Never in Settings → Agents, so this has no effect until that is Allow.';
+    return `<label class="res-shared" title="${esc(tip)}"><button class="switch${on ? ' on' : ''}" type="button" role="switch" aria-checked="${on}" aria-label="Agents can read ${esc(key)}" data-secret-agent="${esc(key)}"></button>Agents can read</label>`;
+  };
   const extras = (data.storedKeys || []).filter((k) => !envFrom.includes(k));
   const missingCount = envFrom.filter((k) => !stored.has(k)).length;
   const summaryPill = data.storeError
@@ -12532,7 +12540,7 @@ function secretsPageHTML() {
       : 'Start / Test will refuse until set';
     const actions = item.hasValue
       ? (item.inRecipe
-        ? `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-rename="${esc(item.key)}">Rename…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`
+        ? `<span class="row-actions">${agentSwitch(item.key)}<button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-rename="${esc(item.key)}">Rename…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`
         : `<span class="row-actions"><button class="btn primary" type="button" data-secret-declare="${esc(item.key)}">Use on Start / Test</button><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Update…</button><button class="btn" type="button" data-secret-rename="${esc(item.key)}">Rename…</button><button class="btn" type="button" data-secret-remove="${esc(item.key)}">Remove</button></span>`)
       : `<span class="row-actions"><button class="btn" type="button" data-secret-edit="${esc(item.key)}">Set…</button></span>`;
     return `<div class="list-row secrets">${iconHTML('lock-key')}<div class="name"><span class="mono">${esc(item.key)}</span><small>${sub}</small></div><div class="detail">${detail}</div>${status}${actions}</div>`;
@@ -12678,6 +12686,22 @@ function bindSecrets(root) {
       state.secrets = { root: repoRoot, loading: false, data: next, error: null, editingKey: null };
       toast(`${key} will inject on Start / Test`, 'ok');
       renderSettings();
+    } catch {
+      b.disabled = false;
+    }
+  }));
+  root.querySelectorAll('[data-secret-agent]').forEach((b) => b.addEventListener('click', async () => {
+    const key = b.dataset.secretAgent;
+    const repoRoot = activeLaneRoot();
+    if (!repoRoot || !key) return;
+    const allow = b.getAttribute('aria-checked') !== 'true';
+    b.disabled = true;
+    try {
+      const next = await invoke('secrets.agentAccess', { key, allow, root: repoRoot });
+      state.secrets = { root: repoRoot, loading: false, data: next, error: null, editingKey: null };
+      renderSettings();
+      el.settingsBody.querySelector(`[data-secret-agent="${CSS.escape(key)}"]`)?.focus();
+      if (allow && !next?.agentsMayRead) toast(`${key} is marked, but agents still can't read secrets until Settings → Agents → Expose secret values is Allow`, 'warn');
     } catch {
       b.disabled = false;
     }

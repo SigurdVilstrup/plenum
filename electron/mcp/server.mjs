@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { manifestPath } from '../paths.mjs';
 import { doctor, acceptManifest } from '../lane/doctor.mjs';
 import { loadManifest, manifestReference } from '../lane/manifest.mjs';
-import { getMap, validateSecretKey } from '../lane/secrets.mjs';
+import { getMap, listAgentKeys, validateSecretKey } from '../lane/secrets.mjs';
 import {
   up,
   down,
@@ -177,7 +177,7 @@ const TOOLS = [
   {
     name: 'secrets.get',
     description:
-      'Return env.from secret values from Settings → Secrets for interactive testing (e.g. sign-in). Requires Settings → Agents → Expose secret values to agents = Allow (default Never). Pass explicit key or keys listed in this repo\'s env.from — never returns undeclared keys or a bulk dump. Do not echo values in chat, logs, or commits; prefer lane.up / lane.test process injection when that is enough.',
+      'Return env.from secret values from Settings → Secrets for interactive testing (e.g. sign-in). Requires Settings → Agents → Expose secret values to agents = Allow (default Never), and Agents can read turned on for each key in Settings → Secrets (default off). Pass explicit key or keys listed in this repo\'s env.from — never returns undeclared keys or a bulk dump. Do not echo values in chat, logs, or commits; prefer lane.up / lane.test process injection when that is enough.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -407,6 +407,13 @@ export async function callTool(name, args = {}) {
       if (undeclared.length) {
         throw new Error(
           `Refused: ${undeclared.join(', ')} ${undeclared.length === 1 ? 'is' : 'are'} not listed in env.from. Add the name in .plenum/lane.yaml (Settings → Lane) first.`,
+        );
+      }
+      const agentKeys = new Set(await listAgentKeys(top));
+      const locked = requested.filter((k) => !agentKeys.has(k));
+      if (locked.length) {
+        throw new Error(
+          `Refused: agents can't read ${locked.join(', ')}. The user can turn on Agents can read for ${locked.length === 1 ? 'it' : 'each one'} in Plenum → Settings → Secrets.`,
         );
       }
       return textResult(await getMap(top, requested));

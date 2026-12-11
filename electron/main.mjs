@@ -884,9 +884,11 @@ ipcMain.handle('accounts.ghSetup', async () => {
 async function secretsState(root) {
   const m = await getManifest(root).catch((err) => ({ manifest: null, error: String(err?.message || err) }));
   let storedKeys = [];
+  let agentKeys = [];
   let storeError = null;
   try {
     storedKeys = await secrets.listKeys(root);
+    agentKeys = await secrets.listAgentKeys(root);
   } catch (err) {
     storeError = String(err?.message || err);
   }
@@ -894,6 +896,8 @@ async function secretsState(root) {
     root,
     envFrom: m?.manifest?.env?.from || [],
     storedKeys,
+    agentKeys,
+    agentsMayRead: getAgentSettings().readSecrets === 'allow',
     storeError,
     manifestError: m?.error || null,
   };
@@ -932,6 +936,12 @@ ipcMain.handle('secrets.rename', async (_e, payload) => {
     await writeRecipe(root, async () => { declared = (await renameEnvFromKey(root, payload.from, payload.to)).renamed; });
     return { ...(await secretsState(root)), declared };
   });
+});
+ipcMain.handle('secrets.agentAccess', async (_e, payload) => {
+  const root = tabRoot(payload?.root);
+  if (!root) throw new Error('No repository open.');
+  await secrets.setAgentAccess(root, payload?.key, Boolean(payload?.allow));
+  return secretsState(root);
 });
 ipcMain.handle('secrets.remove', async (_e, payload) => {
   const root = tabRoot(payload?.root);

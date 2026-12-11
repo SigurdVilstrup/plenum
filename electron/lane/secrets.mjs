@@ -252,7 +252,8 @@ async function getOrCreateMasterKey(home, keyProvider) {
   });
 }
 
-function sealMap(map, keyBuf, aad) {
+// ponytail: agentKeys is plaintext metadata like agents.json; anyone who can edit ~/.plenum can flip either.
+function sealMap(map, keyBuf, aad, agentKeys = []) {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
   cipher.setAAD(Buffer.from(aad, 'utf8'));
@@ -262,6 +263,7 @@ function sealMap(map, keyBuf, aad) {
   return {
     version: 1,
     keys: Object.keys(map).sort(),
+    agentKeys: [...new Set(agentKeys)].filter((k) => Object.hasOwn(map, k)).sort(),
     iv: iv.toString('base64'),
     tag: tag.toString('base64'),
     ciphertext: ciphertext.toString('base64'),
@@ -309,6 +311,7 @@ async function readStoreRecord(filePath) {
     || typeof parsed.iv !== 'string'
     || typeof parsed.tag !== 'string'
     || typeof parsed.ciphertext !== 'string'
+    || (parsed.agentKeys !== undefined && !Array.isArray(parsed.agentKeys))
   ) {
     throw new Error('Secrets store file is corrupted (unexpected format).');
   }
@@ -343,6 +346,31 @@ export async function listKeys(root, opts = {}) {
   const record = await readStoreRecord(secretsFilePath(root, home));
   if (!record) return [];
   return [...new Set(record.keys.map((k) => String(k || '').trim()).filter(Boolean))].sort();
+}
+
+/** Stored keys an agent may read through MCP `secrets.get` (names only). */
+export async function listAgentKeys(root, opts = {}) {
+  const { home } = resolveOpts(opts);
+  const record = await readStoreRecord(secretsFilePath(root, home));
+  if (!record) return [];
+  const stored = new Set(record.keys);
+  return (record.agentKeys || []).filter((k) => stored.has(k)).sort();
+}
+
+/** Let (or stop) agents read one stored key. Rewrites metadata only; values stay sealed as-is. */
+export async function setAgentAccess(root, key, allow, opts = {}) {
+  const cleanKey = validateSecretKey(key);
+  const { home } = resolveOpts(opts);
+  const filePath = secretsFilePath(root, home);
+  return withFileLock(`${filePath}.lock`, async () => {
+    const existing = await readStoreRecord(filePath);
+    if (!existing?.keys.includes(cleanKey)) throw new Error(`No stored secret named ${cleanKey}.`);
+    const next = new Set(existing.agentKeys || []);
+    if (allow) next.add(cleanKey); else next.delete(cleanKey);
+    const agentKeys = [...next].filter((k) => existing.keys.includes(k)).sort();
+    await writeStoreRecordAtomic(filePath, { ...existing, agentKeys });
+    return { agentKeys };
+  });
 }
 
 /** True when `key` is stored for `root`. */
@@ -400,7 +428,7 @@ export async function set(root, key, value, opts = {}) {
     const existing = await readStoreRecord(filePath);
     const map = existing ? unsealMap(existing, masterKey, aad) : {};
     map[cleanKey] = value;
-    const nextRecord = sealMap(map, masterKey, aad);
+    const nextRecord = sealMap(map, masterKey, aad, existing?.agentKeys);
     await writeStoreRecordAtomic(filePath, nextRecord);
     return { keys: nextRecord.keys };
   });
@@ -428,7 +456,7 @@ export async function remove(root, key, opts = {}) {
       await fsp.rm(filePath, { force: true });
       return { keys: [] };
     }
-    const nextRecord = sealMap(map, masterKey, aad);
+    const nextRecord = sealMap(map, masterKey, aad, existing.agentKeys);
     await writeStoreRecordAtomic(filePath, nextRecord);
     return { keys: nextRecord.keys };
   });
@@ -452,7 +480,8 @@ export async function rename(root, from, to, opts = {}) {
     const map = unsealMap(existing, masterKey, aad);
     map[toKey] = map[fromKey];
     delete map[fromKey];
-    const nextRecord = sealMap(map, masterKey, aad);
+    const agentKeys = (existing.agentKeys || []).map((k) => (k === fromKey ? toKey : k));
+    const nextRecord = sealMap(map, masterKey, aad, agentKeys);
     await writeStoreRecordAtomic(filePath, nextRecord);
     return { keys: nextRecord.keys };
   });

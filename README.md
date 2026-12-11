@@ -198,7 +198,7 @@ ports:
 
 Every lane run receives `PLENUM_LANE`, `PLENUM_OFFSET`, `PLENUM_SLOTS` (when `ports.slots` is set), plus `PLENUM_PORT_<NAME>` and `PLENUM_URL_<NAME>` for each exposed port. Use `ports.host` for a recipe-wide default hostname, `ports.slots` to cap total slots (useful for OAuth redirect allowlists), and `prereq` for one-time per-machine non-interactive prerequisites.
 
-For test/dev credentials, list key names under `env.from` in `.plenum/lane.yaml` and store their values encrypted on your machine in **Settings → Secrets**. Plenum injects declared keys into lane, test, resource, and shared processes at spawn time without writing `.env` files. Agents can read those values via MCP `secrets.get` only when **Settings → Agents → Expose secret values to agents** is Allow (default Never).
+For test/dev credentials, list key names under `env.from` in `.plenum/lane.yaml` and store their values encrypted on your machine in **Settings → Secrets**. Plenum injects declared keys into lane, test, resource, and shared processes at spawn time without writing `.env` files. Agents can read those values via MCP `secrets.get` only when **Settings → Agents → Expose secret values to agents** is Allow (default Never) and that key has **Agents can read** turned on in Settings → Secrets (off by default).
 
 ### Resources
 
@@ -284,7 +284,7 @@ When the resources are valid, Start runs them instead of `run`. If the block is 
 | `lane.logs` | Tail a lane's run log |
 | `lane.remove` | Remove a lane |
 | `shared.status` / `up` / `down` / `logs` | Inspect, start, stop, and read logs for `shared:` infrastructure |
-| `secrets.get` | Read `env.from` values (only when Expose secret values to agents is Allow) |
+| `secrets.get` | Read `env.from` values (only when Expose secret values to agents is Allow and the key has Agents can read on) |
 | `manifest.reference` | Return the authoritative `.plenum/lane.yaml` schema and env contract |
 
 You decide what agents may do under **Settings → Agents** (`~/.plenum/agents.json`). By default they can start, stop, test, and create lanes; remove is allowed; writing `.plenum/lane.yaml` and exposing secret values are off. Agents never get `force`.

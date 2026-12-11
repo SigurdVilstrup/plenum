@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   getMap,
   has,
+  listAgentKeys,
   listKeys,
   readAvailableSecrets,
   remove,
@@ -14,6 +15,7 @@ import {
   resolveManifestSecrets,
   secretsFilePath,
   set,
+  setAgentAccess,
   validateSecretKey,
 } from './secrets.mjs';
 
@@ -233,6 +235,34 @@ test('rename moves the value to the new key and refuses missing source or taken 
     await assert.rejects(() => rename(repo, 'OLD', 'TAKEN', { home, keyProvider }), /already exists/);
     assert.deepEqual(await rename(repo, 'OLD', 'NEW', { home, keyProvider }), { keys: ['NEW', 'TAKEN'] });
     assert.deepEqual(await getMap(repo, ['NEW', 'TAKEN'], { home, keyProvider }), { NEW: 'v1', TAKEN: 'v2' });
+  } finally {
+    cleanup();
+  }
+});
+
+test('agent access is per key: off by default, survives updates, follows rename, drops on remove', async () => {
+  const { home, repo, cleanup } = makeTempEnv();
+  const keyProvider = makeFakeKeyProvider();
+  const o = { home, keyProvider };
+  try {
+    await set(repo, 'A', 'v1', o);
+    await set(repo, 'B', 'v2', o);
+    assert.deepEqual(await listAgentKeys(repo, o), []);
+    await assert.rejects(() => setAgentAccess(repo, 'NOPE', true, o), /No stored secret/);
+    await setAgentAccess(repo, 'A', true, o);
+    await set(repo, 'A', 'v1b', o);
+    await set(repo, 'C', 'v3', o);
+    assert.deepEqual(await listAgentKeys(repo, o), ['A']);
+    assert.deepEqual(await getMap(repo, ['A'], o), { A: 'v1b' });
+    await rename(repo, 'A', 'A2', o);
+    assert.deepEqual(await listAgentKeys(repo, o), ['A2']);
+    await remove(repo, 'B', o);
+    assert.deepEqual(await listAgentKeys(repo, o), ['A2']);
+    await remove(repo, 'A2', o);
+    assert.deepEqual(await listAgentKeys(repo, o), []);
+    await setAgentAccess(repo, 'C', true, o);
+    await setAgentAccess(repo, 'C', false, o);
+    assert.deepEqual(await listAgentKeys(repo, o), []);
   } finally {
     cleanup();
   }

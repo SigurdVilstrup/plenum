@@ -515,6 +515,13 @@ test('manifest.reference documents env.from; doctor/up never leak values; secret
     assert.equal(stillUndeclared.result.isError, true);
     assert.equal(stillUndeclared.result.content[0].text.includes('should-not-leak'), false);
 
+    const locked = await callMsg('secrets.get', { path: r.root, key: 'API_TOKEN' });
+    assert.equal(locked.result.isError, true);
+    assert.match(locked.result.content[0].text, /can't read API_TOKEN.*Settings → Secrets/);
+    assert.equal(locked.result.content[0].text.includes('mcp-hidden-secret-value'), false);
+    const { setAgentAccess } = await import('../lane/secrets.mjs');
+    await setAgentAccess(r.root, 'API_TOKEN', true);
+
     const ok = await callMsg('secrets.get', { path: r.root, key: 'API_TOKEN' });
     assert.equal(ok.result.isError, undefined);
     const payload = JSON.parse(ok.result.content[0].text);
