@@ -10,21 +10,21 @@ test('loadEnvFile sets missing keys and skips comments', () => {
   const file = path.join(dir, '.env');
   fs.writeFileSync(
     file,
-    '# comment\nPLENUM_FEEDBACK_URL=https://example.test/fn\nPLENUM_SUPABASE_ANON_KEY="abc"\n',
+    '# comment\nPLENUM_TEST_URL=https://example.test/fn\nPLENUM_TEST_KEY="abc"\n',
   );
-  delete process.env.PLENUM_FEEDBACK_URL;
-  delete process.env.PLENUM_SUPABASE_ANON_KEY;
+  delete process.env.PLENUM_TEST_URL;
+  delete process.env.PLENUM_TEST_KEY;
   assert.equal(loadEnvFile(file), true);
-  assert.equal(process.env.PLENUM_FEEDBACK_URL, 'https://example.test/fn');
-  assert.equal(process.env.PLENUM_SUPABASE_ANON_KEY, 'abc');
+  assert.equal(process.env.PLENUM_TEST_URL, 'https://example.test/fn');
+  assert.equal(process.env.PLENUM_TEST_KEY, 'abc');
 });
 
 test('loadEnvFile does not override existing env', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-env-'));
   const file = path.join(dir, '.env');
-  fs.writeFileSync(file, 'PLENUM_FEEDBACK_URL=from-file\n');
-  process.env.PLENUM_FEEDBACK_URL = 'already-set';
+  fs.writeFileSync(file, 'PLENUM_TEST_URL=from-file\n');
+  process.env.PLENUM_TEST_URL = 'already-set';
   loadEnvFile(file);
-  assert.equal(process.env.PLENUM_FEEDBACK_URL, 'already-set');
-  delete process.env.PLENUM_FEEDBACK_URL;
+  assert.equal(process.env.PLENUM_TEST_URL, 'already-set');
+  delete process.env.PLENUM_TEST_URL;
 });

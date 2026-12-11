@@ -39,17 +39,12 @@ import { getPrefs, setPrefs } from './prefs.mjs';
 import { getIdentity, setIdentity } from './git/identity.mjs';
 import * as creds from './git/credentials.mjs';
 import {
-  DEFAULT_FEEDBACK_URL,
   paintHighlight,
   writeFeedbackReport,
   collectFeedbackEnv,
-  sanitizeReporterEmail,
-  sendFeedbackReport,
   sendFeedbackViaGh,
-  ghFeedbackAvailable,
-  retryUnsentFeedback,
-  listUnsentFeedback,
-  sendCheckin,
+  openFeedbackInBrowser,
+  pruneFeedbackReports,
 } from './feedback.mjs';
 import { readBuildInfo } from './build-info.mjs';
 import { env as brandEnv } from './paths.mjs';
@@ -204,10 +199,7 @@ app.whenReady().then(async () => {
 
   // Sync favicon cache with the pref (clear stale data URLs when off).
   tabs.refreshFavicons(getPrefs(prefsDir()).tabFavicons !== false);
-
-  const flushFeedback = () => retryUnsentFeedback(prefsDir(), relayOpts()).catch(() => {});
-  flushFeedback();
-  setInterval(flushFeedback, 15 * 60 * 1000).unref();
+  pruneFeedbackReports(prefsDir());
 
   const openPath = brandEnv('OPEN');
   if (openPath && fs.existsSync(openPath)) {
@@ -436,45 +428,20 @@ ipcMain.handle('feedback.capture', async (_e, payload) => {
 ipcMain.handle('feedback.save', async (_e, payload) => {
   const comment = String(payload?.comment || '').trim();
   if (!comment) throw new Error('Add a comment.');
-  const reporterEmail = sanitizeReporterEmail(payload?.reporterEmail);
   const parsed = parseFeedbackTarget(payload?.target ?? null);
   const omitScreenshot = !!payload?.omitScreenshot;
-  let png = null;
-  if (!omitScreenshot) {
-    if (payload?.pngBase64) {
-      png = Buffer.from(String(payload.pngBase64), 'base64');
-    } else {
-      // Empty png is not enough — without omitScreenshot we still capture.
-      png = await captureFeedbackPng(parsed?.rect || null);
-    }
-  }
+  // Only the renderer's capture is redacted, so never take a fresh one here: this file can end up in a public issue.
+  if (!omitScreenshot && !payload?.pngBase64) throw new Error('Screenshot preview missing. Try again.');
+  const png = omitScreenshot ? null : Buffer.from(String(payload.pngBase64), 'base64');
   const env = feedbackEnvSnapshot();
   const dir = await writeFeedbackReport(prefsDir(), {
     comment,
     target: parsed?.label ? { label: parsed.label, rect: parsed.rect } : null,
-    reporterEmail,
     ...env,
-    repoPath: activePath(),
     omitScreenshot,
     png,
   });
   return { dir };
-});
-
-ipcMain.handle('feedback.checkin', (_e, payload) => sendCheckin(payload, feedbackEnvSnapshot(), {
-  endpoint: brandEnv('FEEDBACK_URL', DEFAULT_FEEDBACK_URL),
-  anonKey: brandEnv('SUPABASE_ANON_KEY'),
-}));
-
-const relayOpts = () => ({
-  endpoint: brandEnv('FEEDBACK_URL', DEFAULT_FEEDBACK_URL),
-  anonKey: brandEnv('SUPABASE_ANON_KEY'),
-});
-
-ipcMain.handle('feedback.queue', () => listUnsentFeedback(prefsDir()));
-ipcMain.handle('feedback.retry', async () => {
-  const sent = await retryUnsentFeedback(prefsDir(), relayOpts());
-  return { sent, left: listUnsentFeedback(prefsDir()).length };
 });
 
 function assertFeedbackDir(dir) {
@@ -498,30 +465,20 @@ function assertFeedbackDir(dir) {
   return reportDir;
 }
 
-ipcMain.handle('feedback.ghAvailable', () => ghFeedbackAvailable());
-
-ipcMain.handle('feedback.send', async (_e, dir) => {
-  const reportDir = assertFeedbackDir(dir);
-  const meta = await sendFeedbackReport(reportDir, relayOpts());
-  return {
-    dir: reportDir,
-    screenshot: meta.screenshot !== false,
-    issueUrl: meta.issueUrl,
-    issueNumber: meta.issueNumber,
-  };
+// Local lookup only (`gh config get`): signed in means Send files the issue as that user.
+ipcMain.handle('feedback.ghStatus', async () => {
+  const gh = await creds.ghStatus();
+  return { signedIn: gh.state === 'signed-in' || gh.state === 'wired', login: gh.login || '' };
 });
 
-ipcMain.handle('feedback.sendViaGh', async (_e, dir) => {
-  const reportDir = assertFeedbackDir(dir);
-  const meta = await sendFeedbackViaGh(reportDir);
-  return {
-    dir: reportDir,
-    screenshot: false,
-    issueUrl: meta.issueUrl,
-    issueNumber: meta.issueNumber,
-    via: 'gh',
-  };
-});
+ipcMain.handle('feedback.sendViaGh', (_e, dir) => sendFeedbackViaGh(assertFeedbackDir(dir), {
+  showItemInFolder: (p) => shell.showItemInFolder(p),
+}));
+
+ipcMain.handle('feedback.openInBrowser', (_e, dir) => openFeedbackInBrowser(assertFeedbackDir(dir), {
+  openExternal: (url) => shell.openExternal(url),
+  showItemInFolder: (p) => shell.showItemInFolder(p),
+}));
 
 ipcMain.handle('stats.get', (_e, root, scope) => {
   const repo = root || activePath();

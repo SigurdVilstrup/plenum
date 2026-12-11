@@ -2,11 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { createFeedbackIssueViaGh, ghFeedbackAvailable } from './github-feedback.mjs';
+import { createFeedbackIssueViaGh, feedbackIssueUrl } from './github-feedback.mjs';
 
 const require = createRequire(import.meta.url);
-
-export { ghFeedbackAvailable };
 
 // #5e6ad2 ≈ --primary; fill 25%, border stronger
 const HL_R = 0x5e;
@@ -15,16 +13,6 @@ const HL_B = 0xd2;
 const FILL_A = 0.25;
 const BORDER_A = 0.7;
 const BORDER_PX = 2;
-
-/**
- * Public relay (Supabase Edge Function). Packaged builds ship without `.env`,
- * so this is the endpoint they use; PLENUM_FEEDBACK_URL overrides it.
- */
-export const DEFAULT_FEEDBACK_URL =
-  'https://nditdrfcnglhyxlimxwu.supabase.co/functions/v1/submit-feedback';
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const MAX_EMAIL = 254;
 
 /** Blend lavender highlight into PNG. scaleX/Y map CSS rect → capture pixels. */
 export function paintHighlight(pngBuffer, rect, { scaleX = 1, scaleY = 1 } = {}) {
@@ -54,17 +42,6 @@ export function paintHighlight(pngBuffer, rect, { scaleX = 1, scaleY = 1 } = {})
   return nativeImage.createFromBitmap(bitmap, { width, height }).toPNG();
 }
 
-/** Reporter email or null. Throws on invalid non-empty input. */
-export function sanitizeReporterEmail(raw) {
-  if (raw == null || raw === false) return null;
-  const s = String(raw).trim().toLowerCase();
-  if (!s) return null;
-  if (s.length > MAX_EMAIL || /[\r\n\0]/.test(s) || !EMAIL_RE.test(s)) {
-    throw new Error('Invalid email.');
-  }
-  return s;
-}
-
 export function buildMeta(input) {
   const target = input.target
     ? {
@@ -77,9 +54,6 @@ export function buildMeta(input) {
         },
       }
     : null;
-  const reporterEmail = input.reporterEmail == null
-    ? null
-    : sanitizeReporterEmail(input.reporterEmail);
   const omitScreenshot = !!input.omitScreenshot;
   return {
     version: 2,
@@ -94,46 +68,8 @@ export function buildMeta(input) {
     locale: input.locale,
     screens: input.screens,
     windowSize: input.windowSize,
-    repoPath: input.repoPath ?? null,
-    reporterEmail,
     omitScreenshot,
-    status: input.status || 'pending',
-    issueUrl: input.issueUrl ?? null,
-    issueNumber: input.issueNumber ?? null,
-    sentAt: input.sentAt ?? null,
-    error: input.error ?? null,
   };
-}
-
-/** Safe env fields for the relay (never includes repoPath). */
-export function buildUploadEnv(meta) {
-  return {
-    appVersion: meta.appVersion,
-    platform: meta.platform,
-    arch: meta.arch,
-    osVersion: meta.osVersion,
-    electronVersion: meta.electronVersion,
-    locale: meta.locale,
-    screens: meta.screens,
-    windowSize: meta.windowSize,
-  };
-}
-
-export function buildUploadPayload(meta, pngBuffer) {
-  const payload = {
-    comment: meta.comment,
-    target: meta.target
-      ? { label: meta.target.label, rect: meta.target.rect }
-      : null,
-    reporterEmail: meta.reporterEmail || null,
-    env: buildUploadEnv(meta),
-  };
-  if (meta.omitScreenshot || !pngBuffer) {
-    payload.omitScreenshot = true;
-    return payload;
-  }
-  payload.pngBase64 = Buffer.from(pngBuffer).toString('base64');
-  return payload;
 }
 
 export function collectFeedbackEnv(deps) {
@@ -170,7 +106,6 @@ export async function writeFeedbackReport(baseDir, opts) {
     ...opts,
     omitScreenshot,
     createdAt: opts.createdAt || now,
-    status: 'pending',
   });
   fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta));
   if (!omitScreenshot && opts.png) {
@@ -186,197 +121,51 @@ export function readFeedbackReport(dir) {
   const png = meta.omitScreenshot || !fs.existsSync(pngPath)
     ? null
     : fs.readFileSync(pngPath);
-  return { meta, png, metaPath };
+  return { meta, png };
 }
 
-export function patchFeedbackMeta(dir, patch) {
-  const { meta, metaPath } = readFeedbackReport(dir);
-  const next = { ...meta, ...patch };
-  fs.writeFileSync(metaPath, JSON.stringify(next));
-  return next;
-}
-
-const SEND_LOCK_STALE_MS = 5 * 60 * 1000;
-
-/**
- * Claim a report for one sender. The startup/interval outbox flush (every Plenum process shares
- * the prefs dir) raced the Send button and filed the same note 2-6 times (#110-#115).
- */
-function claimReport(dir) {
-  const lock = path.join(dir, 'sending.lock');
-  try {
-    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-  } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
-    let age = 0;
-    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { /* sender just finished */ }
-    if (age < SEND_LOCK_STALE_MS) {
-      const busy = new Error('Report is already being sent');
-      busy.code = 'EBUSY';
-      throw busy;
-    }
-    fs.writeFileSync(lock, String(process.pid)); // stale: a sender died mid-post
+/** Keep a screenshot for the user to drag into the issue (Finder opens on it); otherwise drop the folder. */
+function revealOrDiscard(dir, showItemInFolder) {
+  const png = path.join(dir, 'window.png');
+  if (fs.existsSync(png)) {
+    showItemInFolder(png);
+    return true;
   }
-  return () => fs.rmSync(lock, { force: true });
-}
-
-export async function sendFeedbackReport(dir, opts = {}) {
-  if (!opts.endpoint) throw new Error('Feedback relay is not configured (PLENUM_FEEDBACK_URL).');
-  const release = claimReport(dir);
-  try {
-    return await postReport(dir, opts);
-  } finally {
-    release(); // no-op once a sent report's dir is gone
-  }
-}
-
-/** Create the public issue as the signed-in `gh` user; never hits the Plenum relay. */
-export async function sendFeedbackViaGh(dir, opts = {}) {
-  const release = claimReport(dir);
-  try {
-    const { meta } = readFeedbackReport(dir);
-    if (meta.status === 'sent') return meta;
-    const { issueUrl, issueNumber } = await createFeedbackIssueViaGh(meta, opts);
-    const sentMeta = patchFeedbackMeta(dir, {
-      status: 'sent',
-      issueUrl,
-      issueNumber,
-      sentAt: new Date().toISOString(),
-      screenshot: false,
-      via: 'gh',
-      error: null,
-    });
-    fs.rmSync(dir, { recursive: true, force: true });
-    return sentMeta;
-  } catch (e) {
-    try {
-      patchFeedbackMeta(dir, { status: 'failed', error: String(e.message || e) });
-    } catch { /* dir may be mid-delete */ }
-    throw e;
-  } finally {
-    release();
-  }
-}
-
-async function postReport(dir, { endpoint, anonKey, fetchImpl = fetch }) {
-  const { meta, png } = readFeedbackReport(dir);
-  if (meta.status === 'sent') return meta; // another process filed it while we waited
-  const payload = buildUploadPayload(meta, png);
-  const headers = { 'Content-Type': 'application/json' };
-  if (anonKey) {
-    headers.Authorization = `Bearer ${anonKey}`;
-    headers.apikey = anonKey;
-  }
-  const res = await fetchImpl(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-  let data = null;
-  try {
-    data = await res.json();
-  } catch {
-    data = null;
-  }
-  if (!res.ok) {
-    const err = (data && data.error) || `Submit failed (${res.status})`;
-    patchFeedbackMeta(dir, { status: 'failed', error: String(err) });
-    throw new Error(String(err));
-  }
-  const issueUrl = data?.issueUrl;
-  const issueNumber = data?.issueNumber;
-  if (!issueUrl || issueNumber == null) {
-    patchFeedbackMeta(dir, { status: 'failed', error: 'Relay returned no issue URL' });
-    throw new Error('Relay returned no issue URL');
-  }
-  const sentMeta = patchFeedbackMeta(dir, {
-    status: 'sent',
-    issueUrl: String(issueUrl),
-    issueNumber: Number(issueNumber),
-    sentAt: new Date().toISOString(),
-    screenshot: data?.screenshot !== false,
-    error: null,
-  });
-  // Filed: it's the relay's now. If the delete fails, the status:'sent' skip in the retry keeps it from resending.
   fs.rmSync(dir, { recursive: true, force: true });
-  return sentMeta;
+  return false;
 }
 
-const RETRY_MAX_AGE_MS = 14 * 24 * 3600 * 1000;
-
-/** #104 the local outbox, oldest first, for Settings. Text only - no screenshots or paths leave main. */
-export function listUnsentFeedback(baseDir) {
-  const root = path.resolve(baseDir, 'feedback');
-  let names;
-  try { names = fs.readdirSync(root).sort(); } catch { return []; }
-  const out = [];
-  for (const name of names) {
-    let meta;
-    try { meta = JSON.parse(fs.readFileSync(path.join(root, name, 'meta.json'), 'utf8')); } catch { continue; }
-    if (meta.status === 'sent') continue;
-    out.push({
-      id: name,
-      comment: String(meta.comment || '').slice(0, 200),
-      createdAt: meta.createdAt,
-      status: meta.status,
-      error: meta.error || null,
-      expired: Date.now() - Date.parse(meta.createdAt) > RETRY_MAX_AGE_MS,
-    });
+/** File the public issue as the signed-in `gh` user. */
+export async function sendFeedbackViaGh(dir, { showItemInFolder, ...ghOpts }) {
+  const { meta } = readFeedbackReport(dir);
+  let issue;
+  try {
+    issue = await createFeedbackIssueViaGh(meta, ghOpts);
+  } catch (e) {
+    fs.rmSync(dir, { recursive: true, force: true }); // the sheet keeps the draft and saves afresh
+    throw e;
   }
-  return out;
+  return { ...issue, via: 'gh', screenshot: revealOrDiscard(dir, showItemInFolder) };
 }
 
-/**
- * Local outbox: resend reports that never made it (relay down, offline). Oldest first,
- * stops at the first failure so an outage costs one request. Returns how many went out.
- * ponytail: a report the relay filed but whose reply was lost is filed twice; add a client id if it bites.
- */
-export async function retryUnsentFeedback(baseDir, opts = {}) {
+/** No `gh`: open a prefilled new-issue page in the user's browser. Plenum itself sends nothing. */
+export async function openFeedbackInBrowser(dir, { openExternal, showItemInFolder }) {
+  const { meta } = readFeedbackReport(dir);
+  await openExternal(feedbackIssueUrl(meta));
+  return { via: 'browser', screenshot: revealOrDiscard(dir, showItemInFolder) };
+}
+
+const KEEP_REPORTS_MS = 7 * 24 * 3600 * 1000;
+
+/** Report folders only exist so a screenshot can be dragged into an issue; clear old ones on launch. */
+export function pruneFeedbackReports(baseDir, now = Date.now()) {
   const root = path.resolve(baseDir, 'feedback');
   let names;
-  try { names = fs.readdirSync(root).sort(); } catch { return 0; }
-  let sent = 0;
+  try { names = fs.readdirSync(root); } catch { return; }
   for (const name of names) {
     const dir = path.join(root, name);
     try {
-      const { meta } = readFeedbackReport(dir);
-      if (meta.status === 'sent') continue;
-      if (Date.now() - Date.parse(meta.createdAt) > RETRY_MAX_AGE_MS) continue;
-      await sendFeedbackReport(dir, opts);
-      sent++;
-    } catch (e) {
-      if (e.code === 'ENOENT' || e.code === 'EBUSY' || e instanceof SyntaxError) continue; // not a report dir, or in flight
-      break;
-    }
-  }
-  return sent;
-}
-
-const CHECKIN_KINDS = ['update', 'checkin'];
-
-/** Rating + optional one-liner. No screenshot, no local folder: just the relay. */
-export async function sendCheckin(input, env, { endpoint, anonKey, fetchImpl = fetch } = {}) {
-  if (!endpoint) throw new Error('Feedback relay is not configured (PLENUM_FEEDBACK_URL).');
-  if (input?.rating !== 'up' && input?.rating !== 'down') throw new Error('Pick a rating.');
-  const context = CHECKIN_KINDS.includes(input.context) ? input.context : 'checkin';
-  const headers = { 'Content-Type': 'application/json' };
-  if (anonKey) {
-    headers.Authorization = `Bearer ${anonKey}`;
-    headers.apikey = anonKey;
-  }
-  const res = await fetchImpl(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      kind: 'checkin',
-      rating: input.rating,
-      context,
-      comment: String(input.comment || '').trim().slice(0, 500),
-      env: buildUploadEnv(env),
-    }),
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error((data && data.error) || `Submit failed (${res.status})`);
+      if (now - fs.statSync(dir).mtimeMs > KEEP_REPORTS_MS) fs.rmSync(dir, { recursive: true, force: true });
+    } catch { /* gone already */ }
   }
 }

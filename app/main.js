@@ -5937,22 +5937,9 @@ function openWarmSheet() {
   });
 }
 
-let feedbackDraft = { comment: '', target: null, credit: false, viaGh: false, includeScreenshot: true };
-
-/** Effective git email for optional feedback credit (local override, else global). */
-function feedbackCreditEmail() {
-  const id = state.identity;
-  if (!id) return '';
-  return String(id.local?.email || id.global?.email || '').trim();
-}
-
-async function ensureFeedbackIdentity() {
-  if (feedbackCreditEmail()) return feedbackCreditEmail();
-  try {
-    state.identity = await invoke('git.identity.get');
-  } catch { /* leave prior */ }
-  return feedbackCreditEmail();
-}
+let feedbackDraft = { comment: '', target: null, includeScreenshot: true };
+/** Last known `gh` sign-in, so the sheet opens on the right button; refreshed on every open. */
+let feedbackGh = { signedIn: false, login: '' };
 
 function stopFeedbackPick() {
   document.getElementById('feedback-pick-layer')?.remove();
@@ -6007,20 +5994,15 @@ function startFeedbackPick() {
     e.stopPropagation();
     const node = hitAt(e.clientX, e.clientY);
     stopFeedbackPick();
-    const creditSeed = {
-      credit: !!feedbackDraft.credit,
-      viaGh: !!feedbackDraft.viaGh,
-      includeScreenshot: feedbackDraft.includeScreenshot !== false,
-    };
+    const seed = { comment: feedbackDraft.comment, includeScreenshot: feedbackDraft.includeScreenshot !== false };
     if (!node) {
-      openFeedbackSheet({ comment: feedbackDraft.comment, target: feedbackDraft.target, ...creditSeed });
+      openFeedbackSheet({ ...seed, target: feedbackDraft.target });
       return;
     }
     const r = node.getBoundingClientRect();
     openFeedbackSheet({
-      comment: feedbackDraft.comment,
+      ...seed,
       target: { label: feedbackPickLabel(node), rect: { x: r.x, y: r.y, w: r.width, h: r.height } },
-      ...creditSeed,
     });
   });
 }
@@ -6144,9 +6126,8 @@ async function openFeedbackSheet(seed = {}) {
     ? `<span class="feedback-target-chip">${esc(target.label)}</span>`
     : `<span class="feedback-target-chip muted">No element selected</span>`;
   const previewSrc = includeScreenshot ? (seed.pngBase64 || feedbackPreviewPng) : null;
-  let email = state.identity?.global?.email || '';
-  let ghAvailable = Boolean(seed.viaGh);
-  let metaSettled = false;
+  // Set when gh was signed in but failed; this sheet stays on the browser path.
+  let ghFailed = !!seed.ghFailed;
   const previewBlock = includeScreenshot
     ? `<div class="feedback-preview">
         <span>Screenshot</span>
@@ -6159,7 +6140,7 @@ async function openFeedbackSheet(seed = {}) {
       </div>`
     : '';
   openSheet(`
-    <form class="modal feedback-modal" role="dialog" aria-labelledby="feedback-title" data-feedback-ignore data-via="${ghAvailable ? 'gh' : 'relay'}">
+    <form class="modal feedback-modal" role="dialog" aria-labelledby="feedback-title" data-feedback-ignore>
       <div class="eyebrow">${iconHTML('pencil-simple', 'sm')}Feedback</div>
       <h1 id="feedback-title">What’s broken?</h1>
       <label class="field">Comment<textarea name="comment" rows="6" required autofocus placeholder="What happened?">${esc(comment)}</textarea></label>
@@ -6171,7 +6152,6 @@ async function openFeedbackSheet(seed = {}) {
           ${target ? '<button class="btn" type="button" data-clear-target>Clear</button>' : ''}
         </div>
       </div>
-      <div data-feedback-credit-slot></div>
       <div class="feedback-shot">
         <label class="feedback-credit-row">
           <input type="checkbox" name="includeScreenshot" ${includeScreenshot ? 'checked' : ''} />
@@ -6179,60 +6159,41 @@ async function openFeedbackSheet(seed = {}) {
         </label>
       </div>
       ${previewBlock}
-      <p class="feedback-credit-hint" data-feedback-path-note>${ghAvailable
-        ? `Posts as you with your GitHub CLI (<code>gh</code>).${includeScreenshot ? ` The screenshot stays on ${MACHINE}.` : ''}`
-        : 'Checking GitHub CLI…'}</p>
-      <p class="feedback-warn">${iconHTML('warning-circle', 'sm')}<span>Opens a public GitHub issue on <code>SigurdVilstrup/plenum</code>. Your <code>repoPath</code> stays on ${MACHINE}.</span></p>
+      <p class="feedback-credit-hint" data-feedback-path-note></p>
+      <p class="feedback-warn">${iconHTML('warning-circle', 'sm')}<span>Becomes a public GitHub issue on <code>SigurdVilstrup/plenum</code>. Plenum has no server of its own.</span></p>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel <kbd>esc</kbd></button>
-        <button class="btn primary" type="submit" data-feedback-send>Send feedback <kbd>${MOD}↩</kbd></button>
+        <button class="btn primary" type="submit" data-feedback-send></button>
       </div>
     </form>`);
   const mySeq = sheetSeq;
   const form = el.sheetLayer.querySelector('form');
   const ta = form.querySelector('[name=comment]');
-  const creditSlot = form.querySelector('[data-feedback-credit-slot]');
   const pathNoteEl = form.querySelector('[data-feedback-path-note]');
   const shotToggle = form.querySelector('[name=includeScreenshot]');
   const sendBtn = form.querySelector('[data-feedback-send]');
-  const getCreditInput = () => form.querySelector('[name=credit]');
+  const wantsScreenshot = () => !!shotToggle?.checked;
+  const viaGh = () => feedbackGh.signedIn && !ghFailed;
+
+  const paintSendLabel = () => {
+    const kbd = document.createElement('kbd');
+    kbd.textContent = `${MOD}↩`;
+    sendBtn.replaceChildren(document.createTextNode(viaGh() ? 'Send feedback ' : 'Open on GitHub '), kbd);
+  };
 
   const renderMeta = () => {
     if (!form.isConnected || mySeq !== sheetSeq) return;
-    const sending = form.dataset.sending === '1';
-    const withShot = !!shotToggle?.checked;
-    form.dataset.via = ghAvailable ? 'gh' : 'relay';
-    if (ghAvailable) {
-      creditSlot.innerHTML = '';
-      pathNoteEl.innerHTML = `Posts as you with your GitHub CLI (<code>gh</code>).${withShot ? ` The screenshot stays on ${MACHINE}.` : ''}`;
-      pathNoteEl.hidden = false;
-    } else {
-      const creditOn = !!seed.credit && !!email;
-      const creditLabel = email
-        ? `<strong>Credit me</strong> (${esc(email)}). We may ask follow-up questions.`
-        : `<strong>Credit me</strong>. We may ask follow-up questions.`;
-      const creditHint = email
-        ? ''
-        : `<p class="feedback-credit-hint">Add an email in Settings → Accounts first.</p>`;
-      creditSlot.innerHTML = `<div class="feedback-credit">
-        <label class="feedback-credit-row">
-          <input type="checkbox" name="credit" ${creditOn ? 'checked' : ''} ${email && !sending ? '' : 'disabled'} />
-          <span>${creditLabel}</span>
-        </label>
-        ${creditHint}
-      </div>`;
-      pathNoteEl.textContent = '';
-      pathNoteEl.hidden = true;
-    }
+    const shot = wantsScreenshot();
+    form.dataset.via = viaGh() ? 'gh' : 'browser';
+    pathNoteEl.innerHTML = viaGh()
+      ? `Posts as ${feedbackGh.login ? `<strong>@${esc(feedbackGh.login)}</strong>` : 'you'} with your GitHub CLI (<code>gh</code>).${shot ? ' Finder then shows the screenshot so you can add it to the issue.' : ''}`
+      : `Opens a prefilled issue in your browser. Needs a GitHub account. Nothing is sent until you submit it there.${shot ? ' Finder shows the screenshot; drag it into the issue.' : ''}`;
+    paintSendLabel();
   };
+  renderMeta();
 
-  const metaPromise = Promise.all([
-    ensureFeedbackIdentity().catch(() => ''),
-    invoke('feedback.ghAvailable').catch(() => false),
-  ]).then(([idEmail, gh]) => {
-    email = idEmail || '';
-    ghAvailable = Boolean(gh);
-    metaSettled = true;
+  const ghPromise = invoke('feedback.ghStatus').catch(() => ({ signedIn: false, login: '' })).then((gh) => {
+    feedbackGh = gh;
     renderMeta();
   });
 
@@ -6242,28 +6203,11 @@ async function openFeedbackSheet(seed = {}) {
     if (ta.value) ta.setSelectionRange(ta.value.length, ta.value.length);
   };
 
-  const paintSendLabel = (busy) => {
-    sendBtn.replaceChildren();
-    sendBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
-    const kbd = document.createElement('kbd');
-    kbd.textContent = `${MOD}↩`;
-    sendBtn.append(document.createTextNode('Send feedback '), kbd);
-  };
-
   const setSendBusy = (on) => {
-    form.dataset.sending = on ? '1' : '';
     sendBtn.classList.toggle('busy', on);
-    sendBtn.disabled = on;
-    const credit = getCreditInput();
-    form.querySelectorAll('button, textarea, input').forEach((node) => {
-      if (node === sendBtn) return;
-      if (node === credit && !email) return;
-      node.disabled = on;
-    });
-    paintSendLabel(on);
+    sendBtn.setAttribute('aria-busy', on ? 'true' : 'false');
+    form.querySelectorAll('button, textarea, input').forEach((node) => { node.disabled = on; });
   };
-
-  const wantsScreenshot = () => !!shotToggle?.checked;
 
   const refreshPreview = async () => {
     if (!wantsScreenshot()) return;
@@ -6289,29 +6233,26 @@ async function openFeedbackSheet(seed = {}) {
     else feedbackPreviewPng = previewSrc;
   }
 
-  const toastSent = (sent, omittedShot) => {
-    const link = sent?.issueUrl
-      ? { url: sent.issueUrl, label: sent.issueNumber != null ? `#${sent.issueNumber}` : 'Open issue' }
-      : null;
-    if (sent?.via === 'gh') {
-      toast('Opened as a public GitHub issue. Thanks.', 'ok', { link });
-      return;
-    }
-    if (!omittedShot && sent?.screenshot === false) {
-      toast('Sent, but the screenshot didn’t upload. Thanks.', 'ok', { link });
-      return;
-    }
-    toast('Sent. Thanks.', 'ok', { link });
-  };
-
   const draftFromForm = () => ({
     comment: ta.value,
     target,
-    credit: !!getCreditInput()?.checked,
-    viaGh: ghAvailable,
     includeScreenshot: wantsScreenshot(),
     pngBase64: wantsScreenshot() ? feedbackPreviewPng : null,
+    ghFailed,
   });
+
+  const done = (res) => {
+    feedbackPreviewPng = null;
+    closeSheet();
+    stopFeedbackPick();
+    const shot = res.screenshot ? ' Finder shows the screenshot if you want to add it.' : '';
+    if (res.via === 'gh') {
+      const link = { url: res.issueUrl, label: res.issueNumber != null ? `#${res.issueNumber}` : 'Open issue' };
+      toast('Opened as a public GitHub issue. Thanks.', 'ok', { link, detail: shot.trim() || undefined });
+    } else {
+      toast('Finish the issue in your browser. Thanks.', 'ok', { detail: shot.trim() || undefined });
+    }
+  };
 
   const send = async () => {
     if (sendBtn.disabled) return;
@@ -6321,55 +6262,41 @@ async function openFeedbackSheet(seed = {}) {
       return;
     }
     setSendBusy(true);
-    if (!metaSettled) await metaPromise;
+    await ghPromise;
     if (!form.isConnected || mySeq !== sheetSeq) return;
-    const credit = getCreditInput();
-    const wantCredit = !ghAvailable && !!credit?.checked && !!email;
-    if (!ghAvailable && credit?.checked && !email) {
-      setSendBusy(false);
-      toast('Add an email in Settings → Accounts, or leave credit off.', 'bad');
-      return;
-    }
-    const useGh = form.dataset.via === 'gh';
     const omitScreenshot = !wantsScreenshot();
-    const draft = draftFromForm();
-    draft.comment = text;
-    draft.credit = wantCredit;
+    let dir;
     try {
       let pngBase64 = null;
-      if (!omitScreenshot) {
-        pngBase64 = feedbackPreviewPng;
-        if (!pngBase64) pngBase64 = await captureFeedbackPreview(target);
-      }
-      const { dir } = await invoke('feedback.save', {
+      if (!omitScreenshot) pngBase64 = feedbackPreviewPng || await captureFeedbackPreview(target);
+      ({ dir } = await invoke('feedback.save', {
         comment: text,
         target,
-        reporterEmail: wantCredit ? email : null,
         omitScreenshot,
-        // Never pass an empty png and rely on auto-capture when omit is set.
         ...(omitScreenshot ? {} : { pngBase64 }),
-      });
+      }));
+    } catch {
+      setSendBusy(false); // invoke toasted
+      if (!form.isConnected) openFeedbackSheet({ ...draftFromForm(), comment: text });
+      return;
+    }
+    if (viaGh()) {
       try {
-        const sent = await invoke(useGh ? 'feedback.sendViaGh' : 'feedback.send', dir);
-        feedbackPreviewPng = null;
-        closeSheet();
-        stopFeedbackPick();
-        toastSent(sent, omitScreenshot);
+        done(await api.invoke('feedback.sendViaGh', dir));
+        return;
       } catch (e) {
-        feedbackPreviewPng = null;
-        closeSheet();
-        stopFeedbackPick();
-        if (useGh) {
-          toast(e.message || 'Couldn’t create the GitHub issue. Check `gh auth status`.', 'bad');
-        } else {
-          // Saved locally; main retries unsent reports on launch and every 15 min.
-          toast('Couldn’t reach the feedback server. Saved, will retry automatically.', 'bad');
-        }
+        // Usually an expired gh login. Keep the draft and switch this sheet to the browser path.
+        ghFailed = true;
+        setSendBusy(false);
+        renderMeta();
+        toast('gh couldn’t file the issue. You can open it on GitHub instead.', 'bad', { detail: cleanIpcError(e) || null });
+        return;
       }
-    } catch (e) {
-      setSendBusy(false);
-      toast(e.message || 'Couldn’t save', 'bad');
-      if (!form.isConnected) openFeedbackSheet(draft);
+    }
+    try {
+      done(await invoke('feedback.openInBrowser', dir));
+    } catch {
+      setSendBusy(false); // invoke toasted
     }
   };
   form.addEventListener('submit', (e) => { e.preventDefault(); send(); });
@@ -9937,8 +9864,7 @@ const SETTINGS_PAGES = {
       </div>
       <div class="group-head">Feedback</div>
       <div class="list">
-        ${settingsRow('pencil-simple', 'Feedback prompts', '', 'A rare check-in, and Report on errors', switchHTML('feedbackPrompts', p.feedbackPrompts !== false, 'Feedback prompts'), 'After about a week, then roughly monthly, a sticky notification asks how Plenum is going when you have been idle. After an update it waits about half an hour, then asks on your next click or key — not out of the blue. Good does not file a check-in; it may ask for a GitHub star once. Not great opens a short note that sends to GitHub. Stays until you answer or dismiss. Off also hides the Report link on errors. Feedback in the palette always works.')}
-        <div data-feedback-queue style="display: contents"></div>
+        ${settingsRow('pencil-simple', 'Feedback prompts', '', 'A rare check-in, and Report on errors', switchHTML('feedbackPrompts', p.feedbackPrompts !== false, 'Feedback prompts'), 'After about a week, then roughly monthly, a sticky notification asks how Plenum is going when you have been idle. After an update it waits about half an hour, then asks on your next click or key — not out of the blue. Your answer is not sent anywhere. Good may ask for a GitHub star once. Not great opens Feedback, which becomes a GitHub issue only if you file it. Stays until you answer or dismiss. Off also hides the Report link on errors. Feedback in the palette always works.')}
       </div>
 `;
   },
@@ -13718,7 +13644,6 @@ function renderSettings() {
   if (page === 'setup') bindSetup(el.settingsBody);
   if (page === 'general') {
     bindLaneRunStrip(el.settingsBody);
-    paintFeedbackQueue(el.settingsBody.querySelector('[data-feedback-queue]'));
   }
   bindPrefs(el.settingsBody);
   bindUpdateAct(el.settingsBody);
@@ -13729,36 +13654,6 @@ function renderSettings() {
   el.settingsNav.querySelectorAll('[data-page]').forEach((b) =>
     b.addEventListener('click', () => openSettings(b.dataset.page)));
   layout.remountRails();
-}
-
-/** #104 unsent feedback (the local outbox main retries on launch and every 15 min). */
-async function paintFeedbackQueue(box) {
-  if (!box) return;
-  let items = [];
-  try { items = await invoke('feedback.queue'); } catch { return; }
-  if (!box.isConnected) return;
-  const when = (iso) => { const d = new Date(iso); return Number.isNaN(+d) ? '' : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
-  const live = items.filter((x) => !x.expired).length;
-  const head = settingsRow('stack', 'Unsent reports', '', items.length
-    ? `${items.length} waiting${live < items.length ? ` · ${items.length - live} too old to resend` : ''}`
-    : 'Nothing waiting. Everything you sent reached us.',
-  live ? `<button class="btn" type="button" data-feedback-retry>${iconHTML('arrows-clockwise', 'sm')}Send now</button>` : '',
-  'Reports that could not reach the server stay on this Mac and retry on launch and every 15 minutes, for up to 14 days.');
-  const rows = items.map((x) => `<div class="list-row compact feedback-queue-row" title="${esc(x.error || '')}">
-      ${iconHTML(x.expired ? 'clock' : x.status === 'failed' ? 'warning-circle' : 'circle-dashed', 'sm')}
-      <div class="name">${esc(x.comment.split('\n')[0] || '(no text)')}<small>${esc(when(x.createdAt))}${x.expired ? ' · too old to resend' : x.error ? ` · ${esc(x.error)}` : ''}</small></div>
-    </div>`).join('');
-  box.innerHTML = head + rows;
-  box.querySelector('[data-feedback-retry]')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    btn.classList.add('busy');
-    btn.disabled = true;
-    try {
-      const { sent, left } = await invoke('feedback.retry');
-      toast(sent ? `Sent ${sent} report${sent === 1 ? '' : 's'}${left ? `, ${left} still waiting` : ''}.` : 'Still can’t reach the feedback server.', sent ? 'ok' : 'bad');
-    } catch { /* toasted */ }
-    paintFeedbackQueue(box);
-  });
 }
 
 /**
@@ -14037,8 +13932,6 @@ document.addEventListener('keydown', (e) => {
       openFeedbackSheet({
         comment: feedbackDraft.comment,
         target: feedbackDraft.target,
-        credit: !!feedbackDraft.credit,
-        viaGh: !!feedbackDraft.viaGh,
         includeScreenshot: feedbackDraft.includeScreenshot !== false,
       });
       return;
@@ -15108,42 +15001,6 @@ function morphToStarAsk(note) {
   ]);
 }
 
-function morphToDownAsk(note, kind) {
-  if (!note?.isConnected) return;
-  note.querySelectorAll('.toast-x').forEach((b) => { b.disabled = false; });
-  growToastNote(note, () => {
-    setToastCopy(note, 'Sorry about that. What’s off?', 'Sends to GitHub — stays until you send or dismiss');
-    clearToastActs(note);
-    const body = note.querySelector('.toast-body');
-    const compose = document.createElement('div');
-    compose.className = 'toast-compose';
-    compose.innerHTML = `<textarea maxlength="500" rows="3" placeholder="What’s not working?" aria-label="What’s not working" data-comment></textarea>
-      <div class="toast-compose-foot"><span class="toast-compose-hint">${esc(MOD)}↩</span><button class="btn primary" type="button" data-send>Send</button></div>`;
-    body.append(compose);
-  });
-  const input = note.querySelector('[data-comment]');
-  const sendBtn = note.querySelector('[data-send]');
-  const send = async () => {
-    if (!sendBtn || sendBtn.disabled) return;
-    sendBtn.disabled = true;
-    try {
-      await invoke('feedback.checkin', { rating: 'down', context: kind, comment: input?.value || '' });
-      dismissToastNote(note, 'action');
-      toast('Thanks.', 'ok', { detail: 'Sent to GitHub' });
-    } catch {
-      sendBtn.disabled = false; /* invoke already toasted */
-    }
-  };
-  sendBtn?.addEventListener('click', send);
-  input?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      send();
-    }
-  });
-  input?.focus();
-}
-
 async function onFeedbackGood(note) {
   if (!note?.isConnected) return;
   // Leave × usable while we check star status (can take a few seconds).
@@ -15187,8 +15044,7 @@ function showFeedbackPrompt(kind) {
       },
       {
         label: 'Not great',
-        keep: true,
-        run: (note) => { morphToDownAsk(note, kind); },
+        run: () => { openFeedbackSheet(); },
       },
       {
         label: 'Stop asking',

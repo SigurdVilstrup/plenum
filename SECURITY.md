@@ -10,9 +10,14 @@ Please do **not** file ordinary public issues for undisclosed vulnerabilities, a
 
 Plenum is a local Mac desktop app. It runs git and lane processes on your machine. Packaged builds pull updates from the public feed at `https://plenum.sh/updates/`.
 
-## Feedback relay
+## Feedback
 
-When the GitHub CLI (`gh`) is available, in-app feedback creates the public issue as that signed-in user and does not use the relay. Otherwise it posts to a public Supabase Edge Function (see `.env.example`). That endpoint is intentionally reachable without a user JWT; treat anything you type in feedback as potentially visible to maintainers via GitHub issues. Do not paste credentials or private keys into feedback.
+Plenum has no feedback server. In-app feedback becomes a public GitHub issue on `SigurdVilstrup/plenum`, filed one of two ways:
+
+- If the GitHub CLI (`gh`) is signed in, Plenum runs `gh api` as that user.
+- Otherwise, Plenum opens a prefilled new-issue page in your browser, and nothing is sent until you submit it there.
+
+The issue holds your comment, the label of the element you pointed at, and app version, OS, architecture, Electron version, locale and window size. A screenshot is never uploaded. It stays in `~/.plenum/feedback/` for you to attach by hand, and Plenum deletes it after a week. Do not paste credentials or private keys into feedback.
 
 ## Local secrets
 

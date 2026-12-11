@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {
   buildFeedbackIssueBody,
   feedbackIssueTitle,
-  ghFeedbackAvailable,
+  feedbackIssueUrl,
   createFeedbackIssueViaGh,
 } from './github-feedback.mjs';
 
@@ -18,7 +18,6 @@ test('buildFeedbackIssueBody includes env and via-gh note', () => {
   const body = buildFeedbackIssueBody({
     comment: 'Toast has no link',
     target: { label: 'Send feedback' },
-    reporterEmail: 'a@b.com',
     appVersion: '0.2.14',
     platform: 'darwin',
     osVersion: '25.0',
@@ -29,9 +28,7 @@ test('buildFeedbackIssueBody includes env and via-gh note', () => {
   }, { viaGh: true });
   assert.match(body, /Toast has no link/);
   assert.match(body, /\*\*Target:\*\* Send feedback/);
-  assert.match(body, /\*\*Reported by\*\* a@b\.com/);
   assert.match(body, /App: 0\.2\.14/);
-  assert.match(body, /Screenshot stayed on this computer/);
   assert.match(body, /via `gh`/);
 });
 
@@ -61,17 +58,13 @@ test('createFeedbackIssueViaGh resolves GitHub CLI under Program Files on Window
   assert.equal(out.issueNumber, 152);
 });
 
-test('ghFeedbackAvailable is false when no bins exist', async () => {
-  assert.equal(await ghFeedbackAvailable({ bins: [], existsSync: () => false }), false);
-});
-
-test('ghFeedbackAvailable is true via Homebrew when PATH lacks gh (#130)', async () => {
-  assert.equal(await ghFeedbackAvailable({
-    home: '/Users/me',
-    pathEnv: '/usr/bin:/bin',
-    platform: 'darwin',
-    existsSync: (p) => p === '/opt/homebrew/bin/gh',
-  }), true);
+test('feedbackIssueUrl stays under GitHub’s URL limit for long non-ASCII notes', () => {
+  const short = new URL(feedbackIssueUrl({ comment: 'Diff is blank', appVersion: '1.0.0' }));
+  assert.equal(short.searchParams.get('labels'), 'feedback');
+  assert.match(short.searchParams.get('body'), /^Diff is blank\n[\s\S]*App: 1\.0\.0/);
+  const url = feedbackIssueUrl({ comment: 'ø'.repeat(6000) });
+  assert.ok(url.length <= 8000, `url is ${url.length}`);
+  assert.match(new URL(url).searchParams.get('body'), /… \(truncated\)/);
 });
 
 test('createFeedbackIssueViaGh posts via gh api and returns the issue', async () => {

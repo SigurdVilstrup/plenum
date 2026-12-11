@@ -1975,13 +1975,6 @@ html.is-hidden *::after {
   color: var(--ink-tertiary);
 }
 
-.feedback-credit {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0 0 14px;
-}
-
 .feedback-credit-row {
   display: flex;
   align-items: flex-start;
