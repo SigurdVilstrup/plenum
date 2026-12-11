@@ -198,7 +198,7 @@ ports:
 
 Every lane run receives `PLENUM_LANE`, `PLENUM_OFFSET`, `PLENUM_SLOTS` (when `ports.slots` is set), plus `PLENUM_PORT_<NAME>` and `PLENUM_URL_<NAME>` for each exposed port. Use `ports.host` for a recipe-wide default hostname, `ports.slots` to cap total slots (useful for OAuth redirect allowlists), and `prereq` for one-time per-machine non-interactive prerequisites.
 
-For test/dev credentials, list key names under `env.from` in `.plenum/lane.yaml` and store their values encrypted on your machine in **Settings → Secrets**. Plenum injects declared keys into lane, test, resource, and shared processes at spawn time without writing `.env` files. Agents can read those values via MCP `secrets.get` only when **Settings → Agents → Expose secret values to agents** is Allow (default Never) and that key has **Agents can read** turned on in Settings → Secrets (off by default).
+For test/dev credentials, list key names under `env.from` in `.plenum/lane.yaml` and store their values encrypted on your machine in **Settings → Secrets**. Plenum injects declared keys into lane, test, resource, and shared processes at spawn time without writing `.env` files. Agents use them by name through `lane.exec` / `lane.test` / `lane.up`, and Plenum's logs, test output and MCP results show `[secret:NAME]` instead of the value. Settings → Secrets lists what an agent can still get at (copied `.env` files, the environment of a running lane). Agents can read raw values via MCP `secrets.get` only when **Settings → Agents → Expose secret values to agents** is Allow (default Never) and that key has **Agents can read** turned on in Settings → Secrets (off by default).
 
 ### Resources
 
@@ -280,6 +280,7 @@ When the resources are valid, Start runs them instead of `run`. If the block is 
 | `lane.create` | Create a new lane |
 | `lane.up` / `lane.down` | Start or stop a lane's runner (`lane.up` takes `resources: ["web"]` to run only those) |
 | `lane.test` | Run the lane's `test` command |
+| `lane.exec` | Run a one-off command in the lane with its env and secrets injected; output shows `[secret:NAME]` instead of values |
 | `lane.status` | Compact board summary (`detail: true` for commits, branches, and dirty files); with `resources`, each running lane lists its `resources` and `instances` lists who runs what; `usage: true` adds memory and CPU per lane: what Plenum started, other processes working in the lane folder (consoles, servers an agent ran), and Docker containers tied to the lane |
 | `lane.logs` | Tail a lane's run log |
 | `lane.remove` | Remove a lane |
@@ -300,6 +301,7 @@ plenum up <lane> --with web    # run only these resources, borrow the rest
 plenum status --json [path]
 plenum usage [path]            # memory and CPU per lane, and where it comes from
 plenum test <lane> [path]
+plenum exec <lane> -- 'curl -u "$API_USER:$API_PASS" …'   # secrets injected, output redacted
 plenum verify --lanes 0,1 [path]
 plenum ports [lane] --write file.js --format js [path]
 plenum origins --format entra [path]

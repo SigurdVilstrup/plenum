@@ -19,6 +19,7 @@ import {
   waitUntilLaneReady,
 } from './supervisor.mjs';
 import { findGitBash, missingGitBashError } from './shell.mjs';
+import { makeRedactor, redactorFromEnv } from './redact.mjs';
 
 const RING_BYTES = 256 * 1024;
 const require = createRequire(import.meta.url);
@@ -107,7 +108,7 @@ function shellSpec(file) {
 }
 
 class Session {
-  constructor({ top, lanePath, laneIndex, pty, logFile, shellName, mode = 'run', onCommandExit = null }) {
+  constructor({ top, lanePath, laneIndex, pty, logFile, shellName, mode = 'run', onCommandExit = null, redact = (t) => t }) {
     this.top = canonicalPath(top);
     this.lanePath = lanePath;
     this.laneIndex = laneIndex;
@@ -115,6 +116,8 @@ class Session {
     this.shellName = shellName;
     this.mode = mode;
     this.onCommandExit = onCommandExit;
+    // The run log is what agents read (lane.logs, cat), so it is redacted; the live terminal stays raw for the user.
+    this.redact = redact;
     this.ring = '';
     /** Total chars ever produced; `attach` hands out an offset so replay and live chunks never overlap. */
     this.offset = 0;
@@ -178,7 +181,7 @@ class Session {
       this.lineBuf = this.lineBuf.slice(nl + 1);
       line = line.slice(line.lastIndexOf('\r') + 1);
       line = stripAnsi(line);
-      try { this.log.write(`${stamp()} ${line}\n`); } catch { /* log gone */ }
+      try { this.log.write(`${stamp()} ${this.redact(line)}\n`); } catch { /* log gone */ }
     }
   }
 
@@ -266,6 +269,7 @@ async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
     shellName: path.basename(shell.file).replace(/\.exe$/i, ''),
     mode: 'run',
     onCommandExit: (code) => reg?.commandExited?.(code),
+    redact: makeRedactor(prep.secrets),
   });
   carryScrollback(key, old, session);
   session.command = displayCommand || command;
@@ -351,7 +355,7 @@ async function startSession(canonRoot, laneOrPath, lanePath, key, pty, opts) {
 /**
  * Run a lane's one-shot `setup` command in a live interactive terminal.
  */
-export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, shell: shellOpt, onReady } = {}) {
+export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, shell: shellOpt, onReady, secretNames = [] } = {}) {
   const pty = loadPty();
   if (!pty) throw Object.assign(new Error(`Terminal unavailable: ${ptyError?.message || 'node-pty failed to load'}`), { code: 'NO_PTY' });
   if (process.platform === 'win32' && !findGitBash()) throw missingGitBashError();
@@ -387,6 +391,7 @@ export async function runSetup(root, laneIndex, { cwd, env, command, shellPath, 
     logFile,
     shellName: path.basename(shell.file).replace(/\.exe$/i, ''),
     mode: 'setup',
+    redact: redactorFromEnv(env, secretNames),
   });
   session.command = command;
   sessions.set(key, session);

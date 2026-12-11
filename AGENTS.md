@@ -64,9 +64,9 @@ The desktop app writes `~/.plenum/bin/plenum` on launch. Any MCP client can use:
 }
 ```
 
-Tools: `repo.doctor`, `lane.create`, `lane.up`, `lane.down`, `lane.test`, `lane.status`, `lane.remove`, `secrets.get`, `manifest.reference`. Defaults (Settings → Agents → What agents may do) allow start/stop/test/create; remove is Allow; writing `.plenum/lane.yaml` is Never; exposing secret values (`secrets.get`) is Never. Agents never get `force`, and only write a manifest in a repo that has none. After `repo.doctor`, always read and follow `agentPrompt` — writing the recipe does not wire the app.
+Tools: `repo.doctor`, `lane.create`, `lane.up`, `lane.down`, `lane.test`, `lane.exec`, `lane.status`, `lane.remove`, `secrets.get`, `manifest.reference`. Defaults (Settings → Agents → What agents may do) allow start/stop/test/create; remove is Allow; writing `.plenum/lane.yaml` is Never; exposing secret values (`secrets.get`) is Never. Agents never get `force`, and only write a manifest in a repo that has none. After `repo.doctor`, always read and follow `agentPrompt` — writing the recipe does not wire the app.
 
-Secrets: `env.copy` copies existing files from Protected into a lane on create/repair; `env.from` lists key names only — values live in Settings → Secrets and are injected into process env on Start/Test (not written as `.env`). Prefer injection via `lane.up` / `lane.test`. MCP `secrets.get` returns declared values only when Expose secret values to agents is Allow **and** that key has Agents can read on in Settings → Secrets (off by default); never echo them. See `agentPrompt` / `manifest.reference`.
+Secrets: `env.copy` copies existing files from Protected into a lane on create/repair; `env.from` lists key names only — values live in Settings → Secrets and are injected into process env on Start/Test/exec (not written as `.env`). Use them by name through `lane.exec` / `lane.test` / `lane.up`; Plenum output shows `[secret:NAME]` instead of values. MCP `secrets.get` returns declared values only when Expose secret values to agents is Allow **and** that key has Agents can read on in Settings → Secrets (off by default); never echo them. See `agentPrompt` / `manifest.reference`.
 
 ## Skills
 

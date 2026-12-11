@@ -3,13 +3,16 @@
  * Prefix each stdout/stderr line with a local HH:mm:ss stamp and append to a log file.
  * Spawned as the supervised process so logging survives CLI `up` exit.
  *
- * Usage: node log-tee.mjs <logPath> <shell-command>
+ * Usage: node log-tee.mjs <logPath> <shell-command> [SECRET_NAME,…]
+ * Values of the named env vars are written as `[secret:NAME]`.
  */
 import fs from 'node:fs';
 import { spawnShellAsync } from './shell.mjs';
+import { redactorFromEnv } from './redact.mjs';
 
 const logPath = process.argv[2];
 const command = process.argv[3];
+const redact = redactorFromEnv(process.env, String(process.argv[4] || '').split(',').filter(Boolean));
 if (!logPath || command == null || command === '') {
   process.stderr.write('usage: log-tee <logPath> <shell-command>\n');
   process.exit(2);
@@ -35,12 +38,12 @@ function attach(stream) {
     while ((nl = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, nl);
       buf = buf.slice(nl + 1);
-      out.write(`${stamp()} ${line}\n`);
+      out.write(`${stamp()} ${redact(line)}\n`);
     }
   });
   stream.on('end', () => {
     if (buf) {
-      out.write(`${stamp()} ${buf}\n`);
+      out.write(`${stamp()} ${redact(buf)}\n`);
       buf = '';
     }
   });

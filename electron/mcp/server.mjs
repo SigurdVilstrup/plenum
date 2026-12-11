@@ -9,11 +9,13 @@ import fs from 'node:fs';
 import { manifestPath } from '../paths.mjs';
 import { doctor, acceptManifest } from '../lane/doctor.mjs';
 import { loadManifest, manifestReference } from '../lane/manifest.mjs';
-import { getMap, listAgentKeys, validateSecretKey } from '../lane/secrets.mjs';
+import { getMap, listAgentKeys, listKeys, secretsFilePath, validateSecretKey } from '../lane/secrets.mjs';
+import { makeRedactor, redactDeep } from '../lane/redact.mjs';
 import {
   up,
   down,
   test as runTest,
+  exec as runExec,
   readLogs,
   sharedStatus,
   sharedUp,
@@ -35,6 +37,14 @@ import { refusal } from '../agents/gate.mjs';
 
 const PROTOCOL = '2024-11-05';
 const SERVER_INFO = { name: 'plenum', version: '0.1.0' };
+
+/** Sent on initialize; clients show it to the model alongside the tool list. */
+export const INSTRUCTIONS = [
+  'Plenum runs this repo\'s lanes (git worktrees) and holds its secrets.',
+  'Secrets: passwords, API keys and test logins live encrypted in Plenum (Settings → Secrets), listed by name under env.from in .plenum/lane.yaml. The way to use one is through Plenum: refer to it by its env var name inside a command Plenum runs, with lane.exec (any one-off command, e.g. a Playwright login test or `curl -u "$API_USER:$API_PASS" …`), lane.test or lane.up. Plenum puts the value in that process\'s environment, and everything Plenum returns shows [secret:NAME] instead of the value.',
+  'Never ask the user to paste a secret into chat, never write a value into a file or commit, and don\'t read .env files or process environments to find one. If a name is missing, ask the user to add it in Plenum → Settings → Secrets.',
+  'secrets.get returns raw values only when the user has turned that on for a key. It is a last resort for when a value must be typed by hand; prefer lane.exec.',
+].join('\n\n');
 
 const TOOLS = [
   {
@@ -64,7 +74,7 @@ const TOOLS = [
   },
   {
     name: 'lane.up',
-    description: 'Start the lane run command under the supervisor. Injects env.from secrets from Settings → Secrets into the process env (values never returned here). When lane.yaml declares resources, pass resources to pick the ones this lane runs itself (the rest are borrowed from a running instance); omit it to use the lane\'s saved choice, or all of them the first time. The result can carry warnings ({ code, message }) while the lane still runs: switch-failed (a changed set could not be applied; the lane keeps running as before) and resources-invalid (the resources block is invalid, so the run command started instead). lane.status lists them per lane.',
+    description: 'Start the lane run command under the supervisor. Injects env.from secrets from Settings → Secrets into the process env; the run log shows [secret:NAME] instead of values. When lane.yaml declares resources, pass resources to pick the ones this lane runs itself (the rest are borrowed from a running instance); omit it to use the lane\'s saved choice, or all of them the first time. The result can carry warnings ({ code, message }) while the lane still runs: switch-failed (a changed set could not be applied; the lane keeps running as before) and resources-invalid (the resources block is invalid, so the run command started instead). lane.status lists them per lane.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -91,7 +101,7 @@ const TOOLS = [
   },
   {
     name: 'lane.test',
-    description: 'Run the lane test command. Injects env.from secrets from Settings → Secrets into the process env (values never returned here).',
+    description: 'Run the lane test command. Injects env.from secrets from Settings → Secrets into the process env; output shows [secret:NAME] instead of values.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -99,6 +109,20 @@ const TOOLS = [
         path: { type: 'string', description: 'Repo root (default: cwd)' },
       },
       required: ['lane'],
+    },
+  },
+  {
+    name: 'lane.exec',
+    description: 'The way to use a secret without seeing it. Run a one-off shell command in the lane folder with the lane\'s env (ports, URLs) and its env.from secrets injected. Refer to secrets by env var name and let the shell expand them, e.g. `npx playwright test e2e/login.spec.ts` (reading process.env.TEST_PASSWORD) or `curl -u "$API_USER:$API_PASS" "$API_URL/me"`. Returns { ok, code, log } with the last 50 output lines, secret values shown as [secret:NAME]. Output is hidden by matching values, so don\'t print a value on purpose (encoded or split) — that defeats it. Not recorded as a test run.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lane: { type: ['integer', 'string'], description: 'Lane index' },
+        command: { type: 'string', description: 'Shell command (bash on macOS/Linux, Git Bash on Windows)' },
+        timeoutSec: { type: 'integer', description: 'Kill after this many seconds (default and max: 600)' },
+        path: { type: 'string', description: 'Repo root (default: cwd)' },
+      },
+      required: ['lane', 'command'],
     },
   },
   {
@@ -177,7 +201,7 @@ const TOOLS = [
   {
     name: 'secrets.get',
     description:
-      'Return env.from secret values from Settings → Secrets for interactive testing (e.g. sign-in). Requires Settings → Agents → Expose secret values to agents = Allow (default Never), and Agents can read turned on for each key in Settings → Secrets (default off). Pass explicit key or keys listed in this repo\'s env.from — never returns undeclared keys or a bulk dump. Do not echo values in chat, logs, or commits; prefer lane.up / lane.test process injection when that is enough.',
+      'Last resort: return raw env.from secret values, for when a value must be typed by hand. Prefer lane.exec, which uses the value without showing it to you. Requires Settings → Agents → Expose secret values to agents = Allow (default Never), and Agents can read turned on for each key in Settings → Secrets (default off). Pass explicit key or keys listed in this repo\'s env.from — never returns undeclared keys or a bulk dump. Do not echo values in chat, logs, or commits; prefer lane.up / lane.test process injection when that is enough.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -189,7 +213,7 @@ const TOOLS = [
   },
   {
     name: 'manifest.reference',
-    description: 'Return the authoritative .plenum/lane.yaml schema (including env.copy vs env.from secrets), supported YAML subset, template helpers, and auto-exported PLENUM_* env variables for this Plenum version. Does not include secret values; use secrets.get when Agents → Expose secret values is Allow.',
+    description: 'Return the authoritative .plenum/lane.yaml schema (including env.copy vs env.from secrets), supported YAML subset, template helpers, and auto-exported PLENUM_* env variables for this Plenum version. Does not include secret values: use secrets by name through lane.exec / lane.test / lane.up.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -369,6 +393,11 @@ export async function callTool(name, args = {}) {
     }
     case 'lane.test':
       return textResult(await runTest(repoPath(args.path), laneIndex(args.lane)));
+    case 'lane.exec': {
+      const sec = args.timeoutSec == null ? 600 : Number(args.timeoutSec);
+      if (!Number.isFinite(sec) || sec <= 0) throw new Error('timeoutSec must be a positive number');
+      return textResult(await runExec(repoPath(args.path), laneIndex(args.lane), args.command, { timeoutMs: Math.min(sec, 600) * 1000 }));
+    }
     case 'lane.status': {
       const board = await loadBoard(repoPath(args.path), args.detail ? undefined : { tier: 'local' });
       const usage = args.usage ? laneUsageSummary(await sampleUsage(board.root)) : null;
@@ -425,6 +454,55 @@ export async function callTool(name, args = {}) {
   }
 }
 
+const redactors = new Map(); // secrets file -> { stamp, redact }
+
+/**
+ * Redactor for every stored secret of the repo at `args.path` (lane worktrees resolve to Protected).
+ * Best-effort: with no store, or a locked keychain, nothing is hidden. Lanes can't get values then either.
+ */
+export async function redactorFor(args) {
+  const none = (t) => t;
+  try {
+    const top = await resolveSecretsRoot(repoPath(args?.path));
+    const file = secretsFilePath(top);
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    if (!st) return none;
+    // Every save is an atomic rename, so a new inode means new values.
+    const stamp = `${st.ino}:${st.mtimeMs}`;
+    const hit = redactors.get(file);
+    if (hit?.stamp === stamp && !(hit.failedAt && Date.now() - hit.failedAt > 30_000)) return hit.redact;
+    const keys = await listKeys(top);
+    if (!keys.length) {
+      redactors.set(file, { stamp, redact: none });
+      return none;
+    }
+    try {
+      const redact = makeRedactor(await getMap(top, keys));
+      redactors.set(file, { stamp, redact });
+      return redact;
+    } catch {
+      // Locked keychain: lanes can't get values either. Ask again in 30 s, not on every call.
+      redactors.set(file, { stamp, redact: none, failedAt: Date.now() });
+      return none;
+    }
+  } catch {
+    return none;
+  }
+}
+
+/** Run a tool; every result and error except secrets.get leaves with values as [secret:NAME]. */
+async function callToolRedacted(name, args) {
+  if (name === 'secrets.get') return callTool(name, args);
+  let result;
+  try {
+    result = await callTool(name, args);
+  } catch (err) {
+    const redact = await redactorFor(args);
+    throw new Error(redact(err?.message || String(err)));
+  }
+  return redactDeep(result, await redactorFor(args));
+}
+
 /** Handle one JSON-RPC request object. Returns response or null for notifications. */
 export async function handleMessage(msg) {
   if (!msg || typeof msg !== 'object') return null;
@@ -442,6 +520,7 @@ export async function handleMessage(msg) {
           protocolVersion: PROTOCOL,
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
+          instructions: INSTRUCTIONS,
         },
       };
     }
@@ -452,7 +531,7 @@ export async function handleMessage(msg) {
       const name = params?.name;
       const args = params?.arguments ?? {};
       try {
-        const result = await callTool(name, args);
+        const result = await callToolRedacted(name, args);
         return { jsonrpc: '2.0', id, result };
       } catch (err) {
         return { jsonrpc: '2.0', id, result: errorResult(err) };

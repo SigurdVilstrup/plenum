@@ -189,7 +189,7 @@ async function prepareWorktreeEnvAndSetup({
   if (manifest.prereq && !isPrereqDone(primaryPath, manifest.prereq)) {
     const prereqCmd = renderTemplate(String(manifest.prereq), ctxVars);
     if (runSetupHook) {
-      await runSetupHook(prereqCmd, worktreePath, env, { root: primaryPath, laneIndex, label });
+      await runSetupHook(prereqCmd, worktreePath, env, { root: primaryPath, laneIndex, label, secretNames: Object.keys(secrets) });
     } else {
       onProgress?.('Running prerequisite…');
       await runSetup(prereqCmd, worktreePath, env, 'prereq');
@@ -199,7 +199,7 @@ async function prepareWorktreeEnvAndSetup({
   if (manifest.setup) {
     const setupCmd = renderTemplate(String(manifest.setup), ctxVars);
     if (runSetupHook) {
-      await runSetupHook(setupCmd, worktreePath, env, { root: primaryPath, laneIndex, label });
+      await runSetupHook(setupCmd, worktreePath, env, { root: primaryPath, laneIndex, label, secretNames: Object.keys(secrets) });
     } else {
       onProgress?.('Running setup…');
       await runSetup(setupCmd, worktreePath, env, 'setup');

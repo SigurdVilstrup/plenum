@@ -20,6 +20,7 @@ import {
   validateResources,
 } from './manifest.mjs';
 import { readAvailableSecrets, resolveManifestSecrets } from './secrets.mjs';
+import { makeRedactor } from './redact.mjs';
 import { dependentsOf, desiredState, diffState } from './resource-plan.mjs';
 import { applyMigrations, driftError, listPendingMigrations, usesSharedData } from './drift.mjs';
 import { assertPortsFree, checkAllReady, isPortFree, waitForReady } from './probes.mjs';
@@ -1674,7 +1675,7 @@ export async function sharedUp(root, { restart = false, wait = true } = {}) {
       }
 
       const logFile = resetLog(top, 'shared');
-      const child = await spawnTee(logFile, sharedCmd, top, cleanEnv);
+      const child = await spawnTee(logFile, sharedCmd, top, cleanEnv, Object.keys(secrets));
 
       const startedAt = Date.now();
       const key = procKey(top, 'shared');
@@ -2788,10 +2789,13 @@ async function applyStep(ctx, step) {
   return set('done');
 }
 
-/** Spawn `command` detached (own process group) under the log tee; resolves once it has a pid. */
-async function spawnTee(logFile, command, cwd, env) {
+/**
+ * Spawn `command` detached (own process group) under the log tee; resolves once it has a pid.
+ * The tee writes the values of `secretNames` (from `env`) as `[secret:NAME]`.
+ */
+async function spawnTee(logFile, command, cwd, env, secretNames = []) {
   refuseWhenQuitting();
-  const child = spawn(process.execPath, [LOG_TEE, logFile, command], {
+  const child = spawn(process.execPath, [LOG_TEE, logFile, command, secretNames.join(',')], {
     shell: false,
     detached: true,
     cwd,
@@ -3087,7 +3091,7 @@ export async function up(root, laneOrPath, opts = {}) {
   let reg;
   try {
     const logFile = resetLog(top, cwd);
-    const child = await spawnTee(logFile, command, cwd, env);
+    const child = await spawnTee(logFile, command, cwd, env, Object.keys(prep.secrets || {}));
 
     reg = register(top, cwd, {
       pid: child.pid,
@@ -3626,7 +3630,7 @@ export async function stopInstance(top, key) {
  * Run the lane's `test` command to completion. Does not touch the long-lived procs map.
  */
 export async function test(root, laneOrPath, { timeoutMs = TEST_TIMEOUT_MS } = {}) {
-  const { top, cwd, manifest, ctx, env } = await prepareLane(root, laneOrPath, { checkPrepared: true });
+  const { top, cwd, manifest, ctx, env, secrets } = await prepareLane(root, laneOrPath, { checkPrepared: true });
   const key = procKey(top, cwd);
   if (inflightTests.has(key)) throw new Error('test already in progress for this lane');
 
@@ -3639,62 +3643,7 @@ export async function test(root, laneOrPath, { timeoutMs = TEST_TIMEOUT_MS } = {
     return trackedFingerprint(cwd, head, parseDirty(raw));
   };
   const run = withTestRecord(cwd, async () => {
-
-    const child = spawnShellAsync(renderTemplate(String(manifest.test), ctx), {
-      detached: true,
-      cwd,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    await new Promise((resolve, reject) => {
-      const onError = (err) => reject(err);
-      child.once('error', onError);
-      if (child.pid != null) {
-        child.off('error', onError);
-        resolve();
-        return;
-      }
-      child.once('spawn', () => {
-        child.off('error', onError);
-        if (child.pid == null) reject(new Error('spawn produced no pid'));
-        else resolve();
-      });
-    });
-
-    if (child.pid == null) throw new Error('spawn produced no pid');
-
-    const log = [];
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d) => pushLog(log, d, TEST_LOG_LINES));
-    child.stderr.on('data', (d) => pushLog(log, d, TEST_LOG_LINES));
-
-    let timedOut = false;
-    const code = await new Promise((resolve) => {
-      let settled = false;
-      const finish = (exitCode) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        clearTimeout(forceDone);
-        resolve(exitCode);
-      };
-      const timer = setTimeout(() => {
-        timedOut = true;
-        if (alive(child.pid)) killGroup(child.pid, 'SIGKILL');
-      }, timeoutMs);
-      const forceDone = setTimeout(() => finish(null), timeoutMs + 2000);
-      child.once('exit', (exitCode) => finish(exitCode));
-      child.once('error', () => finish(null));
-    });
-
-    const result = {
-      ok: !timedOut && code === 0,
-      code: timedOut ? null : code,
-      at: Date.now(),
-      log: log.slice(),
-    };
+    const result = await runCaptured(renderTemplate(String(manifest.test), ctx), cwd, env, timeoutMs, makeRedactor(secrets));
     lastTests.set(key, result);
     return result;
   }, fingerprintAfter);
@@ -3705,6 +3654,101 @@ export async function test(root, laneOrPath, { timeoutMs = TEST_TIMEOUT_MS } = {
   } finally {
     if (inflightTests.get(key) === run) inflightTests.delete(key);
   }
+}
+
+/**
+ * Run a one-off shell `command` in the lane folder with the lane env and injected secrets.
+ * Output comes back with secret values as `[secret:NAME]`. Never records a test result.
+ */
+export async function exec(root, laneOrPath, command, { timeoutMs = TEST_TIMEOUT_MS } = {}) {
+  const cmd = String(command ?? '').trim();
+  if (!cmd) throw new Error('command required');
+  const { cwd, env, secrets } = await prepareLane(root, laneOrPath, { checkPrepared: true });
+  return runCaptured(cmd, cwd, env, Math.min(timeoutMs, TEST_TIMEOUT_MS), makeRedactor(secrets));
+}
+
+/** Spawn `command` to completion; keep the last TEST_LOG_LINES lines, redacted whole (never per chunk). */
+async function runCaptured(command, cwd, env, timeoutMs, redact) {
+  const child = spawnShellAsync(command, {
+    detached: true,
+    cwd,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  await new Promise((resolve, reject) => {
+    const onError = (err) => reject(err);
+    child.once('error', onError);
+    if (child.pid != null) {
+      child.off('error', onError);
+      resolve();
+      return;
+    }
+    child.once('spawn', () => {
+      child.off('error', onError);
+      if (child.pid == null) reject(new Error('spawn produced no pid'));
+      else resolve();
+    });
+  });
+
+  if (child.pid == null) throw new Error('spawn produced no pid');
+
+  const log = [];
+  // Whole lines only: a value split across two chunks must still meet the redactor in one piece.
+  const partial = { out: '', err: '' };
+  const feed = (k) => (d) => {
+    partial[k] += d;
+    const nl = partial[k].lastIndexOf('\n');
+    if (nl >= 0) {
+      pushLog(log, redact(partial[k].slice(0, nl)), TEST_LOG_LINES);
+      partial[k] = partial[k].slice(nl + 1);
+    } else if (partial[k].length > 65536) {
+      // Very long line: redact all of it, but emit only up to 4 KB before the end and keep the rest,
+      // so a value under 4 KB that straddles the cut is still whole next time.
+      const cut = partial[k].length - 4096;
+      const hidden = redact(partial[k]);
+      const keep = redact(partial[k].slice(cut));
+      if (hidden.endsWith(keep)) {
+        pushLog(log, hidden.slice(0, hidden.length - keep.length), TEST_LOG_LINES);
+        partial[k] = partial[k].slice(cut);
+      }
+    }
+  };
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', feed('out'));
+  child.stderr.on('data', feed('err'));
+
+  let timedOut = false;
+  const code = await new Promise((resolve) => {
+    let settled = false;
+    const finish = (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(forceDone);
+      resolve(exitCode);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (alive(child.pid)) killGroup(child.pid, 'SIGKILL');
+    }, timeoutMs);
+    const forceDone = setTimeout(() => finish(null), timeoutMs + 2000);
+    // Let the pipes drain, but don't wait on a background process that kept them open.
+    child.once('exit', (exitCode) => {
+      const drained = setTimeout(() => finish(exitCode), 200);
+      child.once('close', () => { clearTimeout(drained); finish(exitCode); });
+    });
+    child.once('error', () => finish(null));
+  });
+  for (const k of ['out', 'err']) if (partial[k]) pushLog(log, redact(partial[k]), TEST_LOG_LINES);
+
+  return {
+    ok: !timedOut && code === 0,
+    code: timedOut ? null : code,
+    at: Date.now(),
+    log: log.slice(),
+  };
 }
 
 /**

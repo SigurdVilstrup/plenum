@@ -1014,9 +1014,9 @@ test('env.from secrets block up/test/sharedUp/sharedRestart when missing, inject
   const runJs = path.join(wt, 'run-dump.cjs');
   const testJs = path.join(wt, 'test-dump.cjs');
   const sharedJs = path.join(root, 'shared-dump.cjs');
-  fs.writeFileSync(runJs, `require('fs').writeFileSync(${JSON.stringify(outRun)}, JSON.stringify({val: process.env.DB_PASS || null})); setInterval(()=>{}, 1000);`);
-  fs.writeFileSync(testJs, `require('fs').writeFileSync(${JSON.stringify(outTest)}, JSON.stringify({val: process.env.DB_PASS || null})); process.exit(0);`);
-  fs.writeFileSync(sharedJs, `require('fs').writeFileSync(${JSON.stringify(outShared)}, JSON.stringify({val: process.env.DB_PASS || null})); setInterval(()=>{}, 1000);`);
+  fs.writeFileSync(runJs, `require('fs').writeFileSync(${JSON.stringify(outRun)}, JSON.stringify({val: process.env.DB_PASS || null})); console.log('run pw=' + process.env.DB_PASS); setInterval(()=>{}, 1000);`);
+  fs.writeFileSync(testJs, `require('fs').writeFileSync(${JSON.stringify(outTest)}, JSON.stringify({val: process.env.DB_PASS || null})); process.stdout.write('test pw=' + process.env.DB_PASS.slice(0, 4)); setTimeout(() => { console.log(process.env.DB_PASS.slice(4)); process.exit(0); }, 20);`);
+  fs.writeFileSync(sharedJs, `require('fs').writeFileSync(${JSON.stringify(outShared)}, JSON.stringify({val: process.env.DB_PASS || null})); console.log('shared pw=' + process.env.DB_PASS); setInterval(()=>{}, 1000);`);
 
   try {
     fs.writeFileSync(
@@ -1057,6 +1057,30 @@ test('env.from secrets block up/test/sharedUp/sharedRestart when missing, inject
     const testRes = await supervisor.test(root, 1);
     assert.equal(testRes.ok, true);
     assert.equal(JSON.parse(fs.readFileSync(outTest, 'utf8')).val, 's3cr3t-pass');
+    // A value split across two output chunks is still hidden.
+    assert.ok(testRes.log.includes('test pw=[secret:DB_PASS]'), testRes.log.join('\n'));
+
+    // Logs on disk carry [secret:NAME], never the value.
+    const logDeadline = Date.now() + 4000;
+    const logged = () => [...supervisor.readLogs(root, 1).lines, ...supervisor.readSharedLogs(root).lines].join('\n');
+    while (!/run pw=.*shared pw=|shared pw=.*run pw=/s.test(logged()) && Date.now() < logDeadline) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.match(logged(), /run pw=\[secret:DB_PASS\]/);
+    assert.match(logged(), /shared pw=\[secret:DB_PASS\]/);
+    assert.doesNotMatch(logged(), /s3cr3t-pass/);
+
+    // exec: injected, redacted, never recorded as a test run.
+    const before = supervisor.getLastTest(root, 1);
+    const ex = await supervisor.exec(root, 1, 'echo "pw=$DB_PASS"; exit 3');
+    assert.equal(ex.ok, false);
+    assert.equal(ex.code, 3);
+    assert.deepEqual(ex.log.filter(Boolean), ['pw=[secret:DB_PASS]']);
+    assert.equal(supervisor.getLastTest(root, 1), before);
+    // A value inside one very long line (no newline) is still hidden across the 64 KB cut.
+    const long = await supervisor.exec(root, 1, `node -e "process.stdout.write('x'.repeat(65530) + process.env.DB_PASS + 'y'.repeat(70000))"`);
+    assert.equal(long.log.join('').includes('s3cr3t-pass'), false);
+    assert.ok(long.log.join('').includes('[secret:DB_PASS]'));
 
     // Removing secret refuses sharedRestart BEFORE stopping running shared, while down still works
     await removeSecret(root, 'DB_PASS');

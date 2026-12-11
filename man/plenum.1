@@ -42,6 +42,11 @@ and the lanes). Stop it from the Plenum board, which moves those lanes to a shar
 .B test <lane>
 Run the lane test command.
 .TP
+.B exec <lane> [path] \-\- '<command>'
+Run a one\-off command in the lane folder with the lane env and its env.from secrets injected.
+Output shows [secret:NAME] instead of secret values; the exit code is the command's.
+Single\-quote the command so your own shell leaves $NAME for the lane.
+.TP
 .B verify [--lanes 0,1] [--timeout <sec>] [path]
 Start shared infrastructure and target lanes, check every exposed port and process-tree listener, then stop only the lanes started by verify.
 .TP

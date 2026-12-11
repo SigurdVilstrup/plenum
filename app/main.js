@@ -10169,7 +10169,7 @@ const SETTINGS_PAGES = {
       ${repos}
       <div class="group-head">What agents may do<small>Applies to Plenum's agent tools, not the <span class="mono">plenum</span> command in a shell. Commit, push and merge stay with whoever is in the lane.</small></div>
       <div class="list">
-        ${settingsRow('play', 'Start, stop and test lanes', '<span class="mono">lane.up, lane.down, lane.test</span>', '', sw('run', 'Start, stop and test lanes'), "Lets agents run the repo's start, stop and test commands on lane ports. Starting past the migration check stays with you.")}
+        ${settingsRow('play', 'Start, stop and test lanes', '<span class="mono">lane.up, lane.down, lane.test, lane.exec</span>', '', sw('run', 'Start, stop and test lanes'), "Lets agents run the repo's start, stop and test commands on lane ports, and one-off commands with the lane's secrets injected. Starting past the migration check stays with you.")}
         ${settingsRow('tree-structure', 'Create lanes', '<span class="mono">lane.create</span>', '', sw('create', 'Create lanes'), 'Lets agents create worktrees from the team branch.')}
         ${settingsRow('warning-circle', 'Remove lanes', '<span class="mono">lane.remove</span>', '', sel('remove', 'Remove lanes'), 'Agents can remove lanes that are safe to remove. Unsafe ones stay with you on the board.')}
         ${settingsRow('files', 'Write lane setup', '<span class="mono">repo.doctor</span>', '', sel('writeSetup', 'Write lane setup'), 'Lets an agent create .plenum/lane.yaml in a repo that has none. It never replaces one.')}
@@ -12483,7 +12483,7 @@ function secretsPageHTML() {
   const b = state.repoBoards.get(t.path);
   const s = state.secrets;
   const activeRoot = activeLaneRoot();
-  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts or Tests. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — values stay encrypted on this machine. Agents can read a value over MCP only when Agents → Expose secret values is Allow and that key has Agents can read on.</p>`;
+  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts, Tests or runs a command for an agent. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — values stay encrypted on this machine. Agents use them by name and see <span class="mono">[secret:NAME]</span> in what Plenum returns.</p>`;
   const repoHead = (summary = '') =>
     `<div class="group-head lane-env-head"><div>${esc(t.title)}<small class="mono">${esc(b?.displayRoot || activeRoot || t.path)}</small></div>${summary}</div>`;
   if ((s.loading && !s.data) || (activeRoot && s.root !== activeRoot)) {
@@ -12555,7 +12555,38 @@ function secretsPageHTML() {
     <div class="group-head">Add secret<small>Saved keys are listed in <span class="mono">env.from</span> and injected on Start and Test.</small></div>
     <div class="list">
       <form class="list-row acct secrets-add" data-secret-add-form>${iconHTML('plus')}<div class="name">New secret<small>Stored with OS encryption</small></div><div class="acct-fields"><input class="input mono" name="key" placeholder="KEY_NAME" aria-label="Secret key name" autocomplete="off" required /><input class="input mono" name="value" type="password" placeholder="Value" aria-label="Secret value" autocomplete="off" required /></div><button class="btn primary" type="submit">Save</button><span></span></form>
-    </div>`;
+    </div>
+    ${items.length && !data.storeError ? secretsExposureHTML(data) : ''}`;
+}
+
+/** Plain facts: where an agent can still get at a value, given this repo's recipe and settings. */
+function secretsExposureHTML(data) {
+  const pill = (cls, text) => `<span class="status${cls ? ` ${cls}` : ''}"><i></i>${text}</span>`;
+  const names = (keys) => keys.map((k) => `<span class="mono">${esc(k)}</span>`).join(', ');
+  const notHidden = data.notHidden || [];
+  const readable = data.agentsMayRead ? (data.agentKeys || []) : [];
+  const rows = [
+    settingsRow('lock-key', 'Plenum output', 'Logs, test output, lane.exec, MCP',
+      notHidden.length
+        ? `Values show as <span class="mono">[secret:NAME]</span>, except ${names(notHidden)}: under 8 characters or only digits, so hiding ${notHidden.length === 1 ? 'it' : 'them'} would also hide port numbers and the like.`
+        : 'Values show as <span class="mono">[secret:NAME]</span>.',
+      notHidden.length ? pill('warn', 'Partly hidden') : pill('on', 'Hidden')),
+    readable.length
+      ? settingsRow('robot', 'Raw values over MCP', '<span class="mono">secrets.get</span>', `Agents can read ${names(readable)}.`, pill('warn', 'Readable'))
+      : '',
+    (data.envCopy || []).length
+      ? settingsRow('files', 'Copied files', names(data.envCopy), 'Plain files in every lane. Any agent working there can open them.', pill('warn', 'Readable'))
+      : '',
+    (data.envFrom || []).length
+      ? settingsRow('terminal-window', 'Running lanes', 'Process environment', 'While a lane runs, its processes hold the values. Any program you run can read them.', pill('warn', 'Readable'))
+      : '',
+    data.hasResources
+      ? settingsRow('stack', 'Resource logs', 'Log files on disk', 'Resource logs keep values as printed. Agents reading them through Plenum see <span class="mono">[secret:NAME]</span>; opening the file shows the value.', pill('warn', 'Readable'))
+      : '',
+    settingsRow('robot', 'Code agents write', '', 'An agent can write code that prints a value in disguise or sends it somewhere. Use test accounts here, not your own.', pill('', 'Not covered')),
+  ];
+  return `<div class="group-head">What agents can still see<small>Plenum hides values in what it shows and returns. These are the ways around that.</small></div>
+    <div class="list">${rows.join('')}</div>`;
 }
 
 function mergeEnvFromIntoLaneDraft(key) {

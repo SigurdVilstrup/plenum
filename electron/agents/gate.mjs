@@ -11,8 +11,8 @@ export function refusal(name, args, settings) {
   if (name === 'lane.remove' && args?.force) {
     return "Refused: agents can't remove a lane with force, because that discards uncommitted work. Ask the user to remove this lane from the Plenum board.";
   }
-  if ((name === 'lane.up' || name === 'lane.down' || name === 'lane.test') && !settings.run) {
-    return 'Refused: starting, stopping and testing lanes is turned off for agents.' + TAIL;
+  if ((name === 'lane.up' || name === 'lane.down' || name === 'lane.test' || name === 'lane.exec') && !settings.run) {
+    return 'Refused: starting, stopping, testing and running commands in lanes is turned off for agents.' + TAIL;
   }
   if ((name === 'shared.up' || name === 'shared.down') && !settings.run) {
     return 'Refused: starting and stopping shared infrastructure is turned off for agents.' + TAIL;

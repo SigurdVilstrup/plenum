@@ -3,11 +3,14 @@
 delete process.env.ELECTRON_RUN_AS_NODE;
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import fs from 'node:fs';
+import { redactDeep } from '../electron/lane/redact.mjs';
 import { doctor, migrateResources } from '../electron/lane/doctor.mjs';
 import {
   up,
   down,
   test as runTest,
+  exec as runExec,
   getProc,
   getReconcileState,
   sharedUp,
@@ -35,6 +38,7 @@ export const USAGE = `Usage:
   plenum up <lane> [--with a,b] [--force] [--wait] [path]
   plenum down <lane> [path]
   plenum test <lane> [path]
+  plenum exec <lane> [path] -- '<command>'
   plenum verify [--lanes 0,1] [--timeout <sec>] [path]
   plenum ports [lane] [--write <file>] [--format js|json|env] [--var <name>] [path]
   plenum origins [--slots N] [--format text|json|csv|entra] [--all] [path]
@@ -56,6 +60,10 @@ Options:
   --var          JS global variable name for ports --format js (default: plenumPorts)
   --slots        slot count for origins (default: ports.slots or 10)
   --all          include hidden/non-link ports in origins
+
+exec runs a one-off command in the lane with its env and env.from secrets injected;
+output shows [secret:NAME] instead of values. Single-quote the command so your own
+shell leaves $NAME for the lane: plenum exec 1 -- 'curl -u "$API_USER:$API_PASS" …'
 `;
 
 const VALUE_FLAGS = new Map([
@@ -71,7 +79,9 @@ const VALUE_FLAGS = new Map([
 
 /** @param {string[]} argv */
 export function parseArgs(argv) {
-  const args = argv.slice(2);
+  const all = argv.slice(2);
+  const dash = all.indexOf('--');
+  const args = dash < 0 ? all : all.slice(0, dash);
   let json = false;
   let force = false;
   let wait = false;
@@ -108,6 +118,7 @@ export function parseArgs(argv) {
       positional.push(a);
     }
   }
+  if (dash >= 0) extras.command = all.slice(dash + 1).join(' ');
   const [cmd, ...rest] = positional;
   return { cmd: cmd || null, rest, json, force, wait, ...extras };
 }
@@ -261,6 +272,11 @@ export function printHuman(cmd, data) {
     console.log(`shared state=${data.state} running=${data.running} ready=${data.ready}${data.pid ? ` pid=${data.pid}` : ''}`);
     return;
   }
+  if (cmd === 'exec') {
+    for (const line of data.log || []) console.log(line);
+    if (!data.ok) console.error(data.code == null ? 'timed out' : `exit ${data.code}`);
+    return;
+  }
   if (cmd === 'test') {
     console.log(`ok=${data.ok} code=${data.code}`);
     for (const line of data.log || []) console.log(line);
@@ -315,6 +331,20 @@ export async function main(argv = process.argv) {
     return null;
   }
 
+  // Same rule as MCP: whatever the CLI prints shows [secret:NAME], never a stored value.
+  const { redactorFor } = await import('../electron/mcp/server.mjs');
+  const target = [...rest].reverse().find((r) => !/^\d+$/.test(r) && fs.existsSync(path.resolve(r)));
+  const redact = await redactorFor({ path: target });
+  try {
+    return await runCommand(parsed, redact);
+  } catch (err) {
+    if (err?.message) err.message = redact(err.message);
+    throw err;
+  }
+}
+
+async function runCommand(parsed, redact) {
+  const { cmd, rest, json, force, wait } = parsed;
   let out;
   switch (cmd) {
     case 'doctor':
@@ -352,6 +382,10 @@ export async function main(argv = process.argv) {
       break;
     case 'test':
       out = await runTest(repoPath(rest[1]), laneIndex(rest[0]));
+      break;
+    case 'exec':
+      if (!parsed.command?.trim()) throw Object.assign(new Error("command required: plenum exec <lane> -- '<command>'"), { exitCode: 2 });
+      out = await runExec(repoPath(rest[1]), laneIndex(rest[0]), parsed.command);
       break;
     case 'verify': {
       const timeoutSec = parsed.timeout != null ? Number(parsed.timeout) : 120;
@@ -423,10 +457,14 @@ export async function main(argv = process.argv) {
       throw Object.assign(new Error(`unknown command: ${cmd}`), { exitCode: 2 });
   }
 
+  out = redactDeep(out, redact);
   if (json) console.log(JSON.stringify(out));
   else printHuman(cmd, out);
   if (cmd === 'verify' && !out.ok) {
     throw Object.assign(new Error(''), { exitCode: 1, silent: true });
+  }
+  if (cmd === 'exec' && !out.ok) {
+    throw Object.assign(new Error(''), { exitCode: out.code || 1, silent: true });
   }
   return out;
 }

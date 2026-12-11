@@ -46,14 +46,14 @@ test('switched-off tools stay in tools/list', async () => {
   try {
     setAgentSettings({ run: false, create: false, remove: 'never' }, HOME);
     const res = await handleMessage({ jsonrpc: '2.0', id: 10, method: 'tools/list' });
-    assert.equal(res.result.tools.length, 14);
+    assert.equal(res.result.tools.length, 15);
     assert.deepEqual(res.result.tools.map((t) => t.name), toolNames());
   } finally {
     resetSettings();
   }
 });
 
-test('tools/list returns the 14 PRODUCT tool names', async () => {
+test('tools/list returns the 15 PRODUCT tool names', async () => {
   const names = toolNames();
   assert.deepEqual(names, [
     'repo.doctor',
@@ -61,6 +61,7 @@ test('tools/list returns the 14 PRODUCT tool names', async () => {
     'lane.up',
     'lane.down',
     'lane.test',
+    'lane.exec',
     'lane.status',
     'lane.remove',
     'lane.logs',
@@ -86,6 +87,77 @@ test('initialize advertises tools capability', async () => {
   });
   assert.equal(res.result.serverInfo.name, 'plenum');
   assert.ok(res.result.capabilities.tools);
+  assert.match(res.result.instructions, /lane\.exec/);
+  assert.match(res.result.instructions, /Never ask the user to paste a secret/);
+});
+
+test('lane.exec injects secrets by name and every result shows [secret:NAME]; gated by run', async () => {
+  const { setDefaultKeyProviderForTests, set: setSecret } = await import('../lane/secrets.mjs');
+  let masterKey = Buffer.alloc(32, 6);
+  const prevHome = process.env.HOME;
+  process.env.HOME = HOME;
+  setDefaultKeyProviderForTests({
+    async readMasterKey() { return masterKey; },
+    async createMasterKey(k) { masterKey = Buffer.from(k); return { created: true }; },
+  });
+  const r = resourceRepo([
+    'version: 1',
+    'run: node -e "console.log(\'boot \' + process.env.TEST_PASSWORD); setInterval(()=>{},1000)"',
+    'test: node -e "process.exit(0)"',
+    'env:',
+    '  from:',
+    '    - TEST_PASSWORD',
+    'ports:',
+    '  offset: 10',
+    '  expose: {}',
+    '',
+  ].join('\n'));
+  try {
+    await setSecret(r.root, 'TEST_PASSWORD', 'correct-horse-battery');
+    const ex = await callMsg('lane.exec', { path: r.wt, lane: 1, command: 'echo "login with $TEST_PASSWORD"' });
+    assert.equal(ex.result.isError, undefined, ex.result.content[0].text);
+    const out = JSON.parse(ex.result.content[0].text);
+    assert.equal(out.ok, true);
+    assert.ok(out.log.includes('login with [secret:TEST_PASSWORD]'));
+    assert.equal(ex.result.content[0].text.includes('correct-horse-battery'), false);
+
+    // The choke point also covers errors that quote a value.
+    const bad = await callMsg('lane.exec', { path: r.root, lane: 99, command: 'true' });
+    assert.equal(bad.result.isError, true);
+
+    setAgentSettings({ run: false }, HOME);
+    const off = await callMsg('lane.exec', { path: r.root, lane: 1, command: 'true' });
+    assert.match(off.result.content[0].text, /^Refused: starting, stopping, testing and running commands/);
+  } finally {
+    setDefaultKeyProviderForTests(null);
+    process.env.HOME = prevHome;
+    resetSettings();
+    await r.rm();
+  }
+});
+
+test('redactorFor hides stored values for a lane worktree path and is identity without a store', async () => {
+  const { redactorFor } = await import('./server.mjs');
+  const { setDefaultKeyProviderForTests, set: setSecret } = await import('../lane/secrets.mjs');
+  let masterKey = Buffer.alloc(32, 7);
+  const prevHome = process.env.HOME;
+  process.env.HOME = HOME;
+  setDefaultKeyProviderForTests({
+    async readMasterKey() { return masterKey; },
+    async createMasterKey(k) { masterKey = Buffer.from(k); return { created: true }; },
+  });
+  const r = resourceRepo(['version: 1', 'run: "true"', 'ports:', '  offset: 10', '  expose: {}', ''].join('\n'));
+  try {
+    assert.equal((await redactorFor({ path: r.root }))('plain-value-123'), 'plain-value-123');
+    await setSecret(r.root, 'STRIPE_KEY', 'sk_test_abcdef');
+    assert.equal((await redactorFor({ path: r.wt }))('key=sk_test_abcdef'), 'key=[secret:STRIPE_KEY]');
+    await setSecret(r.root, 'STRIPE_KEY', 'sk_test_changed');
+    assert.equal((await redactorFor({ path: r.root }))('sk_test_changed'), '[secret:STRIPE_KEY]');
+  } finally {
+    setDefaultKeyProviderForTests(null);
+    process.env.HOME = prevHome;
+    await r.rm();
+  }
 });
 
 test('tools/call repo.doctor on a fixture', async () => {
@@ -307,7 +379,7 @@ test('lane.up resources stays under the run permission and force is still refuse
     assert.match(forced.result.content[0].text, /^Refused: agents can't start a lane with force/);
     setAgentSettings({ run: false }, HOME);
     const off = await callMsg('lane.up', { path: r.root, lane: 1, resources: ['web'] });
-    assert.match(off.result.content[0].text, /^Refused: starting, stopping and testing lanes is turned off/);
+    assert.match(off.result.content[0].text, /^Refused: starting, stopping, testing and running commands in lanes is turned off/);
     // run on: the call gets past the permission gate (and fails on the unknown name instead).
     setAgentSettings({ run: true }, HOME);
     const on = await callMsg('lane.up', { path: r.root, lane: 1, resources: ['nope'] });

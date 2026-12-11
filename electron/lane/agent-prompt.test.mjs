@@ -104,5 +104,6 @@ test('buildAgentPrompt always explains env.copy vs env.from and lists declared k
   assert.match(text, /This recipe declares `env\.from`: `DEMO_PASSWORD`, `DATABASE_URL`/);
   assert.match(text, /This recipe declares `env\.copy`: `\.env`/);
   assert.match(text, /Missing `env\.from` values on this machine.*`DEMO_PASSWORD`/);
-  assert.match(text, /start via MCP `lane\.up` \/ `lane\.test`/);
+  assert.match(text, /through MCP `lane\.exec` \/ `lane\.test` \/ `lane\.up`/);
+  assert.match(text, /Never ask the user to paste a secret/);
 });

@@ -522,3 +522,13 @@ test('plenum up prints every warning line, indented, and still exits 0', () => {
   }
   assert.deepEqual(lines.slice(1), ["  warning: Couldn't switch to its own backend. Still using the shared backend.", '    boom', '    line 2']);
 });
+
+test('parseArgs keeps everything after -- as the exec command, flags included', () => {
+  const p = parseArgs(['node', 'plenum', 'exec', '1', '--json', '--', 'curl', '-u', '"$A:$B"', '--force']);
+  assert.equal(p.cmd, 'exec');
+  assert.deepEqual(p.rest, ['1']);
+  assert.equal(p.json, true);
+  assert.equal(p.force, false);
+  assert.equal(p.command, 'curl -u "$A:$B" --force');
+  assert.equal(parseArgs(['node', 'plenum', 'status']).command, undefined);
+});

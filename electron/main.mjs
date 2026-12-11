@@ -34,6 +34,7 @@ import * as terminal from './lane/terminal.mjs';
 import { doctor, acceptManifest, writeManifest, appendEnvFromKey, renameEnvFromKey, migrateResources } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
 import * as secrets from './lane/secrets.mjs';
+import { makeRedactor } from './lane/redact.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
 import { getIdentity, setIdentity } from './git/identity.mjs';
 import * as creds from './git/credentials.mjs';
@@ -808,6 +809,7 @@ function setupRunnerFor(e, act, root) {
         env,
         command,
         shellPath: getPrefs(prefsDir()).shellPath,
+        secretNames: meta.secretNames,
         onReady: () => send({
           phase: 'Running setup…',
           laneIndex: meta.laneIndex,
@@ -886,15 +888,23 @@ async function secretsState(root) {
   let storedKeys = [];
   let agentKeys = [];
   let storeError = null;
+  let notHidden = [];
   try {
     storedKeys = await secrets.listKeys(root);
     agentKeys = await secrets.listAgentKeys(root);
   } catch (err) {
     storeError = String(err?.message || err);
   }
+  // Values too short to hide without mangling output (names only leave this process).
+  if (storedKeys.length) {
+    try { notHidden = makeRedactor(await secrets.getMap(root, storedKeys)).skipped.sort(); } catch { /* locked keychain */ }
+  }
   return {
     root,
     envFrom: m?.manifest?.env?.from || [],
+    envCopy: m?.manifest?.env?.copy || [],
+    hasResources: Boolean(m?.manifest?.resources),
+    notHidden,
     storedKeys,
     agentKeys,
     agentsMayRead: getAgentSettings().readSecrets === 'allow',

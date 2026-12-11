@@ -17,7 +17,7 @@ test('defaults allow run, create, remove and reads; refuse write and secrets.get
 
 test('switches off refuse with a message naming the setting', () => {
   const off = { ...d, run: false, create: false, remove: 'never' };
-  assert.equal(refusal('lane.test', {}, off), 'Refused: starting, stopping and testing lanes is turned off for agents.' + TAIL);
+  assert.equal(refusal('lane.test', {}, off), 'Refused: starting, stopping, testing and running commands in lanes is turned off for agents.' + TAIL);
   assert.equal(refusal('lane.create', { name: 'x' }, off), 'Refused: creating lanes is turned off for agents.' + TAIL);
   assert.equal(refusal('lane.remove', { lane: 1 }, off), 'Refused: removing lanes is turned off for agents.' + TAIL);
   assert.equal(refusal('lane.status', {}, off), null);
