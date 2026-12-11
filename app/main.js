@@ -7998,7 +7998,8 @@ function toggleRunLog(laneIndex) {
 }
 
 function runLogLaneOptions(cur) {
-  const list = state.board?.lanes || [];
+  // Same set as the sidebar's Lanes section: protected + prepared lanes (plain worktrees have no runner).
+  const list = (state.board?.lanes || []).filter((l, i) => i === 0 || l.prepared || Number(l.index) === Number(cur));
   const hasShared = Boolean(state.board?.shared?.configured);
   const hasCur = (cur === 'shared' && hasShared) || list.some((l) => Number(l.index) === Number(cur));
   const opts = list.map((l) =>
