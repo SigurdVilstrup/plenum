@@ -46,3 +46,19 @@ export function assignColumns(commits) {
 
   return cols;
 }
+
+/**
+ * Splice out-of-window rows (`log --no-walk` lane HEADs) into git's order by date,
+ * never above a child or below a parent. Re-sorting everything by author date broke
+ * topo order for rebased commits: children landed below parents and stranded columns.
+ */
+export function insertRows(rows, extra) {
+  for (const r of [...extra].sort((a, b) => b.at - a.at)) {
+    const lo = rows.reduce((m, x, i) => (x.parents?.includes(r.id) ? i + 1 : m), 0);
+    let hi = rows.findIndex((x) => r.parents?.includes(x.id));
+    if (hi === -1) hi = rows.length;
+    const byDate = rows.findIndex((x) => x.at < r.at);
+    rows.splice(Math.min(Math.max(byDate === -1 ? rows.length : byDate, lo), hi), 0, r);
+  }
+  return rows;
+}

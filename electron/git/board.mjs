@@ -8,7 +8,7 @@ import { laneStatus } from '../lane/status.mjs';
 import { baselineOwner, canonicalPath, getInstances, getProc, getLastTest, getResourceHints, getResourceNotices, getSelection, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
 import { buildResourceTree } from './resource-tree.mjs';
 import { commonDir, laneTestState, lookupTestTree } from '../lane/test-results.mjs';
-import { assignColumns } from './graph-columns.mjs';
+import { assignColumns, insertRows } from './graph-columns.mjs';
 import { BASELINE_KEY, LEGACY_TEAM_BRANCH_KEY, TEAM_BRANCH_KEY, manifestPath } from '../paths.mjs';
 import { probeOrigin, originSummaryFromUrl } from './remote-health.mjs';
 import { peekSquashConflict } from './conflict.mjs';
@@ -973,9 +973,7 @@ async function historyBase(cwd, lanes, team, teamRef, { limit = 120, refSnap = n
     const before = rows.length;
     const extra = await git(['log', '--no-walk', `--pretty=format:${format}`, ...missing], cwd).catch(() => '');
     for (const record of String(extra || '').split('\x1e').filter(Boolean)) pushRecord(record);
-    if (rows.length > before) {
-      rows.sort((a, b) => (b.at - a.at) || a.id.localeCompare(b.id));
-    }
+    if (rows.length > before) insertRows(rows, rows.splice(before));
   }
 
   const cols = assignColumns(rows.map((r) => ({ id: r.id, parents: r.parents })));

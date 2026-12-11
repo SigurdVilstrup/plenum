@@ -24,3 +24,12 @@ test('diamond merge: distinct side columns then rejoin', () => {
   assert.equal(cols.get('D'), 0); // rejoin leftmost
   assert.notEqual(cols.get('B'), cols.get('C'));
 });
+
+test('insertRows keeps children above parents (rebased commit, old author date)', async () => {
+  const { insertRows } = await import('./graph-columns.mjs');
+  // C is a rebased child of H: newer commit, but older author date than H.
+  const rows = [{ id: 'C', parents: ['H'], at: 5 }, { id: 'A', parents: ['B'], at: 8 }, { id: 'B', parents: [], at: 1 }];
+  insertRows(rows, [{ id: 'H', parents: ['A'], at: 9 }]);
+  assert.deepEqual(rows.map((r) => r.id), ['C', 'H', 'A', 'B']);
+  assert.deepEqual([...assignColumns(rows).values()], [0, 0, 0, 0]);
+});
