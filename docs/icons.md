@@ -53,6 +53,7 @@ Action → Phosphor name. Use the same glyph for the same job everywhere (toolba
 | --- | --- | --- |
 | Start | `play` | |
 | Stop | `stop` | |
+| Force kill (port conflict) | `stop` | Danger styling on the sheet button; frees listeners then retries Start |
 | Restart infrastructure | `arrows-clockwise` | Details menu, context menu + Infrastructure terminal header |
 | Infrastructure (`shared:` in lane.yaml) | `plugs-connected` | Root row of the Lanes tree |
 | Infrastructure details | `list` + caret | Ready checks, commands, Restart, Settings |

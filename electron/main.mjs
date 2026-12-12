@@ -30,6 +30,7 @@ import * as tabs from './tabs.mjs';
 import { listGhRepos } from './git/gh-repos.mjs';
 import * as supervisor from './lane/supervisor.mjs';
 import { sampleUsage } from './lane/usage.mjs';
+import { enrichPortConflicts, killListeners, normalizePorts } from './lane/port-kill.mjs';
 import * as terminal from './lane/terminal.mjs';
 import { doctor, acceptManifest, writeManifest, appendEnvFromKey, renameEnvFromKey, migrateResources } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
@@ -1157,9 +1158,11 @@ ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
     if (e.code === 'UNPREPARED') return { unprepared: true, message: e.message || String(e) };
     if (e.code === 'SLOTS_EXHAUSTED') return { slotsExhausted: true, message: e.message || String(e) };
     if (e.code === 'PORT_IN_USE') {
+      const enriched = await enrichPortConflicts(e.conflicts ?? []);
       return {
         portInUse: true,
-        conflicts: e.conflicts ?? [],
+        conflicts: enriched.conflicts,
+        canForceKill: enriched.canForceKill,
         isPrimary: Boolean(e.isPrimary),
         canReassign: Boolean(e.canReassign),
         message: e.message || String(e),
@@ -1221,6 +1224,10 @@ ipcMain.handle('lane.reassignSlot', (_e, ...args) => withRoot(async (root, idx) 
   await supervisor.reassignSlot(root, idx);
   return boardCoord.load(root, { tier: 'light' });
 }, ...args));
+ipcMain.handle('ports.killListeners', async (_e, ports) => {
+  const list = normalizePorts(ports);
+  return killListeners(list);
+});
 ipcMain.handle('shared.up', (_e, ...args) => withRoot(async (root, opts) => {
   try {
     await supervisor.sharedUp(root, opts || {});

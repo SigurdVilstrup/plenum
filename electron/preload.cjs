@@ -18,6 +18,7 @@ const ALLOWED = new Set([
   'lane.stash', 'lane.stashPop', 'lane.stashApply', 'lane.stashDrop', 'lane.stashClear', 'lane.stashShow',
   'lane.up', 'lane.down', 'lane.test', 'lane.status', 'lane.logs', 'lane.clearLogs',
   'lane.applyMigrations', 'lane.reassignSlot', 'lane.setResources', 'lane.plan',
+  'ports.killListeners',
   'lane.logSources', 'lane.instanceLogs', 'baseline.stop', 'reconcile.state', 'resources.usage',
   'shared.up', 'shared.down', 'shared.restart', 'shared.status', 'shared.logs', 'shared.clearLogs',
   'term.attach', 'term.shell', 'term.status', 'term.write', 'term.resize',

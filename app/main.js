@@ -5370,28 +5370,68 @@ function openSharedErrorSheet(message) {
   });
 }
 
+function formatPortConflictLine(c, { showUnknown = false } = {}) {
+  const name = esc(c.name);
+  const port = esc(c.port);
+  const listeners = Array.isArray(c.listeners) ? c.listeners : [];
+  if (!listeners.length) {
+    return showUnknown ? `<li>${name}: ${port} · unknown</li>` : `<li>${name}: ${port}</li>`;
+  }
+  const who = listeners.map((l) => {
+    const comm = String(l.comm || 'process').replace(/\s+/g, ' ').trim() || 'process';
+    return `${esc(comm)} (${esc(l.pid)})`;
+  }).join(', ');
+  return `<li>${name}: ${port} · ${who}</li>`;
+}
+
 function openPortInUseSheet(lane, info) {
   const conflicts = Array.isArray(info?.conflicts) ? info.conflicts : [];
+  const canForceKill = Boolean(info?.canForceKill);
   const list = conflicts.length
-    ? `<ul class="mono" style="margin:0;padding-left:1.2em">${conflicts.map((c) => `<li>${esc(c.name)}: ${esc(c.port)}</li>`).join('')}</ul>`
+    ? `<ul class="mono" data-port-conflict-list style="margin:0;padding-left:1.2em">${conflicts.map((c) => formatPortConflictLine(c, { showUnknown: canForceKill })).join('')}</ul>`
     : `<p class="mono">${esc(info?.message || 'Port already in use')}</p>`;
   const canReassign = Boolean(info?.canReassign && !lane.isPrimary);
+  // Title already says the port is in use — keep the body to one short line.
+  const body = canForceKill
+    ? (canReassign
+      ? 'Reassign a free slot, Force kill, or stop the conflicting process.'
+      : 'Force kill frees the port and starts, or edit ports in Lane settings.')
+    : (canReassign
+      ? 'Reassign a free slot or stop the conflicting process.'
+      : 'Stop the conflicting process or update ports in Lane settings.');
+  const forceBtn = canForceKill
+    ? `<button class="btn danger" type="button" data-port-force-kill>${iconHTML('stop', 'sm')}Force kill &amp; Start</button>`
+    : '';
   openSheet(`
     <div class="modal" role="dialog" aria-labelledby="port-busy-title">
       <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Port conflict</div>
       <h1 id="port-busy-title">Port already in use for ${esc(lane.name)}</h1>
-      <p>${canReassign
-        ? 'Another process is already listening on this lane’s assigned port(s). Reassign a free slot or stop the conflicting process.'
-        : 'Another process is already listening on this port. Stop the conflicting process or update ports in Lane settings.'}</p>
+      <p data-port-conflict-body>${body}</p>
       ${list}
       <div class="row-end" style="margin-top:14px;flex-wrap:wrap">
         <button class="btn" type="button" data-close>Cancel</button>
         ${canReassign ? '' : '<button class="btn" type="button" data-edit-lane-ports>Edit ports in Lane settings…</button>'}
         <button class="btn" type="button" data-port-retry>Retry</button>
-        ${canReassign ? `<button class="btn primary" type="button" data-port-reassign>${iconHTML('play', 'sm')}Reassign free slot &amp; Start</button>` : ''}
+        ${canReassign ? `${forceBtn}<button class="btn primary" type="button" data-port-reassign>${iconHTML('play', 'sm')}Reassign free slot &amp; Start</button>` : forceBtn}
       </div>
     </div>`);
   const modal = el.sheetLayer.querySelector('.modal');
+  const sheetAtOpen = sheetSeq;
+  const setBusy = (busy) => {
+    for (const sel of ['[data-edit-lane-ports]', '[data-port-retry]', '[data-port-reassign]', '[data-port-force-kill]']) {
+      const btn = modal.querySelector(sel);
+      if (!btn) continue;
+      btn.disabled = busy;
+      btn.classList.toggle('busy', busy && sel === '[data-port-force-kill]');
+    }
+  };
+  const refreshConflicts = (next, { keepForceKill = true } = {}) => {
+    const ul = modal.querySelector('[data-port-conflict-list]');
+    if (ul && Array.isArray(next) && next.length) {
+      ul.innerHTML = next.map((c) => formatPortConflictLine(c, { showUnknown: keepForceKill })).join('');
+    }
+    if (!keepForceKill) modal.querySelector('[data-port-force-kill]')?.remove();
+  };
   modal.querySelector('[data-edit-lane-ports]')?.addEventListener('click', () => {
     closeSheet();
     openSettings('lane');
@@ -5399,6 +5439,31 @@ function openPortInUseSheet(lane, info) {
   modal.querySelector('[data-port-retry]')?.addEventListener('click', () => {
     closeSheet();
     runUp(lane);
+  });
+  modal.querySelector('[data-port-force-kill]')?.addEventListener('click', async () => {
+    const ports = conflicts.map((c) => Number(c.port)).filter((p) => Number.isInteger(p) && p > 0);
+    const tabId = state.store.activeId;
+    setBusy(true);
+    try {
+      const res = await invoke('ports.killListeners', ports);
+      // Cancel / backdrop / another sheet: kill may have run, but do not Start.
+      if (sheetSeq !== sheetAtOpen) return;
+      if (!res?.ok) {
+        const still = res?.canForceKill !== false;
+        if (res?.conflicts) refreshConflicts(res.conflicts, { keepForceKill: still });
+        else if (!still) refreshConflicts([], { keepForceKill: false });
+        toast(res?.message || 'Could not free the conflicting port', 'warn');
+        setBusy(false);
+        return;
+      }
+      closeSheet();
+      if (state.store.activeId !== tabId) return;
+      await runUp(lane);
+    } catch (err) {
+      if (sheetSeq !== sheetAtOpen) return;
+      toast(err?.message || 'Could not free the conflicting port', 'warn');
+      setBusy(false);
+    }
   });
   modal.querySelector('[data-port-reassign]')?.addEventListener('click', async () => {
     const btn = modal.querySelector('[data-port-reassign]');
