@@ -123,12 +123,30 @@ let win;
 let updates;
 let cleanupTimer;
 
+const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
+
+/** Last size/position, if it still lands on a connected display. */
+function savedBounds() {
+  try {
+    const s = JSON.parse(fs.readFileSync(windowStatePath(), 'utf8'));
+    const { x, y, width, height } = s;
+    if (![x, y, width, height].every(Number.isFinite)) return null;
+    const onScreen = screen.getAllDisplays().some(({ workArea: a }) =>
+      x < a.x + a.width && x + width > a.x && y < a.y + a.height && y + height > a.y);
+    return onScreen ? s : { width, height, maximized: s.maximized };
+  } catch {
+    return null;
+  }
+}
+
 function createWindow() {
   const icon = appIcon();
   const isMac = process.platform === 'darwin';
+  const saved = savedBounds();
   win = new BrowserWindow({
     width: 1280,
     height: 800,
+    ...(saved ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : {}),
     minWidth: 960,
     minHeight: 640,
     ...(isMac
@@ -160,6 +178,13 @@ function createWindow() {
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  if (saved?.maximized) win.maximize();
+  // Survives quit, restart, and update installs (quitAndInstall closes the window too).
+  win.on('close', () => {
+    try {
+      fs.writeFileSync(windowStatePath(), JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() }));
+    } catch { /* next launch uses defaults */ }
+  });
 }
 
 app.whenReady().then(async () => {
