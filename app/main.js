@@ -15419,8 +15419,39 @@ function openPullChoiceSheet(lane) {
 /** Remote tip for the team branch (`origin/main`, etc.). */
 function teamOriginBranch() {
   const team = state.board?.teamBranch || 'main';
-  const remote = (state.board?.branches || []).find((b) => b.name === `origin/${team}` || (b.remote && b.short === team));
-  return { team, remote, label: `origin/${team}` };
+  const label = `origin/${team}`;
+  const branches = state.board?.branches || [];
+  // Prefer a real remote-only row when listBranches kept it (no local of the same name).
+  const listed = branches.find((b) => b.name === label || (b.remote && b.short === team));
+  if (listed?.head) return { team, remote: listed, label };
+  // Local team branch exists → origin/<team> is folded away; remoteHead is the origin tip.
+  const local = branches.find((b) => !b.remote && (b.short === team || b.name === team));
+  const head = String(local?.remoteHead || '').trim();
+  if (head) {
+    return {
+      team,
+      remote: {
+        name: label,
+        short: team,
+        remote: true,
+        head,
+        hasRemote: true,
+        isTeam: true,
+      },
+      label,
+    };
+  }
+  // Last resort: graph ref pill on a commit (present when tips diverge).
+  const fromGraph = (state.board?.commits || []).find((c) =>
+    (c.refs || []).some((r) => r.name === label));
+  if (fromGraph?.id) {
+    return {
+      team,
+      remote: { name: label, short: team, remote: true, head: fromGraph.id, hasRemote: true, isTeam: true },
+      label,
+    };
+  }
+  return { team, remote: null, label };
 }
 
 /**

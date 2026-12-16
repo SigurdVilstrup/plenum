@@ -207,6 +207,54 @@ test('loadBoard: plenum.teamBranch git config overrides detection', async () => 
   }
 });
 
+test('loadBoard: diverged team branch keeps origin tip on remoteHead', async () => {
+  // Restack onto latest needs origin/<team> even when listBranches folds that row away.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-div-'));
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-div-bare-')) + '.git';
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-div-other-'));
+  fs.rmSync(bare, { recursive: true, force: true });
+  try {
+    git(['init', '-b', 'main'], root);
+    git(['config', 'user.email', 't@example.com'], root);
+    git(['config', 'user.name', 'Tester'], root);
+    git(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'a.txt'), 'base\n');
+    git(['add', 'a.txt'], root);
+    git(['commit', '-m', 'base'], root);
+    git(['init', '--bare', '-b', 'main', bare]);
+    git(['remote', 'add', 'origin', bare], root);
+    git(['push', '-u', 'origin', 'main'], root);
+
+    git(['clone', bare, other]);
+    git(['config', 'user.email', 't@example.com'], other);
+    git(['config', 'user.name', 'Tester'], other);
+    git(['config', 'commit.gpgsign', 'false'], other);
+    fs.writeFileSync(path.join(other, 'remote.txt'), 'r\n');
+    git(['add', 'remote.txt'], other);
+    git(['commit', '-m', 'remote ahead'], other);
+    git(['push'], other);
+
+    fs.writeFileSync(path.join(root, 'local.txt'), 'l\n');
+    git(['add', 'local.txt'], root);
+    git(['commit', '-m', 'local ahead'], root);
+    git(['fetch'], root);
+
+    const board = await loadBoard(root);
+    const primary = board.lanes[0];
+    assert.ok(primary.ahead > 0 && primary.behind > 0, 'Protected has diverged');
+    assert.equal(board.branches.some((b) => b.name === 'origin/main'), false, 'origin/main folded when local main exists');
+    const main = board.branches.find((b) => b.name === 'main');
+    const originSha = execFileSync('git', ['rev-parse', 'origin/main'], { cwd: root, encoding: 'utf8' }).trim();
+    assert.equal(main?.hasRemote, true);
+    assert.equal(main?.remoteHead, originSha);
+    assert.notEqual(main?.head, originSha);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(bare, { recursive: true, force: true });
+    fs.rmSync(other, { recursive: true, force: true });
+  }
+});
+
 test('loadBoard: feature lane runnable from .plenum/lane.yaml', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-'));
   const wt = path.join(os.tmpdir(), `plenum-wt-${Date.now()}`);

@@ -824,6 +824,8 @@ export async function listBranches(cwd, lanes, team, teamRef, extra = [], { refS
       short: name,
       remote: false,
       head: info.sha || '',
+      // Tip of origin/<name> when the remote-only row is folded away below.
+      remoteHead: snap.remotes.get(name) || '',
       upstream: info.upstream || '',
       upstreamAhead: info.upstreamAhead || 0,
       upstreamBehind: info.upstreamBehind || 0,
@@ -875,7 +877,9 @@ export async function listBranches(cwd, lanes, team, teamRef, extra = [], { refS
   const remotes = [];
   for (const [short, head] of snap.remotes) {
     if (locals.has(short)) {
-      locals.get(short).hasRemote = true;
+      const local = locals.get(short);
+      local.hasRemote = true;
+      local.remoteHead = head || local.remoteHead || '';
       continue;
     }
     // Skip vs-team counts on remote-only tips - Remotes are a separate fold-out; chips live on locals.
@@ -884,6 +888,7 @@ export async function listBranches(cwd, lanes, team, teamRef, extra = [], { refS
       short,
       remote: true,
       head: head || '',
+      remoteHead: head || '',
       upstream: '',
       upstreamAhead: 0,
       upstreamBehind: 0,

@@ -47,6 +47,29 @@ test('amend refuses protected published tip', async () => {
   );
 });
 
+test('reset soft on diverged protected onto origin tip', async () => {
+  const { root, bare } = await fixture();
+  const other = `${tmpDir('hist-other-')}`;
+  sh(['clone', bare, other]);
+  gitIdentity(other, sh);
+  fs.writeFileSync(path.join(other, 'remote.txt'), 'r\n');
+  sh(['add', 'remote.txt'], other);
+  sh(['commit', '-m', 'remote ahead'], other);
+  sh(['push'], other);
+
+  fs.writeFileSync(path.join(root, 'local.txt'), 'l\n');
+  sh(['add', 'local.txt'], root);
+  sh(['commit', '-m', 'local ahead'], root);
+  sh(['fetch'], root);
+
+  const origin = (await git(['rev-parse', 'origin/main'], root)).trim();
+  const board = await ops.resetLane(root, 0, { sha: origin, mode: 'soft' });
+  assert.equal((await git(['rev-parse', 'HEAD'], root)).trim(), origin);
+  assert.ok(board.lanes[0].dirty > 0, 'local commits become staged WIP');
+  const status = execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' });
+  assert.match(status, /local\.txt/);
+});
+
 test('reset soft and hard + undo', async () => {
   const { root } = await fixture();
   let board = await ops.createLane(root, { name: 'rs', branch: 'feat/rs' });
