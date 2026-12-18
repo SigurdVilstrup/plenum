@@ -11007,6 +11007,10 @@ async function loadSetup(root) {
     agentPrompt: '',
     canAccept: false,
     draft: state.setup?.root === root ? state.setup.draft : null,
+    features: state.setup?.root === root ? state.setup.features : null,
+    detectedFeatures: [],
+    promptFeatures: [],
+    showPrompt: false,
     sharedAck: false,
   };
   renderSettings();
@@ -11026,6 +11030,9 @@ async function loadSetup(root) {
       wiring: res.wiring || null,
       agentPrompt: res.agentPrompt || '',
       canAccept: !!res.canAccept,
+      detectedFeatures: res.detectedFeatures || ['ports'],
+      promptFeatures: res.features || [],
+      features: state.setup.features || res.detectedFeatures || ['ports'],
       draft: state.setup.draft || {
         run: proposed.run || '',
         shared: typeof proposed.shared === 'string' ? proposed.shared : (proposed.shared?.run || ''),
@@ -11103,16 +11110,70 @@ const SETUP_STEPS = [
   'Review & write',
 ];
 
-function setupAgentPromptHTML(prompt) {
-  const body = prompt
-    ? `<pre class="setup-agent-prompt mono" data-agent-prompt tabindex="0">${esc(prompt)}</pre>`
-    : `<p class="muted">No prompt from doctor yet.</p>`;
+/** Setup features in brief order; `ports` is the core and can't be unticked. Mirrors SETUP_FEATURES in electron/lane/agent-prompt.mjs. */
+const SETUP_FEATURES = [
+  { id: 'ports', label: 'Ports', hint: 'Lane ports and hard-coded port hits. Always on.' },
+  { id: 'shared', label: 'Shared infra', hint: 'One DB or infra stack every lane uses.' },
+  { id: 'resources', label: 'Resources', hint: 'Multi-app stack; a lane runs only what it changes.' },
+  { id: 'secrets', label: 'Secrets', hint: 'Keys from Settings → Secrets, copied .env files.' },
+  { id: 'data', label: 'Migrations', hint: 'Schema changes that can drift between lanes.' },
+  { id: 'origins', label: 'OAuth origins', hint: 'CORS and redirect URIs that name a port.' },
+];
+
+function setupFeatureList(s) {
+  const on = new Set(['ports', ...(s?.features || [])]);
+  return SETUP_FEATURES.filter((f) => on.has(f.id)).map((f) => f.id);
+}
+
+/** The one line Copy puts on the clipboard: the agent fetches the full brief over MCP. */
+function setupCopyLine(s) {
+  return `Use the Plenum MCP: call repo.doctor with features ${setupFeatureList(s).join(', ')} and follow agentPrompt.`;
+}
+
+function setupPromptFresh(s) {
+  return setupFeatureList(s).join(',') === (s?.promptFeatures || []).join(',');
+}
+
+function setupAgentPromptHTML(s) {
+  const ticked = new Set(setupFeatureList(s));
+  const detected = new Set(s?.detectedFeatures || []);
+  const boxes = SETUP_FEATURES.map((f) => `<label class="setup-feature">
+      <input type="checkbox" data-setup-feature="${f.id}"${ticked.has(f.id) ? ' checked' : ''}${f.id === 'ports' ? ' disabled' : ''} />
+      <span><span class="setup-feature-name">${esc(f.label)}${detected.has(f.id) && f.id !== 'ports' ? ' <em>found</em>' : ''}</span><small>${esc(f.hint)}</small></span>
+    </label>`).join('');
+  const prompt = setupPromptFresh(s) ? s.agentPrompt : '';
   return `<section class="setup-agent-alt" aria-label="Agent setup"><div class="col-head">Or ask your agent to set it up</div>
-      <p class="muted">Carries the proposed recipe, every hard-coded port the scan found, and the wiring rules. The agent writes <span class="mono">.plenum/lane.yaml</span> and wires the app to read the lane ports, so you can skip these steps.</p>
-      <div class="bo-prompt-top"><span class="bo-prompt-label">Agent prompt</span>
-        <button class="btn primary" type="button" data-copy-agent-prompt${prompt ? '' : ' disabled'}>Copy</button>
+      <p class="muted">Copy one line for an agent that has the Plenum MCP. It reads the full brief, writes <span class="mono">.plenum/lane.yaml</span>, and wires the app to the lane ports. Items marked <em>found</em> came from the scan.</p>
+      <div class="setup-features" role="group" aria-label="Setup features">${boxes}</div>
+      <div class="bo-prompt-top"><span class="bo-prompt-label mono" data-setup-copy-line>${esc(setupCopyLine(s))}</span>
+        <button class="btn" type="button" data-copy-agent-prompt aria-label="Copy agent instruction">Copy</button>
       </div>
-      <details class="setup-advanced"><summary>Show prompt</summary>${body}</details></section>`;
+      <details class="setup-advanced" data-setup-prompt${s?.showPrompt ? ' open' : ''}><summary>No Plenum MCP? Show the full prompt</summary>
+        <div class="row-end"><button class="btn" type="button" data-copy-full-prompt aria-label="Copy full agent prompt">Copy full prompt</button></div>
+        <pre class="setup-agent-prompt mono" data-agent-prompt tabindex="0">${esc(prompt || 'Building prompt…')}</pre>
+      </details></section>`;
+}
+
+/** Rebuild the full brief for the ticked features (a rescan, so only when someone looks at it). */
+async function refreshSetupPrompt(s) {
+  if (setupPromptFresh(s)) return s.agentPrompt;
+  const features = setupFeatureList(s);
+  const seq = (s.promptSeq = (s.promptSeq || 0) + 1);
+  const pre = () => document.querySelector('[data-agent-prompt]');
+  if (pre()) pre().textContent = 'Building prompt…';
+  let res;
+  try {
+    res = await invoke('repo.doctor', s.root, { features });
+  } catch {
+    if (state.setup === s && seq === s.promptSeq && pre()) pre().textContent = 'Couldn’t build the prompt. Close and reopen to try again.';
+    return '';
+  }
+  // Ticks moved on (or the page closed) while scanning: the newer call wins.
+  if (state.setup !== s || seq !== s.promptSeq || setupFeatureList(s).join(',') !== features.join(',')) return '';
+  s.agentPrompt = res.agentPrompt || '';
+  s.promptFeatures = res.features || features;
+  if (pre()) pre().textContent = s.agentPrompt;
+  return s.agentPrompt;
 }
 
 function setupWizardHTML() {
@@ -11201,7 +11262,7 @@ function setupWizardHTML() {
   const next = step < SETUP_STEPS.length - 1
     ? `<button class="btn primary" type="button" data-setup-next>Continue</button>`
     : `<button class="btn primary" type="button" data-write${s.sharedAck && setupYamlHasRun(s.proposedYaml || draftToYaml(d)) ? '' : ' disabled'}>${iconHTML('files', 'sm')}Write <span class="mono">.plenum/lane.yaml</span></button>`;
-  return `${crumbs}${bar}${body}<div class="foot"><div class="row-end">${back}${next}</div></div>${setupAgentPromptHTML(s.agentPrompt)}`;
+  return `${crumbs}${bar}${body}<div class="foot"><div class="row-end">${back}${next}</div></div>${setupAgentPromptHTML(s)}`;
 }
 
 function syncSetupDraft(root) {
@@ -11290,12 +11351,14 @@ function bindSetup(root) {
           line: Number(row.dataset.hitLine),
           snippetHash: row.dataset.hitHash,
           note: 'allowlisted from Lane setup',
-        }, s.root);
+        }, s.root, { features: setupFeatureList(s) });
         s.hits = res.hits || [];
         s.origins = res.origins || s.origins;
         s.scanStats = res.scanStats || s.scanStats;
         s.findings = res.findings || s.findings;
         s.agentPrompt = res.agentPrompt || s.agentPrompt;
+        s.promptFeatures = res.features || s.promptFeatures;
+        s.promptSeq = (s.promptSeq || 0) + 1; // a scan already in flight predates the allowlist
         s.wiring = res.wiring || s.wiring;
         toast('Allowlisted', 'ok');
         renderSettings();
@@ -11303,9 +11366,26 @@ function bindSetup(root) {
     });
   });
   root.querySelector('[data-copy-agent-prompt]')?.addEventListener('click', () => {
-    const text = s.agentPrompt || root.querySelector('[data-agent-prompt]')?.textContent || '';
-    if (!text) return;
-    copyText(text, 'prompt — paste into your agent');
+    copyText(setupCopyLine(s), 'agent instruction — paste into your agent');
+  });
+  root.querySelectorAll('[data-setup-feature]').forEach((box) => {
+    box.addEventListener('change', () => {
+      const on = new Set(setupFeatureList(s));
+      if (box.checked) on.add(box.dataset.setupFeature);
+      else on.delete(box.dataset.setupFeature);
+      s.features = [...on];
+      const line = root.querySelector('[data-setup-copy-line]');
+      if (line) line.textContent = setupCopyLine(s);
+      if (s.showPrompt) refreshSetupPrompt(s);
+    });
+  });
+  root.querySelector('[data-setup-prompt]')?.addEventListener('toggle', (e) => {
+    s.showPrompt = e.target.open;
+    if (s.showPrompt) refreshSetupPrompt(s);
+  });
+  root.querySelector('[data-copy-full-prompt]')?.addEventListener('click', async () => {
+    const text = await refreshSetupPrompt(s);
+    if (text) copyText(text, 'full prompt — paste into your agent');
   });
   root.querySelector('[data-shared-ack]')?.addEventListener('change', (e) => {
     s.sharedAck = e.target.checked;

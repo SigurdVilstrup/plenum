@@ -532,3 +532,8 @@ test('parseArgs keeps everything after -- as the exec command, flags included', 
   assert.equal(p.command, 'curl -u "$A:$B" --force');
   assert.equal(parseArgs(['node', 'plenum', 'status']).command, undefined);
 });
+
+test('parseArgs reads --features for doctor', () => {
+  assert.equal(parseArgs(['node', 'plenum', 'doctor', '--features', 'secrets,shared', '.']).features, 'secrets,shared');
+  assert.equal(parseArgs(['node', 'plenum', 'doctor', '--features=data']).features, 'data');
+});

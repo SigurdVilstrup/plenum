@@ -12,8 +12,10 @@ Plenum's command-line interface for lane doctor, status, create/repair/remove, s
 on launch.
 .SH COMMANDS
 .TP
-.B doctor [path]
+.B doctor [--features a,b] [path]
 Scan the repo and propose a lane manifest.
+.B --features
+picks which setup features the agent brief covers: ports (always), shared, resources, secrets, data, origins. Default: what the scan detects.
 .TP
 .B status [path]
 Print the board (protected, lanes, worktrees). For a running lane of a recipe with resources, a second line shows where each comes from, such as

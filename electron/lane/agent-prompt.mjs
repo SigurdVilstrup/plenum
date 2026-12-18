@@ -1,3 +1,25 @@
+/** Setup features an agent brief can cover, in brief order. `ports` is the core and always on. */
+export const SETUP_FEATURES = ['ports', 'shared', 'resources', 'secrets', 'data', 'origins'];
+
+/**
+ * Validate a feature list (array or comma string): canonical order, deduped, `ports` always included.
+ * @param {string[]|string} list
+ * @returns {string[]}
+ */
+export function normalizeFeatures(list) {
+  const raw = Array.isArray(list) ? list : String(list ?? '').split(',');
+  const want = new Set(['ports']);
+  for (const item of raw) {
+    const name = String(item ?? '').trim().toLowerCase();
+    if (!name) continue;
+    if (!SETUP_FEATURES.includes(name)) {
+      throw new Error(`Unknown setup feature "${name}". Valid: ${SETUP_FEATURES.join(', ')}.`);
+    }
+    want.add(name);
+  }
+  return SETUP_FEATURES.filter((f) => want.has(f));
+}
+
 /**
  * Build a paste-ready agent brief from a doctor scan.
  * Plenum never edits the app; this tells an agent how to wire ports safely.
@@ -17,7 +39,8 @@
  *   ignoresManifest?: boolean,
  *   isVite?: boolean,
  *   scanStats?: { scannedFiles?: number, totalFiles?: number, truncated?: boolean, method?: string },
- * }} ctx
+ *   features?: string[],
+ * }} ctx  `features` limits the brief to those setup features (default: all).
  * @returns {string}
  */
 export function buildAgentPrompt(ctx = {}) {
@@ -39,11 +62,16 @@ export function buildAgentPrompt(ctx = {}) {
   const findings = Array.isArray(ctx.findings) ? ctx.findings : [];
   const missingSecrets = Array.isArray(ctx.missingSecrets) ? ctx.missingSecrets : [];
   const missingIgnores = Array.isArray(ctx.missingIgnores) ? ctx.missingIgnores : [];
+  const features = ctx.features ? normalizeFeatures(ctx.features) : SETUP_FEATURES;
+  const on = (f) => features.includes(f);
+  const left = SETUP_FEATURES.filter((f) => !on(f));
 
   const lines = [];
   lines.push('# Plenum lane wiring');
   lines.push('');
   lines.push('You are wiring this repo so Plenum lanes can run in parallel. A `.plenum/lane.yaml` recipe alone is not enough: the app must honor the ports Plenum injects.');
+  lines.push('');
+  lines.push(`Covers: ${features.join(', ')}.${left.length ? ` Left out: ${left.join(', ')} — if the repo turns out to need one, call MCP \`repo.doctor\` again with it added to the \`features\` list above (no MCP: ask the user to tick it in Plenum Lane setup and copy the prompt again).` : ''}`);
   lines.push('');
   lines.push('## Rules (non-negotiable)');
   lines.push('');
@@ -54,27 +82,31 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('- Plenum exports `PLENUM_LANE`, `PLENUM_OFFSET`, `PLENUM_SLOTS` (when `ports.slots` is set), plus `PLENUM_PORT_<NAME>` and `PLENUM_URL_<NAME>` for every `ports.expose` entry. Use `env.set` for repo-specific renames or `{port.<name>}` / `{url.<name>}` / `{ports.<name>.all}` / `{urls.<name>.all}` templates.');
   lines.push('- If a hit is intentional and must stay fixed, allowlist it under `.plenum/port-allowlist` instead of fighting it.');
   lines.push('- Keep `.plenum/lane.yaml` (and `.plenum/port-allowlist` if used) tracked in git; ignore local markers (`.plenum/prepared`, `.plenum/applied-migrations`) in `.gitignore` — never ignore all of `.plenum/`.');
-  lines.push('- Credentials: prefer `env.from` + Settings → Secrets (see Secrets & env below). Never print secret values, invent a parallel credentials store, or treat a missing `.env` as broken when `env.from` is in use.');
-  lines.push('');
-  lines.push('## Secrets & env');
-  lines.push('');
-  lines.push('Two separate mechanisms — do not conflate them:');
-  lines.push('- **`env.copy`**: on lane create / Repair / Open as lane, Plenum copies listed **existing** files from Protected into the lane at the same relative path (e.g. `.env`). It does **not** invent those files or write Settings secrets into them. If a listed source is missing on Protected, create/repair fails.');
-  lines.push('- **`env.from`**: `lane.yaml` lists **key names only**. Values live encrypted on this machine in **Settings → Secrets** (not in the worktree, not in git). On `lane.up` / `lane.test` / shared / resource start, Plenum injects those keys into the **process environment** of the commands it spawns. Apps started outside Plenum do not get them unless a copied `.env` (or similar) is already on disk.');
-  lines.push('- Prefer **`env.from`** for passwords and API tokens so lanes work without a root `.env`. Use **`env.copy`** only when the stack truly needs untracked files present in each worktree.');
-  lines.push('- **Use secrets through Plenum, by name.** For sign-in tests, API calls and scripts, run them with MCP `lane.exec` (or `plenum exec <lane> -- \'<command>\'`), `lane.test` or `lane.up`, and refer to the value as `$NAME` / `process.env.NAME`. Plenum injects it into that process and shows `[secret:NAME]` in everything it returns, so you never see the value. Never ask the user to paste a secret, never write one into a file, and don\'t read `.env` files or process environments for one.');
-  lines.push('- `secrets.get` returns raw values only when the user has set **Settings → Agents → Expose secret values to agents** to Allow and turned on **Agents can read** for that key (both off by default). Use it only when a value must be typed by hand and `lane.exec` can\'t do the job. If Start/Test fails for missing secrets, ask the user to set the named keys in Settings → Secrets.');
-  const envFrom = Array.isArray(proposed.env?.from)
-    ? proposed.env.from.map((k) => String(k || '').trim()).filter(Boolean)
-    : [];
-  if (envFrom.length) {
-    lines.push(`- This recipe declares \`env.from\`: ${envFrom.map((k) => `\`${k}\``).join(', ')}.`);
-  }
-  const envCopy = Array.isArray(proposed.env?.copy)
-    ? proposed.env.copy.map((p) => String(p || '').trim()).filter(Boolean)
-    : [];
-  if (envCopy.length) {
-    lines.push(`- This recipe declares \`env.copy\`: ${envCopy.map((p) => `\`${p}\``).join(', ')} (must exist on Protected).`);
+  lines.push(on('secrets')
+    ? '- Credentials: prefer `env.from` + Settings → Secrets (see Secrets & env below). Never print secret values, invent a parallel credentials store, or treat a missing `.env` as broken when `env.from` is in use.'
+    : '- Never print secret values or write them into files.');
+  if (on('secrets')) {
+    lines.push('');
+    lines.push('## Secrets & env');
+    lines.push('');
+    lines.push('Two separate mechanisms — do not conflate them:');
+    lines.push('- **`env.copy`**: on lane create / Repair / Open as lane, Plenum copies listed **existing** files from Protected into the lane at the same relative path (e.g. `.env`). It does **not** invent those files or write Settings secrets into them. If a listed source is missing on Protected, create/repair fails.');
+    lines.push('- **`env.from`**: `lane.yaml` lists **key names only**. Values live encrypted on this machine in **Settings → Secrets** (not in the worktree, not in git). On `lane.up` / `lane.test` / shared / resource start, Plenum injects those keys into the **process environment** of the commands it spawns. Apps started outside Plenum do not get them unless a copied `.env` (or similar) is already on disk.');
+    lines.push('- Prefer **`env.from`** for passwords and API tokens so lanes work without a root `.env`. Use **`env.copy`** only when the stack truly needs untracked files present in each worktree.');
+    lines.push('- **Use secrets through Plenum, by name.** For sign-in tests, API calls and scripts, run them with MCP `lane.exec` (or `plenum exec <lane> -- \'<command>\'`), `lane.test` or `lane.up`, and refer to the value as `$NAME` / `process.env.NAME`. Plenum injects it into that process and shows `[secret:NAME]` in everything it returns, so you never see the value. Never ask the user to paste a secret, never write one into a file, and don\'t read `.env` files or process environments for one.');
+    lines.push('- `secrets.get` returns raw values only when the user has set **Settings → Agents → Expose secret values to agents** to Allow and turned on **Agents can read** for that key (both off by default). Use it only when a value must be typed by hand and `lane.exec` can\'t do the job. If Start/Test fails for missing secrets, ask the user to set the named keys in Settings → Secrets.');
+    const envFrom = Array.isArray(proposed.env?.from)
+      ? proposed.env.from.map((k) => String(k || '').trim()).filter(Boolean)
+      : [];
+    if (envFrom.length) {
+      lines.push(`- This recipe declares \`env.from\`: ${envFrom.map((k) => `\`${k}\``).join(', ')}.`);
+    }
+    const envCopy = Array.isArray(proposed.env?.copy)
+      ? proposed.env.copy.map((p) => String(p || '').trim()).filter(Boolean)
+      : [];
+    if (envCopy.length) {
+      lines.push(`- This recipe declares \`env.copy\`: ${envCopy.map((p) => `\`${p}\``).join(', ')} (must exist on Protected).`);
+    }
   }
   lines.push('');
   lines.push('## Recipe snapshot');
@@ -139,7 +171,7 @@ export function buildAgentPrompt(ctx = {}) {
   if (missingIgnores.length) {
     lines.push(`- Missing from \`.gitignore\`: ${missingIgnores.map((p) => `\`${p}\``).join(', ')}`);
   }
-  if (missingSecrets.length) {
+  if (on('secrets') && missingSecrets.length) {
     lines.push(`- **Missing \`env.from\` values on this machine**: ${missingSecrets.map((k) => `\`${k}\``).join(', ')}. Ask the user to set them in Settings → Secrets — do not invent values or dig \`.env\` contents for credentials.`);
   }
   lines.push('');
@@ -159,13 +191,18 @@ export function buildAgentPrompt(ctx = {}) {
     if (hits.length > 40) lines.push(`- …and ${hits.length - 40} more`);
   }
 
-  if (origins.length) {
+  // Asked for explicitly: show it even with no hits, so the agent still checks by hand.
+  if (on('origins') && (origins.length || ctx.features)) {
     lines.push('');
     lines.push('## Origin allowlists & OAuth redirects');
     lines.push('');
-    lines.push('Found origin/redirect checks that often reject lane ports unless updated:');
-    for (const o of origins.slice(0, 15)) {
-      lines.push(`- \`${o.path}:${o.line}\` (${o.kind}) — \`${o.snippet}\``);
+    if (origins.length) {
+      lines.push('Found origin/redirect checks that often reject lane ports unless updated:');
+      for (const o of origins.slice(0, 15)) {
+        lines.push(`- \`${o.path}:${o.line}\` (${o.kind}) — \`${o.snippet}\``);
+      }
+    } else {
+      lines.push('The scan found no origin/redirect checks. Still look for CORS allowlists and OAuth redirect URIs that name a fixed port.');
     }
     lines.push('- Set `ports.slots` in `.plenum/lane.yaml` to bound slot count, use `{urls.<name>.all}` for CORS/allowlists, and run `plenum origins --format entra` (or `csv`/`json`) to hand external OAuth redirect URIs to whoever manages the IdP.');
   }
@@ -182,14 +219,18 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('');
   lines.push('## What to do');
   lines.push('');
-  lines.push('1. Ensure `.plenum/lane.yaml` has `run`, named `ports.expose` (with `{ port, kind }`), `ready` probes where helpful, and `env.set` for renamed vars, and ensure `.gitignore` ignores `.plenum/prepared` and `.plenum/applied-migrations` (not all of `.plenum/`).');
-  lines.push('2. For each hit (or each service that listens/calls a port), teach the code to read `PLENUM_PORT_*` / `PLENUM_URL_*` or matching `env.set` vars with today\'s hard-coded value as default.');
-  const apiExample = ctx.isVite ? 'VITE_API_URL' : 'API_URL';
-  lines.push(`3. Keep frontends pointing at backends via env (e.g. \`${apiExample}\` → \`http://localhost:{port.api}\`), not fixed localhost ports.`);
-  lines.push('4. Aspire / docker-compose: pin host ports from env; use `shared: { run, ready, stop }` for shared DBs/infra (runs once in Protected with clean env, survives lane `down`) and `data.pending` / `data.apply` when shared schema migrations can drift. For a multi-app stack, describe the slices as `resources:` with `needs:` (mark infra `shared: true`; optional `protected: shared` lets lanes borrow from a running Protected instead of a separate baseline; see `manifest.reference`) so a lane runs only the resources it changes and borrows the rest. Start a partial stack with `plenum up <lane> --with web` or MCP `lane.up { resources: ["web"] }`; `lane.status` then shows each resource as own, protected, baseline or shared.');
-  lines.push('5. For credentials: declare names under `env.from` and have the user set values in Settings → Secrets; use them by name through MCP `lane.exec` / `lane.test` / `lane.up` (or the board) so injection happens. `secrets.get` is a last resort — never dump all keys.');
-  lines.push('6. Preserve existing line endings (`CRLF`/`LF`) and run the repo formatter before committing.');
-  lines.push('7. Confirm without Plenum: usual start still works. Confirm parallel lanes with `plenum verify --lanes 0,1`.');
+  const steps = [
+    'Ensure `.plenum/lane.yaml` has `run`, named `ports.expose` (with `{ port, kind }`), `ready` probes where helpful, and `env.set` for renamed vars, and ensure `.gitignore` ignores `.plenum/prepared` and `.plenum/applied-migrations` (not all of `.plenum/`).',
+    'For each hit (or each service that listens/calls a port), teach the code to read `PLENUM_PORT_*` / `PLENUM_URL_*` or matching `env.set` vars with today\'s hard-coded value as default.',
+    `Keep frontends pointing at backends via env (e.g. \`${ctx.isVite ? 'VITE_API_URL' : 'API_URL'}\` → \`http://localhost:{port.api}\`), not fixed localhost ports.`,
+  ];
+  if (on('shared')) steps.push('Shared infra (Aspire / docker-compose): pin host ports from env; use `shared: { run, ready, stop }` for shared DBs/infra (runs once in Protected with clean env, survives lane `down`).');
+  if (on('data')) steps.push('Migrations: declare `data.pending` / `data.apply` so Plenum can tell when shared schema migrations drift between lanes (see `manifest.reference`).');
+  if (on('resources')) steps.push('For a multi-app stack, describe the slices as `resources:` with `needs:` (mark infra `shared: true`; optional `protected: shared` lets lanes borrow from a running Protected instead of a separate baseline; see `manifest.reference`) so a lane runs only the resources it changes and borrows the rest. Start a partial stack with `plenum up <lane> --with web` or MCP `lane.up { resources: ["web"] }`; `lane.status` then shows each resource as own, protected, baseline or shared.');
+  if (on('secrets')) steps.push('For credentials: declare names under `env.from` and have the user set values in Settings → Secrets; use them by name through MCP `lane.exec` / `lane.test` / `lane.up` (or the board) so injection happens. `secrets.get` is a last resort — never dump all keys.');
+  steps.push('Preserve existing line endings (`CRLF`/`LF`) and run the repo formatter before committing.');
+  steps.push('Confirm without Plenum: usual start still works. Confirm parallel lanes with `plenum verify --lanes 0,1`.');
+  steps.forEach((step, i) => lines.push(`${i + 1}. ${step}`));
   lines.push('');
   lines.push('## Done when');
   lines.push('');
@@ -197,7 +238,7 @@ export function buildAgentPrompt(ctx = {}) {
   lines.push('- Non-Plenum developers can still start the stack with the existing scripts.');
   lines.push('- Remaining hard-coded ports are either env-backed or intentionally allowlisted.');
   lines.push('- `.plenum/lane.yaml` is tracked while `.plenum/prepared` and `.plenum/applied-migrations` are gitignored.');
-  if (findings.some((f) => /apphost|aspire|docker-compose|compose\./i.test(f))) {
+  if ((on('shared') || on('resources')) && findings.some((f) => /apphost|aspire|docker-compose|compose\./i.test(f))) {
     lines.push('');
     lines.push('## Note');
     lines.push('');

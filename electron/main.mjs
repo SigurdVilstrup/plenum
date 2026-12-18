@@ -606,10 +606,10 @@ function tabRoot(root) {
   return abs;
 }
 
-ipcMain.handle('repo.doctor', async (_e, rootArg) => {
+ipcMain.handle('repo.doctor', async (_e, rootArg, opts) => {
   const root = tabRoot(rootArg);
   if (!root) throw new Error('No repository open.');
-  const result = await doctor(root);
+  const result = await doctor(root, { features: opts?.features });
   return {
     findings: result.findings,
     proposedYaml: result.proposedYaml,
@@ -623,6 +623,8 @@ ipcMain.handle('repo.doctor', async (_e, rootArg) => {
     scanStats: result.scanStats || null,
     wiring: result.wiring || null,
     agentPrompt: result.agentPrompt || '',
+    features: result.features,
+    detectedFeatures: result.detectedFeatures,
   };
 });
 /** Run `write`; when it changed the recipe's resources or Protected setting, rewire running lanes (load state via status events). */
@@ -666,12 +668,12 @@ ipcMain.handle('repo.migrateResources', async (_e, rootArg) => {
     return boardCoord.load(root);
   });
 });
-ipcMain.handle('repo.allowlistPort', async (_e, entry, rootArg) => {
+ipcMain.handle('repo.allowlistPort', async (_e, entry, rootArg, opts) => {
   const root = tabRoot(rootArg);
   if (!root) throw new Error('No repository open.');
   const { addAllowlistEntry } = await import('./lane/port-scour.mjs');
   await addAllowlistEntry(root, entry || {});
-  return doctor(root);
+  return doctor(root, { features: opts?.features });
 });
 
 ipcMain.handle('os.pickFolder', async (_e, opts) => {

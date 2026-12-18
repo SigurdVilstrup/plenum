@@ -276,7 +276,7 @@ When the resources are valid, Start runs them instead of `run`. If the block is 
 
 | Tool | What it does |
 | --- | --- |
-| `repo.doctor` | Check the repo and return findings, origin audit, diff, and `agentPrompt` |
+| `repo.doctor` | Check the repo and return findings, origin audit, diff, and `agentPrompt`; `features: ["secrets", "shared"]` picks what the brief covers (default: what the scan finds) |
 | `lane.create` | Create a new lane |
 | `lane.up` / `lane.down` | Start or stop a lane's runner (`lane.up` takes `resources: ["web"]` to run only those) |
 | `lane.test` | Run the lane's `test` command |
@@ -288,12 +288,14 @@ When the resources are valid, Start runs them instead of `run`. If the block is 
 | `secrets.get` | Read `env.from` values (only when Expose secret values to agents is Allow and the key has Agents can read on) |
 | `manifest.reference` | Return the authoritative `.plenum/lane.yaml` schema and env contract |
 
+The server also offers one prompt, `setup` (`/mcp__plenum__setup secrets,shared` in Claude Code), which asks the agent to set up lanes for the features you list. Setup features: `ports` (always on), `shared`, `resources`, `secrets`, `data` (migrations), `origins` (CORS/OAuth). In Lane setup, tick them under **Or ask your agent** and Copy gives the one-line request.
+
 You decide what agents may do under **Settings → Agents** (`~/.plenum/agents.json`). By default they can start, stop, test, and create lanes; remove is allowed; writing `.plenum/lane.yaml` and exposing secret values are off. Agents never get `force`.
 
 The same verbs from a terminal (`plenum --help`, or `man plenum` after Add to PATH):
 
 ```bash
-plenum doctor [path]
+plenum doctor [--features ports,secrets] [path]
 plenum create <name> [path]
 plenum repair <lane> [path]
 plenum up <lane> [path]        # lane 0 is protected

@@ -8,6 +8,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { manifestPath } from '../paths.mjs';
 import { doctor, acceptManifest } from '../lane/doctor.mjs';
+import { SETUP_FEATURES, normalizeFeatures } from '../lane/agent-prompt.mjs';
 import { loadManifest, manifestReference } from '../lane/manifest.mjs';
 import { getMap, listAgentKeys, listKeys, secretsFilePath, validateSecretKey } from '../lane/secrets.mjs';
 import { makeRedactor, redactDeep } from '../lane/redact.mjs';
@@ -50,11 +51,16 @@ const TOOLS = [
   {
     name: 'repo.doctor',
     description:
-      'Scan the repo and propose a lane manifest plus diff (when .plenum/lane.yaml exists), origin audit, frontends, and agentPrompt. Always read agentPrompt after this call — the recipe alone does not make parallel lanes work; follow the prompt to wire the app. Writes nothing unless write is true, and then only when the repo has no lane.yaml yet (writes .plenum/lane.yaml and ensures local .plenum markers are in .gitignore).',
+      'Scan the repo and propose a lane manifest plus diff (when .plenum/lane.yaml exists), origin audit, frontends, and agentPrompt. agentPrompt covers the setup features in `features` (default: detectedFeatures, what the scan found); the result lists both. Always read agentPrompt after this call — the recipe alone does not make parallel lanes work; follow the prompt to wire the app. Writes nothing unless write is true, and then only when the repo has no lane.yaml yet (writes .plenum/lane.yaml and ensures local .plenum markers are in .gitignore).',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Repo root (default: cwd)' },
+        features: {
+          type: 'array',
+          items: { type: 'string', enum: SETUP_FEATURES },
+          description: 'Setup features agentPrompt covers: ports (always on), shared (shared DB/infra), resources (multi-app slices), secrets (env.from / env.copy), data (migrations), origins (CORS/OAuth). Omit to use what the scan detects.',
+        },
         write: { type: 'boolean', description: 'Write the proposed lane.yaml and ensure local .plenum markers are in .gitignore (only if none exists and the user allows it)' },
       },
     },
@@ -352,7 +358,7 @@ export async function callTool(name, args = {}) {
   switch (name) {
     case 'repo.doctor': {
       const root = repoPath(args.path);
-      const result = await doctor(root);
+      const result = await doctor(root, { features: args.features });
       if (!args.write) return textResult(result);
       if (fs.existsSync(manifestPath(root))) {
         throw new Error('Refused: this repo already has lane setup. Agents can create it but not replace it; the user edits .plenum/lane.yaml themselves.');
@@ -503,6 +509,32 @@ async function callToolRedacted(name, args) {
   return redactDeep(result, await redactorFor(args));
 }
 
+const PROMPTS = [
+  {
+    name: 'setup',
+    description: 'Set up Plenum lanes for this repo: write .plenum/lane.yaml and wire the app to the lane ports, covering the features you list.',
+    arguments: [
+      {
+        name: 'features',
+        description: `Comma-separated: ${SETUP_FEATURES.join(', ')}. ports is always on. Leave empty to use what the scan detects.`,
+        required: false,
+      },
+    ],
+  },
+];
+
+/**
+ * The `setup` prompt's message: points the agent at repo.doctor with the chosen features.
+ * @param {string} [featuresArg] comma list; empty → detected
+ */
+export function setupPromptText(featuresArg) {
+  const list = String(featuresArg ?? '').trim() ? normalizeFeatures(featuresArg) : null;
+  const call = list
+    ? `call the Plenum MCP tool repo.doctor with features ${JSON.stringify(list)}`
+    : 'call the Plenum MCP tool repo.doctor (without features, so it uses what the scan detects)';
+  return `Set up Plenum lanes for this repo: ${call}, then follow agentPrompt from the result step by step.`;
+}
+
 /** Handle one JSON-RPC request object. Returns response or null for notifications. */
 export async function handleMessage(msg) {
   if (!msg || typeof msg !== 'object') return null;
@@ -518,7 +550,7 @@ export async function handleMessage(msg) {
         id,
         result: {
           protocolVersion: PROTOCOL,
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, prompts: {} },
           serverInfo: SERVER_INFO,
           instructions: INSTRUCTIONS,
         },
@@ -536,6 +568,25 @@ export async function handleMessage(msg) {
       } catch (err) {
         return { jsonrpc: '2.0', id, result: errorResult(err) };
       }
+    }
+    if (method === 'prompts/list') {
+      return { jsonrpc: '2.0', id, result: { prompts: PROMPTS } };
+    }
+    if (method === 'prompts/get') {
+      if (params?.name !== 'setup') {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown prompt: ${params?.name}` } };
+      }
+      let text;
+      try {
+        text = setupPromptText(params?.arguments?.features);
+      } catch (err) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: err.message } };
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { description: PROMPTS[0].description, messages: [{ role: 'user', content: { type: 'text', text } }] },
+      };
     }
     if (method === 'ping') {
       return { jsonrpc: '2.0', id, result: {} };

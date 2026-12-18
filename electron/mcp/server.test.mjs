@@ -613,3 +613,26 @@ test('manifest.reference documents env.from; doctor/up never leak values; secret
     await r.rm();
   }
 });
+
+test('prompts: setup lists a features argument and points at repo.doctor', async () => {
+  const init = await handleMessage({ jsonrpc: '2.0', id: 30, method: 'initialize', params: {} });
+  assert.ok(init.result.capabilities.prompts);
+  const list = await handleMessage({ jsonrpc: '2.0', id: 31, method: 'prompts/list' });
+  const setup = list.result.prompts.find((p) => p.name === 'setup');
+  assert.equal(setup.arguments[0].name, 'features');
+
+  const get = await handleMessage({ jsonrpc: '2.0', id: 32, method: 'prompts/get', params: { name: 'setup', arguments: { features: 'secrets, shared' } } });
+  assert.match(get.result.messages[0].content.text, /repo\.doctor with features \["ports","shared","secrets"\]/);
+  const bare = await handleMessage({ jsonrpc: '2.0', id: 33, method: 'prompts/get', params: { name: 'setup', arguments: {} } });
+  assert.match(bare.result.messages[0].content.text, /without features/);
+  const bad = await handleMessage({ jsonrpc: '2.0', id: 34, method: 'prompts/get', params: { name: 'setup', arguments: { features: 'oauth' } } });
+  assert.match(bad.error.message, /Unknown setup feature "oauth"/);
+  const unknown = await handleMessage({ jsonrpc: '2.0', id: 35, method: 'prompts/get', params: { name: 'nope' } });
+  assert.equal(unknown.error.code, -32602);
+});
+
+test('tools/list repo.doctor offers a features enum', async () => {
+  const res = await handleMessage({ jsonrpc: '2.0', id: 36, method: 'tools/list' });
+  const t = res.result.tools.find((x) => x.name === 'repo.doctor');
+  assert.deepEqual(t.inputSchema.properties.features.items.enum, ['ports', 'shared', 'resources', 'secrets', 'data', 'origins']);
+});

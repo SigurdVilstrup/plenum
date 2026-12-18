@@ -4153,6 +4153,60 @@ a.navitem {
   font-weight: 500;
   color: var(--ink-tertiary);
 }
+.setup .bo-prompt-label[data-setup-copy-line] {
+  font-weight: 400;
+  color: var(--ink-muted);
+  padding: 6px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.setup .setup-features {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 10px 0 12px;
+}
+.setup .setup-feature {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.setup .setup-feature input {
+  margin: 2px 0 0;
+  accent-color: var(--primary);
+}
+.setup .setup-feature > span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.setup .setup-feature em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--ink-tertiary);
+  margin-left: 4px;
+}
+.setup .setup-feature:has(input:disabled) {
+  cursor: default;
+  color: var(--ink-muted);
+}
+.setup .setup-feature small {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-tertiary);
+}
+.setup .setup-advanced .row-end {
+  margin-bottom: 6px;
+}
 .setup .col-head small {
   font-weight: 400;
   color: var(--ink-tertiary);

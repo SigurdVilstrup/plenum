@@ -13,7 +13,7 @@ import {
   filterHits,
   wiringChecks,
 } from './port-scour.mjs';
-import { buildAgentPrompt } from './agent-prompt.mjs';
+import { buildAgentPrompt, normalizeFeatures } from './agent-prompt.mjs';
 import { listKeys as listSecretKeys, validateSecretKey } from './secrets.mjs';
 
 /** Per-worktree / local marker files under `.plenum/` that belong in `.gitignore` (never ignore all of `.plenum/`). */
@@ -22,12 +22,20 @@ export const LOCAL_GITIGNORE_ENTRIES = [
   '.plenum/applied-migrations',
 ];
 
+/** Common migration folders; any of them turns on the `data` setup feature. */
+const MIGRATION_DIRS = ['migrations', 'prisma/migrations', 'db/migrate', 'alembic', 'Migrations', 'supabase/migrations'];
+
 /**
  * Read-only lane doctor. Proposes a v1 manifest; writes nothing.
+ * `features` limits `agentPrompt` to those setup features; omitted, it uses `detectedFeatures`.
  * @param {string} repoPath
+ * @param {{ features?: string[]|string }} [opts]
  */
-export async function doctor(repoPath) {
+export async function doctor(repoPath, opts = {}) {
   const root = path.resolve(repoPath);
+  // Validate before the scan so a typo fails fast.
+  const empty = opts.features == null || (typeof opts.features === 'string' && !opts.features.trim());
+  const asked = empty ? null : normalizeFeatures(opts.features);
   const findings = [];
   const proposed = {
     version: 1,
@@ -94,9 +102,11 @@ export async function doctor(repoPath) {
     }
   }
 
+  let hasCompose = false;
   for (const name of ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml']) {
     const full = path.join(root, name);
     if (await exists(full)) {
+      hasCompose = true;
       findings.push(`found ${name}`);
       const dbHint = await detectComposeDbHint(full);
       if (dbHint) findings.push(`compose defines shared-style services (${dbHint}) — consider shared: { run, ready }`);
@@ -140,7 +150,8 @@ export async function doctor(repoPath) {
     );
   }
 
-  if (hasNx || apphosts.length || aspireConfigs.length || appHostCsprojs.length) {
+  const hasAspire = Boolean(apphosts.length || aspireConfigs.length || appHostCsprojs.length);
+  if (hasNx || hasAspire) {
     findings.push(
       'multi-app stack? describe the slices as `resources:` with `needs:` (see manifest.reference) so lanes can run only what they change',
     );
@@ -252,8 +263,23 @@ export async function doctor(repoPath) {
     );
   }
 
+  const migrationDirs = [];
+  for (const rel of MIGRATION_DIRS) {
+    if (await exists(path.join(root, rel))) migrationDirs.push(rel);
+  }
+  const resourceDefs = Object.values(existing?.resources || {});
+  const detectedFeatures = normalizeFeatures([
+    (hasCompose || hasAspire || existing?.shared || resourceDefs.some((r) => r?.shared)) && 'shared',
+    (hasNx || hasAspire || resourceDefs.length) && 'resources',
+    (envFiles.length || existing?.env?.from?.length || existing?.env?.copy?.length) && 'secrets',
+    (migrationDirs.length || Object.values(existing?.data || {}).some((v) => v != null)) && 'data',
+    origins.length && 'origins',
+  ].filter(Boolean));
+  const features = asked || detectedFeatures;
+
   const proposedYaml = dumpManifest(proposed);
   const agentPrompt = buildAgentPrompt({
+    features,
     proposed,
     existing,
     diff,
@@ -296,6 +322,8 @@ export async function doctor(repoPath) {
       method: scan.method,
     },
     agentPrompt,
+    features,
+    detectedFeatures,
   };
 }
 

@@ -691,3 +691,44 @@ test('legacy shared + run migrates to infra → apps resources', async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('doctor detects setup features and lets an explicit list win', async () => {
+  const root = fixtureRepo({ apphost: false, makefile: false });
+  try {
+    let res = await doctor(root);
+    assert.deepEqual(res.detectedFeatures, ['ports', 'shared', 'secrets']);
+    assert.deepEqual(res.features, res.detectedFeatures);
+    assert.match(res.agentPrompt, /## Secrets & env/);
+
+    fs.mkdirSync(path.join(root, 'prisma', 'migrations'), { recursive: true });
+    res = await doctor(root, { features: ['ports'] });
+    assert.deepEqual(res.detectedFeatures, ['ports', 'shared', 'secrets', 'data']);
+    assert.deepEqual(res.features, ['ports']);
+    assert.doesNotMatch(res.agentPrompt, /## Secrets & env/);
+    assert.match(res.agentPrompt, /Left out: shared, resources, secrets, data, origins/);
+
+    await assert.rejects(doctor(root, { features: 'ports,nope' }), /Unknown setup feature "nope"/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('doctor detects only ports on a bare repo', async () => {
+  const root = fixtureRepo({ compose: false, makefile: false, apphost: false, envFile: null });
+  try {
+    const res = await doctor(root);
+    assert.deepEqual(res.detectedFeatures, ['ports']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('doctor treats an empty features string as unset', async () => {
+  const root = fixtureRepo({ apphost: false, makefile: false });
+  try {
+    const res = await doctor(root, { features: ' ' });
+    assert.deepEqual(res.features, res.detectedFeatures);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

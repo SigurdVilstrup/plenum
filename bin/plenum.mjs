@@ -32,7 +32,7 @@ import { loadBoard } from '../electron/git/board.mjs';
 import { createLane, removeLane, repairLane } from '../electron/git/ops.mjs';
 
 export const USAGE = `Usage:
-  plenum doctor [--migrate] [path]
+  plenum doctor [--migrate] [--features ports,secrets,…] [path]
   plenum status [path]
   plenum usage [path]
   plenum up <lane> [--with a,b] [--force] [--wait] [path]
@@ -75,6 +75,7 @@ const VALUE_FLAGS = new Map([
   ['--timeout', 'timeout'],
   ['--lane', 'lane'],
   ['--with', 'with'],
+  ['--features', 'features'],
 ]);
 
 /** @param {string[]} argv */
@@ -157,6 +158,7 @@ export function printHuman(cmd, data) {
       : '(cannot accept yet — add a run: command first)');
     if (data.agentPrompt) {
       console.log('');
+      if (data.features) console.log(`Setup features: ${data.features.join(', ')} (detected: ${data.detectedFeatures.join(', ')}; pick with --features)`);
       console.log('Wiring prompt: use --json and read agentPrompt (recipe alone does not wire the app).');
     }
     return;
@@ -349,7 +351,7 @@ async function runCommand(parsed, redact) {
   switch (cmd) {
     case 'doctor':
       if (parsed.migrate) await migrateResources(repoPath(rest[0]));
-      out = await doctor(repoPath(rest[0]));
+      out = await doctor(repoPath(rest[0]), { features: parsed.features });
       break;
     case 'status': {
       const board = await loadBoard(repoPath(rest[0]));
