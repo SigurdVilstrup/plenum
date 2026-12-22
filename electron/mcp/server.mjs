@@ -6,11 +6,11 @@
 import readline from 'node:readline';
 import path from 'node:path';
 import fs from 'node:fs';
-import { manifestPath, runHome } from '../paths.mjs';
+import { manifestPath } from '../paths.mjs';
 import { doctor, acceptManifest } from '../lane/doctor.mjs';
 import { SETUP_FEATURES, normalizeFeatures } from '../lane/agent-prompt.mjs';
 import { loadManifest, manifestReference } from '../lane/manifest.mjs';
-import { getMap, listAgentKeys, listKeys, secretsFilePath, validateSecretKey } from '../lane/secrets.mjs';
+import { getMap, isInternalRoot, listAgentKeys, listKeys, secretsFilePath, validateSecretKey } from '../lane/secrets.mjs';
 import { makeRedactor, redactDeep } from '../lane/redact.mjs';
 import {
   up,
@@ -260,11 +260,7 @@ async function resolveSecretsRoot(root) {
     const common = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root)).trim();
     if (common && path.basename(common) === '.git') resolved = path.dirname(common);
   } catch { /* non-git fixture */ }
-  const abs = path.resolve(resolved);
-  const home = path.resolve(runHome());
-  if (abs === home || abs.startsWith(home + path.sep)) {
-    throw new Error('Refused: internal Plenum state directory is not a repository.');
-  }
+  if (isInternalRoot(resolved)) throw new Error('Refused: internal Plenum state directory is not a repository.');
   return resolved;
 }
 

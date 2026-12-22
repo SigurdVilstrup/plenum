@@ -17,6 +17,20 @@ function canonicalPath(p) {
   try { return fs.realpathSync.native(abs); } catch { return abs; }
 }
 
+/**
+ * True when `root` is Plenum's own state folder (Team session, vault keys) or inside it.
+ * Compared on real paths, so a symlink can't dress it up as a repo.
+ */
+export function isInternalRoot(root, home = runHome()) {
+  const a = canonicalPath(root);
+  const h = canonicalPath(home);
+  return a === h || a.startsWith(h + path.sep);
+}
+
+function refuseInternalRoot(root, opts) {
+  if (isInternalRoot(root, opts.home)) throw new Error('Refused: internal Plenum state directory is not a repository.');
+}
+
 /** Validate a secret env var name (letters, digits, underscores; cannot start with digit). */
 export function validateSecretKey(key) {
   const k = String(key ?? '').trim();
@@ -489,6 +503,7 @@ export async function rename(root, from, to, opts = {}) {
 
 /** Resolve all `manifest.env.from` secrets for `root`, throwing `SECRETS_MISSING` if any are unset. */
 export async function resolveManifestSecrets(root, manifest, opts = {}) {
+  refuseInternalRoot(root, opts);
   const req = manifest?.env?.from || [];
   if (!req.length) return {};
   return getMap(root, req, opts);
@@ -497,7 +512,7 @@ export async function resolveManifestSecrets(root, manifest, opts = {}) {
 /** Best-effort secret lookup for stop/setup/readiness paths; never throws on missing or locked keychain. */
 export async function readAvailableSecrets(root, manifest, opts = {}) {
   const req = manifest?.env?.from || [];
-  if (!req.length) return {};
+  if (!req.length || isInternalRoot(root, opts.home)) return {};
   try {
     const stored = new Set(await listKeys(root, opts));
     const present = req.filter((k) => stored.has(k));

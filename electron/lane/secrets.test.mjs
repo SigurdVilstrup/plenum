@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   getMap,
   has,
+  isInternalRoot,
   listAgentKeys,
   listKeys,
   readAvailableSecrets,
@@ -263,6 +264,26 @@ test('agent access is per key: off by default, survives updates, follows rename,
     await setAgentAccess(repo, 'C', true, o);
     await setAgentAccess(repo, 'C', false, o);
     assert.deepEqual(await listAgentKeys(repo, o), []);
+  } finally {
+    cleanup();
+  }
+});
+
+test('env.from never resolves inside Plenum\'s own state folder, symlinks included', async () => {
+  const { dir, home, cleanup } = makeTempEnv();
+  const keyProvider = makeFakeKeyProvider();
+  try {
+    const team = path.join(home, 'run', 'team');
+    fs.mkdirSync(team, { recursive: true });
+    await set(team, 'TEAM_SESSION', 'session-value', { home, keyProvider });
+    const link = path.join(dir, 'looks-like-a-repo');
+    fs.symlinkSync(team, link);
+    const manifest = { env: { from: ['TEAM_SESSION'] } };
+    assert.equal(isInternalRoot(link, home), true);
+    await assert.rejects(resolveManifestSecrets(team, manifest, { home, keyProvider }), /internal Plenum state/);
+    await assert.rejects(resolveManifestSecrets(link, manifest, { home, keyProvider }), /internal Plenum state/);
+    assert.deepEqual(await readAvailableSecrets(link, manifest, { home, keyProvider }), {});
+    assert.equal(isInternalRoot(path.join(dir, 'repo'), home), false);
   } finally {
     cleanup();
   }
