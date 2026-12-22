@@ -7,6 +7,9 @@ import {
   getMap,
   has,
   isInternalRoot,
+  safeStorageKeyProvider,
+  defaultKeyProvider,
+  useSafeStorage,
   listAgentKeys,
   listKeys,
   readAvailableSecrets,
@@ -285,6 +288,167 @@ test('env.from never resolves inside Plenum\'s own state folder, symlinks includ
     assert.deepEqual(await readAvailableSecrets(link, manifest, { home, keyProvider }), {});
     assert.equal(isInternalRoot(path.join(dir, 'repo'), home), false);
   } finally {
+    cleanup();
+  }
+});
+
+function fakeSafeStorage() {
+  return {
+    isEncryptionAvailable: () => true,
+    encryptString: (t) => Buffer.from(`wrapped:${t}`, 'utf8'),
+    decryptString: (b) => {
+      const t = Buffer.from(b).toString('utf8');
+      if (!t.startsWith('wrapped:')) throw new Error('bad');
+      return t.slice(8);
+    },
+  };
+}
+
+function fakeLegacy(key) {
+  let stored = key ? Buffer.from(key) : null;
+  const legacy = {
+    deleted: 0,
+    async readMasterKey() { return stored ? Buffer.from(stored) : null; },
+    async createMasterKey(k) { stored = Buffer.from(k); return { created: true }; },
+    async deleteMasterKey() { legacy.deleted += 1; stored = null; },
+  };
+  return legacy;
+}
+
+const wrapFor = (key) => Buffer.from(`wrapped:${key.toString('base64')}`).toString('base64');
+
+test('safeStorage provider migrates from the legacy item, rotates the key and re-seals every repo', async () => {
+  const { dir, home, cleanup } = makeTempEnv();
+  try {
+    const k1 = Buffer.alloc(32, 1);
+    const legacy = fakeLegacy(k1);
+    const a = path.join(dir, 'a'); const b = path.join(dir, 'b');
+    await set(a, 'A_KEY', 'value-a-12345', { home, keyProvider: legacy });
+    await set(b, 'B_KEY', 'value-b-12345', { home, keyProvider: legacy });
+
+    const safe = safeStorageKeyProvider({ safeStorage: fakeSafeStorage(), home, legacy });
+    const k2 = await safe.readMasterKey();
+    assert.ok(k2 && !k2.equals(k1), 'key rotated');
+    assert.equal(legacy.deleted, 1);
+    assert.ok(fs.existsSync(path.join(home, 'secrets', 'master.key.safe')));
+    assert.ok(!fs.existsSync(path.join(home, 'secrets', 'master.key.safe.pending')));
+    assert.deepEqual(await getMap(a, ['A_KEY'], { home, keyProvider: safe }), { A_KEY: 'value-a-12345' });
+    assert.deepEqual(await getMap(b, ['B_KEY'], { home, keyProvider: safe }), { B_KEY: 'value-b-12345' });
+    await assert.rejects(getMap(a, ['A_KEY'], { home, keyProvider: fakeLegacy(k1) }), /decrypt/, 'old key no longer opens anything');
+
+    const again = safeStorageKeyProvider({ safeStorage: fakeSafeStorage(), home, legacy: fakeLegacy(null) });
+    assert.ok((await again.readMasterKey()).equals(k2), 'later runs reuse the wrapped key');
+  } finally {
+    cleanup();
+  }
+});
+
+test('an interrupted migration resumes: half the stores on the new key, half on the old', async () => {
+  const { dir, home, cleanup } = makeTempEnv();
+  try {
+    const k1 = Buffer.alloc(32, 1);
+    const k2 = Buffer.alloc(32, 2);
+    const a = path.join(dir, 'a'); const b = path.join(dir, 'b');
+    await set(a, 'A_KEY', 'value-a-12345', { home, keyProvider: fakeLegacy(k1) });
+    await set(b, 'B_KEY', 'value-b-12345', { home, keyProvider: fakeLegacy(k1) });
+    // Crash state: pending key written, repo a already re-sealed with it, b not yet.
+    fs.writeFileSync(path.join(home, 'secrets', 'master.key.safe.pending'), wrapFor(k2));
+    fs.rmSync(secretsFilePath(a, home));
+    await set(a, 'A_KEY', 'value-a-12345', { home, keyProvider: fakeLegacy(k2) });
+
+    const legacy = fakeLegacy(k1);
+    const safe = safeStorageKeyProvider({ safeStorage: fakeSafeStorage(), home, legacy });
+    assert.ok((await safe.readMasterKey()).equals(k2));
+    assert.deepEqual(await getMap(a, ['A_KEY'], { home, keyProvider: safe }), { A_KEY: 'value-a-12345' });
+    assert.deepEqual(await getMap(b, ['B_KEY'], { home, keyProvider: safe }), { B_KEY: 'value-b-12345' });
+    assert.equal(legacy.deleted, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('no key anywhere but sealed stores exist: refuse instead of minting a new key', async () => {
+  const { dir, home, cleanup } = makeTempEnv();
+  try {
+    const a = path.join(dir, 'a');
+    await set(a, 'A_KEY', 'value-a-12345', { home, keyProvider: fakeLegacy(Buffer.alloc(32, 1)) });
+    const safe = safeStorageKeyProvider({ safeStorage: fakeSafeStorage(), home, legacy: fakeLegacy(null) });
+    await assert.rejects(safe.readMasterKey(), (e) => e.code === 'SECRETS_KEY_LOST');
+    await assert.rejects(set(a, 'OTHER', 'value-x-12345', { home, keyProvider: fakeLegacy(null) }), (e) => e.code === 'SECRETS_KEY_LOST');
+  } finally {
+    cleanup();
+  }
+});
+
+test('fresh install creates a wrapped key; dev builds never delete the legacy item', async () => {
+  const { dir, home, cleanup } = makeTempEnv();
+  try {
+    const legacy = fakeLegacy(null);
+    const safe = safeStorageKeyProvider({ safeStorage: fakeSafeStorage(), home, legacy, deleteLegacy: false });
+    await set(path.join(dir, 'a'), 'A_KEY', 'value-a-12345', { home, keyProvider: safe });
+    assert.ok(fs.existsSync(path.join(home, 'secrets', 'master.key.safe')));
+    assert.deepEqual(await getMap(path.join(dir, 'a'), ['A_KEY'], { home, keyProvider: safe }), { A_KEY: 'value-a-12345' });
+
+    const env2 = makeTempEnv();
+    try {
+      const legacy2 = fakeLegacy(Buffer.alloc(32, 3));
+      await set(path.join(env2.dir, 'a'), 'A_KEY', 'value-a-12345', { home: env2.home, keyProvider: legacy2 });
+      await safeStorageKeyProvider({ safeStorage: fakeSafeStorage(), home: env2.home, legacy: legacy2, deleteLegacy: false }).readMasterKey();
+      assert.equal(legacy2.deleted, 0);
+    } finally {
+      env2.cleanup();
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('a home with no sealed stores never reads or deletes the legacy item', async () => {
+  const { dir, home, cleanup } = makeTempEnv();
+  try {
+    const legacy = fakeLegacy(Buffer.alloc(32, 7));
+    let reads = 0;
+    const read = legacy.readMasterKey; legacy.readMasterKey = async () => { reads += 1; return read(); };
+    const safe = safeStorageKeyProvider({ safeStorage: fakeSafeStorage(), home, legacy });
+    await set(path.join(dir, 'a'), 'A_KEY', 'value-a-12345', { home, keyProvider: safe });
+    const again = safeStorageKeyProvider({ safeStorage: fakeSafeStorage(), home, legacy });
+    await again.readMasterKey();
+    assert.equal(legacy.deleted, 0);
+    assert.ok((await read()).equals(Buffer.alloc(32, 7)), 'real install key untouched');
+    assert.equal(reads, 1, 'only the steady-state copy check reads it');
+  } finally {
+    cleanup();
+  }
+});
+
+test('a legacy item holding the same key (after a downgrade) is cleaned up', async () => {
+  const { home, cleanup } = makeTempEnv();
+  try {
+    const k = Buffer.alloc(32, 9);
+    fs.mkdirSync(path.join(home, 'secrets'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'secrets', 'master.key.safe'), wrapFor(k));
+    const legacy = fakeLegacy(k);
+    await safeStorageKeyProvider({ safeStorage: fakeSafeStorage(), home, legacy }).readMasterKey();
+    assert.equal(legacy.deleted, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('the app-wide provider is shared per home: one unwrap and legacy check per process', async () => {
+  const { dir, home, cleanup } = makeTempEnv();
+  try {
+    let decrypts = 0;
+    const ss = fakeSafeStorage();
+    const dec = ss.decryptString; ss.decryptString = (b) => { decrypts += 1; return dec(b); };
+    useSafeStorage({ safeStorage: ss, legacy: fakeLegacy(null) });
+    const opts = { home, keyProvider: defaultKeyProvider({ platform: 'darwin', home }) };
+    await set(path.join(dir, 'a'), 'A_KEY', 'value-a-12345', opts);
+    for (let i = 0; i < 3; i++) await getMap(path.join(dir, 'a'), ['A_KEY'], { home, keyProvider: defaultKeyProvider({ platform: 'darwin', home }) });
+    assert.equal(defaultKeyProvider({ platform: 'darwin', home }), opts.keyProvider);
+    assert.ok(decrypts <= 1, `decrypts=${decrypts}`);
+  } finally {
+    useSafeStorage(null);
     cleanup();
   }
 });

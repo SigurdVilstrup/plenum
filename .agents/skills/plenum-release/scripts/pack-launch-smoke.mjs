@@ -59,6 +59,8 @@ function main() {
   const child = spawn(bin, [`--user-data-dir=${userData}`], {
     env: {
       ...process.env,
+      // A packaged build migrates ~/.plenum/secrets on launch: never let a test build touch the real one.
+      HOME: userData,
       // Point updater at a black hole so smoke never phones home.
       PLENUM_UPDATE_FEED_URL: 'http://127.0.0.1:9/plenum-smoke/',
       ELECTRON_ENABLE_LOGGING: '1',

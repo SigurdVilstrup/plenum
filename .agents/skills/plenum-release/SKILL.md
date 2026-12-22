@@ -230,6 +230,7 @@ Confirm `version:` matches the tag, `path:` names a zip, and notes look right. S
 - Starting a release while `test.yml` on `main` HEAD is already red.
 - Re-running a full local pack three times for test-only flake fixes when `--skip-pack` would have been enough.
 - Leaving `GIT_EDITOR=false` (or similar) in the environment for `npm test` / `release:check`.
+- Launching a packaged build (`release/…/Plenum.app`, signed or not) by hand with your real `HOME`. On macOS a packaged Plenum migrates `~/.plenum/secrets` to its own signature and removes the old Keychain item, so the installed Plenum and dev builds lose your secrets. The release scripts use a throwaway `HOME`: do the same (`HOME=$(mktemp -d) …/Plenum --plenum-cli …`).
 
 ## Related
 

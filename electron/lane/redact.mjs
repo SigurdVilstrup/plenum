@@ -30,10 +30,11 @@ function variants(value) {
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
+ * Every hideable form of each value with the name it shows as, longest first (the order matches
+ * are tried in). `skipped` names had nothing long enough to hide.
  * @param {Record<string, string>} map secret name → value
- * @returns {((text: string) => string) & { skipped: string[] }} identity when nothing can be hidden
  */
-export function makeRedactor(map) {
+export function redactionPairs(map) {
   const names = new Map(); // variant -> first name that produced it
   const skipped = [];
   for (const [name, raw] of Object.entries(map || {})) {
@@ -43,8 +44,18 @@ export function makeRedactor(map) {
     if (!vs.length) { skipped.push(name); continue; }
     for (const v of vs) if (!names.has(v)) names.set(v, name);
   }
-  if (!names.size) return Object.assign((text) => text, { skipped });
-  const re = new RegExp([...names.keys()].sort((a, b) => b.length - a.length).map(escapeRe).join('|'), 'g');
+  return { pairs: [...names].sort((a, b) => b[0].length - a[0].length), skipped };
+}
+
+/**
+ * @param {Record<string, string>} map secret name → value
+ * @returns {((text: string) => string) & { skipped: string[] }} identity when nothing can be hidden
+ */
+export function makeRedactor(map) {
+  const { pairs, skipped } = redactionPairs(map);
+  if (!pairs.length) return Object.assign((text) => text, { skipped });
+  const names = new Map(pairs);
+  const re = new RegExp(pairs.map(([v]) => escapeRe(v)).join('|'), 'g');
   const redact = (text) => {
     if (text == null) return text;
     return String(text).replace(re, (m) => `[secret:${names.get(m)}]`).replace(AUTH_HEADER, '$1[secret]');

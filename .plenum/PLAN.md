@@ -1,94 +1,66 @@
-# Feature plan: Plenum Team sign-in + signed module loader
-
-Two repos, two lanes:
-- public `plenum` → lane `feat/team-account` (this file): sign-in, account state, loader, hooks.
-- private `plenum-team` → lane `feat/client-module`: the downloaded module, release/sign script, migration.
-
-Design background: `plenum-team/SECURITY-DESIGN.md`.
+# Feature plan: keep the secrets master key away from agents (macOS)
 
 ## Goal
 
-The shipped app contains only a Team sign-in and a loader. After sign-in with an active account, Plenum downloads the Team module, verifies its signature against a public key baked into the app, and loads it. The module brings the private vault (secrets + personal skills), recovery kit and the Team settings UI. Without an account, no Team code exists on the machine.
+Today the master key that decrypts every stored secret (all repos, plus the Plenum Team session and vault keys) sits in the login Keychain with `/usr/bin/security` as its trusted reader. Any process the user runs, including an agent's shell, can print it with `security find-generic-password -s … -w` and no prompt. After this change only the Plenum app process can unwrap the key. The CLI and the MCP server (which run the Plenum binary as Node) ask the running app for the values they're allowed to inject, and never hold the key. Ships to every macOS user in the next release. Linux and Windows are unchanged.
 
-## User-visible behavior
+## Threat and what closes it
 
-Settings → new **Team** tab (after Accounts).
-1. Signed out: email field → "Send code" → 6-digit code field → "Sign in". Supabase email OTP; no deep link.
-2. Signed in, account not active: "Signed in as x@y. No active Team seat." + Sign out.
-3. Signed in, active: module downloads, verifies, mounts its panel inside the tab. Footer: "Team module v3 · verified" + Sign out.
-4. Errors stay in the tab, in plain words: wrong code, offline (uses cached verified module if present), signature failed ("Team module failed verification and was not loaded"), older version refused.
+| Route an agent could take | Closed by |
+| --- | --- |
+| `security find-generic-password -w` on the master key item | Key moves to Electron `safeStorage` (Keychain item ACL'd to Plenum's code signature); legacy item deleted after migration (packaged builds) |
+| Run Plenum as Node (`ELECTRON_RUN_AS_NODE`) and read the key file / call `safeStorage` | Node mode has no `safeStorage`; the wrapped key file is useless without the Keychain item |
+| Run Plenum as Node and load a native addon to call the Keychain under Plenum's signature | Library validation back on (drop `com.apple.security.cs.disable-library-validation`); only Plenum-team-signed code loads |
+| Start Plenum's GUI with `NODE_OPTIONS=--require evil.js`, `--inspect`, or `kill -USR1` on the running app | Fuses: `EnableNodeOptionsEnvironmentVariable` off, `EnableNodeCliInspectArguments` off |
+| Edit `app.asar` / drop an `app/` folder in the bundle | Fuses: `EnableEmbeddedAsarIntegrityValidation` on, `OnlyLoadAppFromAsar` on |
+| Connect to the app's secrets socket directly | Socket answers only what the CLI already may inject: `env.from` keys of a real repo's `lane.yaml`, never Plenum's own state folder. Same exposure as `lane.exec` today (documented "code agents write" limit) |
 
-Module panel (v1, from plenum-team):
-- First run on a Mac with no vault: "Set up vault" → creates device + user key → shows recovery key once (copy / save as file), must tick "I saved it".
-- Second Mac: "This account already has a vault" → paste recovery key → device enrolled.
-- Vault: lists repos (by origin URL) with secret names, last synced. "Sync now". Sync on launch and on local secret change.
-- Skills: list personal skills, add from folder, conditions (repo glob, agent, lanes only/also protected). Matching skills are copied into a lane on create/repair and on Start.
+Stays open (documented): an agent can still print declared `env.from` values via `lane.exec`/the socket; dev (unsigned) builds get no signature protection; Linux `secret-tool` and Windows DPAPI keep their current behavior.
 
-## Public side (plenum) — files
+## Behavior (revised after review)
 
-- `electron/team/config.mjs` — constants: Supabase URL, publishable key, module Ed25519 public key (PEM). All public by nature.
-- `electron/team/account.mjs` — Supabase Auth over `fetch` (GoTrue `/auth/v1/otp`, `/verify`, `/token?grant_type=refresh_token`, `/logout`). Session (refresh token) stored encrypted with the existing secrets master key under `~/.plenum/team/session.json`. `status()` → { signedIn, email, active }. `active` = REST select on `accounts` (own row via RLS).
-- `electron/team/loader.mjs` —
-  - `fetchLatest()`: REST select `module_releases` (latest version), download bundle from Storage with the user's JWT.
-  - `verify(bundleBytes, sigB64, version)`: `crypto.verify(null, sha256(bundle)…)` Ed25519 against pinned key; reject version < `~/.plenum/team/state.json.lastVersion`.
-  - Cache verified bundle at `~/.plenum/team/module/<version>/bundle.json` + `.sig`; re-verify on every load before use.
-  - `load()`: writes `main.mjs` from the verified bundle and `import()`s it, calls `activate(api)`. Renderer part served via `plenum-mod:` protocol (bypassCSP, same pattern as `plenum-img:`), only from the verified in-memory bundle.
-  - Not active / signed out → unload: `deactivate()`, unregister handlers, keep nothing running.
-- `electron/team/api.mjs` — the fixed host API handed to `activate(api)`:
-  - `api.secrets`: `listRepos()` (known repo roots + origin URL), `listKeys(root)`, `getMap(root)`, `set(root,k,v)`, `remove(root,k)`, `onChange(fn)`. Thin wrappers over `lane/secrets.mjs`. Synced values land in the existing local store, so Start/Test/exec/CLI/MCP all see them unchanged.
-  - `api.lanes.onPrepare(fn({ root, laneRoot, branch, isProtected }))`: called from `prepareWorktreeEnvAndSetup` (create + repair) and `prepareUp` (Start). Module writes skill files; host adds written paths to `.git/info/exclude`.
-  - `api.supabase`: `{ url, key, getAccessToken() }` for module REST calls.
-  - `api.keychain`: `get(name)`, `set(name, value)` under service `sh.plenum.team` (device private keys).
-  - `api.handle(method, fn)`: module RPC for its renderer, reached through one IPC channel `team.call`.
-  - `api.dataDir`: `~/.plenum/team/data`.
-- `electron/main.mjs` — IPC `team.status`, `team.sendCode`, `team.verifyCode`, `team.signOut`, `team.call`; register `plenum-mod:`; load module after `whenReady` if session exists. Preload: add those to `ALLOWED`.
-- `app/main.js` — `SETTINGS_NAV` + `SETTINGS_PAGES.team` + load/bind; module mounts via `import('plenum-mod://module/renderer.js')` → `mount(el, { call })`.
-- `electron/lane/ops.mjs`, `electron/lane/supervisor.mjs` — call `team.runPrepareHooks(ctx)` (no-op when no module). Hook errors are logged, never block Start.
-- Tests: `electron/team/loader.test.mjs` (good sig loads; tampered byte, wrong key, older version, missing sig all refuse), `electron/team/account.test.mjs` (status mapping with stubbed fetch). Add to `scripts/run-tests.mjs`.
+Review finding: `ELECTRON_RUN_AS_NODE` processes can reach safeStorage through `process._linkedBinding('electron_browser_safe_storage')`, so Node mode must be switched off (fuse `runAsNode` off) on macOS release builds. No broker.
 
-## Private side (plenum-team) — files
+- **Key (packaged macOS app process):** `safeStorage`-wrapped key at `~/.plenum/secrets/master.key.safe`.
+  - Migration with rotation: write new key wrapped to `master.key.safe.pending`, re-seal every store file with it (unseal tries new key, then old), rename pending to final, then delete the legacy Keychain item. Resumable at every step.
+  - Never mint a key while sealed store files exist: hard error with recovery text instead.
+  - A Keychain deny / safeStorage unavailable never falls through to key creation.
+- **Dev builds (unpackaged):** keep the legacy `security` provider and never touch `.safe` files, so dev and release never share a wrapped key.
+- **CLI and MCP (packaged macOS):** launcher runs `Plenum --plenum-cli …`. A new entry (`electron/entry.mjs`) runs the CLI inside the Electron main process: dock hidden, no window, no GPU, no single-instance lock, exits with the CLI's code. Measured: ~1 s per command (was ~0.13 s), stdin/stdout/exit code and safeStorage all work, no dock icon. MCP starts once.
+- **Lane log tee (macOS):** `/usr/bin/perl` script instead of Node. Plenum computes the redaction pairs with the existing JS (`makeRedactor` variants) and hands them over in an env var the tee removes before running the command. Same timestamps, same `[secret:NAME]` output.
+- **GUI hardening (packaged):** single-instance lock; refuse `--remote-debugging-port` / `--remote-debugging-pipe`.
+- **Build (macOS only, `afterPack` hook with `@electron/fuses`):** `runAsNode` off, `enableNodeOptionsEnvironmentVariable` off, `enableNodeCliInspectArguments` off, `enableEmbeddedAsarIntegrityValidation` on, `onlyLoadAppFromAsar` on. Entitlements drop `disable-library-validation`. `asarUnpack` narrowed to node-pty's `*.node` and `spawn-helper` if node-pty still loads.
+- **release:check:** fuses as above, no `get-task-allow` / `allow-dyld-environment-variables`, CLI `--plenum-cli --version` works, node-pty spawns.
 
-- `supabase/migrations/…_module_access.sql`: `accounts(user_id pk, active bool default false)` RLS own-row select only; `module_releases(version int pk, path, sha256, sig)` select only for active accounts; private Storage bucket `modules`, read policy for active accounts. Activation is manual SQL for now.
-- Auth: email OTP template with `{{ .Token }}` (set via Management API).
-- `module/main.mjs` — `activate(api)`: vault (device keys, user key, wrap/unwrap, item encrypt/decrypt, sync), recovery kit, skills store + condition matcher, `api.handle(...)` methods for the panel.
-- `module/renderer.js` + `module/panel.css` — the Team panel. Plain DOM, uses Plenum's CSS variables (docs/design.md).
-- `module/crypto.mjs` — node:crypto only: X25519 + HKDF-SHA256 + ChaCha20-Poly1305 for sealing to a device; ChaCha20-Poly1305 with random 96-bit nonce for items (AD = item id ‖ version); Ed25519 for item and device signatures. Deviation from SECURITY-DESIGN (libsodium) recorded there: no native dependency in a downloaded module.
-- `scripts/release-module.mjs` — bundle `{ version, files: { 'main.mjs', 'renderer.js', 'panel.css', 'crypto.mjs' } }` as canonical JSON, sign sha256 with the Ed25519 private key read from macOS Keychain (`sh.plenum.team-signing`, never on disk/in Supabase/CI), upload to Storage, insert `module_releases` row.
-- Tests: `module/*.test.mjs` (`node --test`): crypto round trip, tamper/AD swap fails, recovery key unwrap, condition matcher. Plus existing `supabase test db` extended for the new tables.
+Scope decision (user): protect the master key and Plenum Team keys. Per-repo allow-list sealed in the store (so editing `lane.yaml` can't widen what a repo injects) is a follow-up.
+
+## Scope
+
+| In | Out |
+| --- | --- |
+| macOS key provider (`safeStorage`), migration + rotation, CLI-in-main entry, perl log tee, fuses, entitlement | Linux / Windows (keep Node mode) |
+| Tests: migration/rotation with fakes, perl tee parity with the JS redactor | Sealed per-repo allow-list (follow-up) |
+| `release:check` fuse/entitlement assertions | |
+
+## Touch list (as built)
+
+- `electron/lane/secrets.mjs` — `safeStorageKeyProvider` (migrate + rotate, resumable), `useSafeStorage`, lost-key guard
+- `electron/entry.mjs` — new `main`: `--plenum-cli` runs the CLI/MCP in-app (+ hidden `self-check`); GUI gets single-instance lock and refuses remote debugging (packaged)
+- `bin/plenum.mjs` — `runCli()` (MCP exits when stdin closes; Electron never exits on an empty loop)
+- `electron/agents/launcher.mjs` — packaged macOS launcher: `exec Plenum --plenum-cli "$@"`
+- `electron/lane/log-tee.pl`, `supervisor.mjs` `teeSpawnArgs`, `redact.mjs` `redactionPairs` — perl tee on macOS
+- `scripts/after-pack.cjs`, `build/entitlements.mac.plist`, `package.json` — fuses, no disable-library-validation
+- `.agents/skills/plenum-release/scripts/secrets-lockdown-check.mjs` — release gate; launch smoke + gate use a throwaway `HOME`
+- tests — `secrets.test.mjs`, `log-tee.test.mjs`, `launcher.test.mjs`
+
+Not done: `asarUnpack` narrowing (unpacked files are covered by the code signature + library validation; no gain).
+
+Lesson from testing: a packaged build launched with the real `HOME` migrated the developer's real store. Legacy deletion now only happens when this home has sealed stores (or the legacy item is a copy of the same key), and release scripts use a temp `HOME`.
 
 ## Risks
 
-- Downloaded code = full main-process power. Mitigated only by signature + pinned key + version floor; signing key lives on one Mac.
-- Module and host API drift: module declares `apiVersion`; loader refuses unknown major.
-- Skills written into worktrees must never be committed: always `.git/info/exclude` (shared across worktrees) and never overwrite tracked files.
-- CLI-created lanes don't run module hooks (module only lives in the app). Skills arrive on next Start from the app. Accepted for the prototype.
-- A revoked device keeps API access until its Supabase session ends (see migration note).
-
-## Verify
-
-- `npm test` green incl. loader tamper tests; `supabase test db` green.
-- Fresh profile: sign in with OTP → inactive → activate via SQL → module loads, verifies, panel mounts.
-- Flip one byte in cached bundle → refuses, error shown.
-- Set up vault, add secret in Settings → Secrets, sync; second profile (other `PLENUM_HOME`) enrolls with recovery key and gets the secret; `lane.exec` sees it.
-- Skill with condition repo=`plenum` appears in a new lane, ignored by git.
-
-## Plan review outcomes (applied)
-
-Tech:
-- Signature is over the exact uploaded bytes, prefixed `plenum-team-module\n`. `version` and `apiMajor` are read from the signed bundle, never from the `module_releases` row. `config.MIN_MODULE_VERSION` + `state.json` floor.
-- Bundle = one JSON `{ version, apiMajor, main, renderer, css }`; `main` is a single esbuild'ed ESM file imported from a `data:` URL built from the verified bytes in memory. Nothing executable written to disk. New version → load on next launch.
-- `MODULE_KEYS` is a list (current + offline backup).
-- Hooks are not called from ops/supervisor (CLI/MCP run those in other processes). The app runs `onPrepare` when it sees a lane's `.git/plenum-lane-prepared` marker change, and on app-initiated Start.
-- `api.secrets.onChange` fires from the main.mjs secrets IPC handlers; module writes are tagged so they don't loop. Sync keeps last-synced state + tombstones (module side). Origin URL stays inside ciphertext.
-- `plenum-mod:` added to the existing `registerSchemesAsPrivileged` call (standard, secure, corsEnabled), `script-src`/`style-src` widened in index.html instead of bypassCSP; serves only verified in-memory renderer/css with CORS header.
-- Item signatures dropped (AEAD under the user key is the integrity check); AD = JSON.stringify([id, version]); ephemeral X25519 per seal, HKDF over both pubkeys; chacha20-poly1305 authTagLength 16.
-- Two-Mac verify needs a second macOS user (Keychain is per user).
-
-UI/UX:
-- Nav label and title **Plenum Team** (Team already means the team branch), placed after Secrets, icon `users-three`.
-- Copy per review: "This account doesn't have Plenum Team yet.", "Couldn't verify the Plenum Team download. Nothing was loaded.", offline states, footer "Version N · signature checked".
-- OTP form: Enter submits, one numeric field, auto-submit at 6 digits, Resend after 30s, Use another email.
-- Recovery key inline with Copy / Save as file…; "I saved it" enabled after either; unconfirmed warning row with Show key. Second Mac: enter key or "Start a new vault" (danger).
-- Secrets page: synced keys show "Encrypted · synced to your vault"; remove asks about all Macs; lede adjusts when sync is on. Host gets `api.secrets.markSynced(root, keys)`.
-- Module panel gets `{ call, iconHTML }` and uses existing Settings classes; panel.css near empty.
-- Sign out: "Secrets already on this Mac stay. Sync and skills stop."
+- **Library validation:** node-pty and any other native module must be signed with the same team; verify in a signed build before merge.
+- **Fuses break something that relied on Node options or inspect** (dev tooling uses unpackaged Electron, unaffected).
+- **Migration loses the key:** only delete legacy after a verified round-trip; never overwrite an existing wrapped file.
+- **CLI while app closed:** auto-start hidden; if that fails, clear error. Agents calling `lane.exec` with secrets need Plenum running.
+- **safeStorage item first access prompt** in edge cases (renamed app, dev vs packaged): document.

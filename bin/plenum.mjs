@@ -471,12 +471,16 @@ async function runCommand(parsed, redact) {
   return out;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+/** Run the CLI as a process: node (`plenum.mjs`) or the Plenum app with `--plenum-cli` (electron/entry.mjs). */
+export function runCli(argv = process.argv) {
   // One-shot commands exit now; lane readiness monitors would otherwise keep the CLI alive.
   // Pipes are async on macOS: exiting before they drain cut `--json` output off at 8 KB.
   const exitFlushed = (code) => process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
-  main(process.argv).then(() => { if (process.argv[2] !== 'mcp') exitFlushed(0); }).catch((err) => {
+  // MCP lives until the client hangs up (Electron never exits on an empty event loop, and
+  // swallows EPIPE where node would crash).
+  if (argv[2] === 'mcp') process.stdin.once('end', () => exitFlushed(0));
+  process.stdout.on('error', () => process.exit(1));
+  main(argv).then(() => { if (argv[2] !== 'mcp') exitFlushed(0); }).catch((err) => {
     if (err?.silent) {
       exitFlushed(err.exitCode || 1);
       return;
@@ -492,3 +496,6 @@ if (isMain) {
     exitFlushed(err.exitCode || 1);
   });
 }
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) runCli(process.argv);

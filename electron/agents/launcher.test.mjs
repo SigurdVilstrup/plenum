@@ -40,10 +40,18 @@ test('the written launcher actually runs, from a folder with a space', () => {
   const home = path.join(dir, 'has space');
   const cliPath = path.join(dir, 'cli.mjs');
   fs.writeFileSync(cliPath, "console.log(process.argv.slice(2).join(','));\n");
-  ensureLauncher({ packaged: true, execPath: process.execPath, cliPath, home, platform: 'darwin' });
-  const p = launcherPath(home, 'darwin');
+  ensureLauncher({ packaged: true, execPath: process.execPath, cliPath, home, platform: 'linux' });
+  const p = launcherPath(home, 'linux');
   assert.equal(execFileSync(p, ['a b', 'c'], { encoding: 'utf8' }).trim(), 'a b,c');
   assert.ok(fs.statSync(p).mode & 0o111);
+});
+
+test('packaged macOS launcher runs the app in CLI mode, never Node mode', () => {
+  const home = tmp();
+  ensureLauncher({ packaged: true, execPath: '/Applications/Plenum.app/Contents/MacOS/Plenum', cliPath: '/x/plenum.mjs', home, platform: 'darwin' });
+  const s = fs.readFileSync(launcherPath(home, 'darwin'), 'utf8');
+  assert.equal(s, `#!/bin/sh\nexec '/Applications/Plenum.app/Contents/MacOS/Plenum' --plenum-cli "$@"\n`);
+  assert.doesNotMatch(s, /ELECTRON_RUN_AS_NODE/);
 });
 
 test('dev run does not overwrite an existing launcher; packaged does', () => {

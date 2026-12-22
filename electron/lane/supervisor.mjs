@@ -20,7 +20,7 @@ import {
   validateResources,
 } from './manifest.mjs';
 import { readAvailableSecrets, resolveManifestSecrets } from './secrets.mjs';
-import { makeRedactor } from './redact.mjs';
+import { makeRedactor, redactionPairs } from './redact.mjs';
 import { dependentsOf, desiredState, diffState } from './resource-plan.mjs';
 import { applyMigrations, driftError, listPendingMigrations, usesSharedData } from './drift.mjs';
 import { assertPortsFree, checkAllReady, isPortFree, waitForReady } from './probes.mjs';
@@ -28,6 +28,20 @@ import { manifestPath, runDir } from '../paths.mjs';
 import { findGitBash, missingGitBashError, spawnShellAsync } from './shell.mjs';
 
 const LOG_TEE = fileURLToPath(new URL('./log-tee.mjs', import.meta.url));
+// macOS: release builds can't run Plenum as Node, so the tee is perl (passed with -e: it lives in app.asar).
+const LOG_TEE_PL = fileURLToPath(new URL('./log-tee.pl', import.meta.url));
+
+/** argv + env for the log tee of `command`; exported for the perl/JS parity test. */
+export function teeSpawnArgs(logFile, command, env, secretNames = [], platform = process.platform) {
+  if (platform !== 'darwin') {
+    return { file: process.execPath, args: [LOG_TEE, logFile, command, secretNames.join(',')], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
+  }
+  const map = {};
+  for (const k of secretNames) if (env?.[k]) map[k] = env[k];
+  const redact = redactionPairs(map).pairs.map(([v, name]) => `${Buffer.from(v, 'utf8').toString('hex')}\t${name}`).join('\n');
+  const { ELECTRON_RUN_AS_NODE, ...clean } = env ?? {};
+  return { file: '/usr/bin/perl', args: ['-e', fs.readFileSync(LOG_TEE_PL, 'utf8'), '--', logFile, command], env: { ...clean, PLENUM_TEE_REDACT: redact } };
+}
 
 const LOG_LINES = 200;
 const DISPLAY_LOG_LINES = 500;
@@ -2795,11 +2809,12 @@ async function applyStep(ctx, step) {
  */
 async function spawnTee(logFile, command, cwd, env, secretNames = []) {
   refuseWhenQuitting();
-  const child = spawn(process.execPath, [LOG_TEE, logFile, command, secretNames.join(',')], {
+  const tee = teeSpawnArgs(logFile, command, env, secretNames);
+  const child = spawn(tee.file, tee.args, {
     shell: false,
     detached: true,
     cwd,
-    env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
+    env: tee.env,
     stdio: 'ignore',
     windowsHide: true,
   });

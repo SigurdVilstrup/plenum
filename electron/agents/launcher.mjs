@@ -21,7 +21,9 @@ export const launcherPath = (home = agentsHome(), platform = process.platform) =
 export const manPagePath = (home = agentsHome()) =>
   path.join(home, 'share', 'man', 'man1', 'plenum.1');
 
-export const launcherScript = ({ execPath, cliPath, platform = process.platform }) => {
+export const launcherScript = ({ execPath, cliPath, platform = process.platform, viaApp = false }) => {
+  // Packaged macOS: Node mode is fused off; the app runs the CLI itself (electron/entry.mjs).
+  if (viaApp) return `#!/bin/sh\nexec ${q(execPath)} --plenum-cli "$@"\n`;
   if (isWindows(platform)) {
     // ELECTRON_RUN_AS_NODE makes the packaged exe run the CLI like node.
     return `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n${qCmd(execPath)} ${qCmd(cliPath)} %*\r\n`;
@@ -34,7 +36,8 @@ export function ensureLauncher({ packaged, execPath, cliPath, home = agentsHome(
   if (!packaged && fs.existsSync(p)) return { path: p, written: false };
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const mode = isWindows(platform) ? undefined : 0o755;
-  fs.writeFileSync(p, launcherScript({ execPath, cliPath, platform }), mode != null ? { mode } : undefined);
+  const viaApp = Boolean(packaged) && platform === 'darwin';
+  fs.writeFileSync(p, launcherScript({ execPath, cliPath, platform, viaApp }), mode != null ? { mode } : undefined);
   if (!isWindows(platform)) fs.chmodSync(p, 0o755);
   return { path: p, written: true };
 }

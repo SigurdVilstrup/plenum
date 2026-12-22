@@ -154,6 +154,130 @@ function darwinKeyProvider() {
         throw new Error(`Unable to store master key in macOS Keychain (${msg.trim() || 'add-generic-password failed'}).`);
       }
     },
+    async deleteMasterKey() {
+      try {
+        await execStdin(sec, ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT]);
+      } catch (err) {
+        const msg = `${err?.stderr || ''}\n${err?.message || ''}`;
+        if (err?.code === 44 || /-25300\b|could not be found/i.test(msg)) return;
+        throw err;
+      }
+    },
+  };
+}
+
+const SAFE_KEY_FILE = 'master.key.safe';
+const STORE_FILE_RE = /^([0-9a-f]{32})\.json$/;
+
+/** Sealed per-repo store files in `dir` as `{ file, aad }` (aad = the repo hash in the name). */
+function storeFiles(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  return names.map((n) => STORE_FILE_RE.exec(n)).filter(Boolean).map((m) => ({ file: path.join(dir, m[0]), aad: m[1] }));
+}
+
+function lostKeyError() {
+  const err = new Error('Plenum can’t find the key for your saved secrets, so it won’t make a new one over them. If you restored this Mac or deleted the key, re-enter your secrets after removing ~/.plenum/secrets.');
+  err.code = 'SECRETS_KEY_LOST';
+  return err;
+}
+
+let safeStorageCfg = null;
+
+/**
+ * Packaged macOS app process only: wrap the master key with Electron safeStorage (Keychain item
+ * tied to Plenum's code signature) instead of a Keychain item any process can read with `security`.
+ * `deleteLegacy` is false in dev so an older installed Plenum keeps its key while a lane build runs.
+ */
+export function useSafeStorage(cfg) {
+  safeStorageCfg = cfg || null;
+  safeProviders.clear();
+}
+
+/**
+ * First use migrates from the legacy `security` item and rotates the key: the new key goes to
+ * `.pending`, every store file is re-sealed with it (trying the new key, then the old), then
+ * `.pending` becomes final and the legacy item is deleted. Each step is safe to interrupt.
+ */
+export function safeStorageKeyProvider({ safeStorage, whenReady = async () => {}, home = runHome(), legacy = darwinKeyProvider(), deleteLegacy = true }) {
+  const dir = secretsDir(home);
+  const finalFile = path.join(dir, SAFE_KEY_FILE);
+  const pendingFile = `${finalFile}.pending`;
+  let cached = null;
+
+  const unwrap = (file) => {
+    let raw;
+    try { raw = fs.readFileSync(file, 'utf8'); } catch (err) { if (err?.code === 'ENOENT') return null; throw err; }
+    let text;
+    try { text = safeStorage.decryptString(Buffer.from(raw.trim(), 'base64')); } catch (err) {
+      throw new Error(`Plenum couldn’t unlock its secrets key from the Keychain (${err?.message || err}).`);
+    }
+    return parseMasterKeyText(text);
+  };
+  const wrap = async (file, key) => {
+    await ensureSecretsDir(dir);
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    await fsp.writeFile(tmp, safeStorage.encryptString(key.toString('base64')).toString('base64'), { mode: 0o600 });
+    await fsp.rename(tmp, file);
+    if (!unwrap(file)?.equals(key)) throw new Error('Plenum couldn’t verify its wrapped secrets key.');
+  };
+  const reseal = async (newKey, oldKey) => {
+    for (const { file, aad } of storeFiles(dir)) {
+      const record = await readStoreRecord(file);
+      if (!record) continue;
+      let map;
+      try { map = unsealMap(record, newKey, aad); continue; } catch { /* not rotated yet */ }
+      if (!oldKey) throw lostKeyError();
+      map = unsealMap(record, oldKey, aad);
+      await writeStoreRecordAtomic(file, sealMap(map, newKey, aad, record.agentKeys));
+    }
+  };
+
+  async function load() {
+    if (cached) return cached;
+    await whenReady();
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('macOS Keychain encryption isn’t available, so Plenum can’t open your secrets.');
+    const fast = unwrap(finalFile);
+    if (fast && !fs.existsSync(pendingFile)) {
+      cached = fast;
+      // Only ever delete a legacy item holding this same key (left by a downgrade): a test build
+      // run against another home must never take the real install's key away.
+      if (deleteLegacy) {
+        const old = await legacy.readMasterKey().catch(() => null);
+        if (old?.equals(fast)) await legacy.deleteMasterKey?.().catch(() => {});
+      }
+      return cached;
+    }
+    return withFileLock(path.join(dir, 'migrate.lock'), async () => {
+      const done = unwrap(finalFile);
+      if (done && !fs.existsSync(pendingFile)) { cached = done; return cached; }
+      let next = unwrap(pendingFile);
+      // Nothing sealed here yet: nothing to migrate, and the legacy item isn't ours to touch.
+      if (!next && !storeFiles(dir).length) return null;
+      const oldKey = await legacy.readMasterKey();
+      if (!next) {
+        if (!oldKey) throw lostKeyError();
+        next = crypto.randomBytes(32);
+        await wrap(pendingFile, next);
+      }
+      await reseal(next, oldKey);
+      // Delete before the rename: a crash in between resumes from .pending with every store on the new key.
+      if (deleteLegacy) await legacy.deleteMasterKey?.();
+      await fsp.rename(pendingFile, finalFile);
+      cached = next;
+      return cached;
+    });
+  }
+
+  return {
+    readMasterKey: load,
+    // Called by getOrCreateMasterKey under master.lock, after readMasterKey returned null on a fresh store.
+    async createMasterKey(key) {
+      await whenReady();
+      await wrap(finalFile, key);
+      cached = Buffer.from(key);
+      return { created: true };
+    },
   };
 }
 
@@ -234,7 +358,13 @@ function win32KeyProvider(home) {
   };
 }
 
+const safeProviders = new Map(); // home -> provider, so the unwrapped key is cached per process
+
 export function defaultKeyProvider({ platform = process.platform, home = runHome() } = {}) {
+  if (platform === 'darwin' && safeStorageCfg) {
+    if (!safeProviders.has(home)) safeProviders.set(home, safeStorageKeyProvider({ ...safeStorageCfg, home }));
+    return safeProviders.get(home);
+  }
   if (platform === 'darwin') return darwinKeyProvider();
   if (platform === 'linux') return linuxKeyProvider();
   if (platform === 'win32') return win32KeyProvider(home);
@@ -255,6 +385,7 @@ async function getOrCreateMasterKey(home, keyProvider) {
   return withFileLock(lockFile, async () => {
     const again = await keyProvider.readMasterKey();
     if (again) return again;
+    if (storeFiles(secretsDir(home)).length) throw lostKeyError();
     const candidate = crypto.randomBytes(32);
     const res = await keyProvider.createMasterKey(candidate);
     if (res?.duplicate) {
@@ -374,9 +505,12 @@ export async function listAgentKeys(root, opts = {}) {
 /** Let (or stop) agents read one stored key. Rewrites metadata only; values stay sealed as-is. */
 export async function setAgentAccess(root, key, allow, opts = {}) {
   const cleanKey = validateSecretKey(key);
-  const { home } = resolveOpts(opts);
+  const { home, keyProvider } = resolveOpts(opts);
   const filePath = secretsFilePath(root, home);
   return withFileLock(`${filePath}.lock`, async () => {
+    // No key needed to flip the flag, but loading it first lets a first-run migration finish:
+    // otherwise this could write old-key ciphertext back over a freshly re-sealed store.
+    await keyProvider.readMasterKey();
     const existing = await readStoreRecord(filePath);
     if (!existing?.keys.includes(cleanKey)) throw new Error(`No stored secret named ${cleanKey}.`);
     const next = new Set(existing.agentKeys || []);
@@ -415,7 +549,7 @@ export async function getMap(root, keys, opts = {}) {
   if (!masterKey) {
     throw new Error('Secrets master key not found in OS secret store. Re-save your secrets in Settings → Secrets.');
   }
-  const map = unsealMap(record, masterKey, repoSecretHash(root));
+  const map = unsealMap((await readStoreRecord(filePath)) || record, masterKey, repoSecretHash(root));
   const out = {};
   const missingPayload = [];
   for (const k of req) {
@@ -463,7 +597,7 @@ export async function remove(root, key, opts = {}) {
     if (!masterKey) {
       throw new Error('Secrets master key not found in OS secret store.');
     }
-    const map = unsealMap(existing, masterKey, aad);
+    const map = unsealMap((await readStoreRecord(filePath)) || existing, masterKey, aad);
     delete map[cleanKey];
     const remaining = Object.keys(map).sort();
     if (!remaining.length) {
@@ -491,7 +625,7 @@ export async function rename(root, from, to, opts = {}) {
     if (existing.keys.includes(toKey)) throw new Error(`A secret named ${toKey} already exists.`);
     const masterKey = await keyProvider.readMasterKey();
     if (!masterKey) throw new Error('Secrets master key not found in OS secret store.');
-    const map = unsealMap(existing, masterKey, aad);
+    const map = unsealMap((await readStoreRecord(filePath)) || existing, masterKey, aad);
     map[toKey] = map[fromKey];
     delete map[fromKey];
     const agentKeys = (existing.agentKeys || []).map((k) => (k === fromKey ? toKey : k));

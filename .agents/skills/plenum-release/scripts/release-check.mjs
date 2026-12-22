@@ -120,6 +120,11 @@ function main() {
   const importsScript = path.join(HERE, 'pack-imports-check.mjs');
   push(gateFromScript('pack-imports', importsScript, ['--app', app], repoRoot));
 
+  if (process.platform === 'darwin') {
+    console.log('… secrets-lockdown (fuses, entitlements, in-app CLI)');
+    push(gateFromScript('secrets-lockdown', path.join(HERE, 'secrets-lockdown-check.mjs'), ['--app', app], repoRoot));
+  }
+
   if (!opts.skipLaunch && (process.platform === 'darwin' || process.platform === 'win32')) {
     console.log('… pack-launch-smoke (OTA requires a living process)');
     const launchScript = path.join(HERE, 'pack-launch-smoke.mjs');
