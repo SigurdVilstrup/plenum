@@ -13,14 +13,13 @@ function safeRel(p) {
   return s;
 }
 
-/**
- * Append the exclude lines for `paths` (untracked repo-relative files) to the repo's `info/exclude`.
- * Patterns are built here, never taken from the caller. Lines already present are skipped.
- * `info/exclude` lives in the common git dir, so this applies to every worktree of the repo.
- * @returns {Promise<string[]>} the lines actually added (pass to removeExcludeLines to undo)
- */
-export async function appendExcludeFor(cwd, paths = []) {
-  const wanted = [...new Set(paths.map(safeRel).map((p) => excludePatternFor(p)).filter(Boolean))];
+function literalExcludeLine(p) {
+  const rel = safeRel(p).replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!rel) return null;
+  return `/${rel.replace(/[[\]*?\\]/g, (m) => `\\${m}`)}`;
+}
+
+async function writeExcludeLines(cwd, wanted) {
   if (!wanted.length) return [];
   const file = await excludeFile(cwd);
   if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('info/exclude is a symlink; not writing it.');
@@ -32,6 +31,28 @@ export async function appendExcludeFor(cwd, paths = []) {
   const sep = text && !text.endsWith('\n') ? '\n' : '';
   fs.writeFileSync(file, `${text}${sep}${add.join('\n')}\n`);
   return add;
+}
+
+/**
+ * Append the exclude lines for `paths` (untracked repo-relative files) to the repo's `info/exclude`.
+ * Patterns are built here, never taken from the caller. Lines already present are skipped.
+ * `info/exclude` lives in the common git dir, so this applies to every worktree of the repo.
+ * @returns {Promise<string[]>} the lines actually added (pass to removeExcludeLines to undo)
+ */
+export async function appendExcludeFor(cwd, paths = []) {
+  const wanted = [...new Set(paths.map(safeRel).map((p) => excludePatternFor(p)).filter(Boolean))];
+  return writeExcludeLines(cwd, wanted);
+}
+
+/**
+ * Append anchored literal exclude lines (`/path/to/file`) for specific repo-relative paths
+ * (such as Plenum Team skills placed into a worktree) to `info/exclude`.
+ * Glob metacharacters are escaped so callers cannot inject arbitrary wildcards.
+ * @returns {Promise<string[]>} the lines actually added
+ */
+export async function appendLiteralExcludes(cwd, paths = []) {
+  const wanted = [...new Set(paths.map(literalExcludeLine).filter(Boolean))];
+  return writeExcludeLines(cwd, wanted);
 }
 
 /** Undo appendExcludeFor: drop exactly these lines (last occurrence each). */

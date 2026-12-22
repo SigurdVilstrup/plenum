@@ -6,7 +6,7 @@
 import readline from 'node:readline';
 import path from 'node:path';
 import fs from 'node:fs';
-import { manifestPath } from '../paths.mjs';
+import { manifestPath, runHome } from '../paths.mjs';
 import { doctor, acceptManifest } from '../lane/doctor.mjs';
 import { SETUP_FEATURES, normalizeFeatures } from '../lane/agent-prompt.mjs';
 import { loadManifest, manifestReference } from '../lane/manifest.mjs';
@@ -255,11 +255,17 @@ function clampLogLines(raw) {
 
 /** Secrets are stored per Protected/primary root; resolve worktrees via git-common-dir. */
 async function resolveSecretsRoot(root) {
+  let resolved = root;
   try {
     const common = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root)).trim();
-    if (common && path.basename(common) === '.git') return path.dirname(common);
+    if (common && path.basename(common) === '.git') resolved = path.dirname(common);
   } catch { /* non-git fixture */ }
-  return root;
+  const abs = path.resolve(resolved);
+  const home = path.resolve(runHome());
+  if (abs === home || abs.startsWith(home + path.sep)) {
+    throw new Error('Refused: internal Plenum state directory is not a repository.');
+  }
+  return resolved;
 }
 
 /** Explicit key names only — never an implicit dump of all env.from. */

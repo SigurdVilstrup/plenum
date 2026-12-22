@@ -1,0 +1,167 @@
+// Plenum Team sign-in: Supabase Auth email OTP over fetch. No SDK, no deep link.
+// The session lives in the existing encrypted secrets store (Keychain-backed master key).
+import path from 'node:path';
+import * as store from '../lane/secrets.mjs';
+import { runHome } from '../paths.mjs';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.mjs';
+
+// Under runHome() so the MCP/tab guards that protect ~/.plenum cover it.
+export const teamDir = () => path.join(runHome(), 'team');
+const SESSION = 'TEAM_SESSION';
+
+let fetchImpl = (...a) => fetch(...a);
+let session = null; // { access_token, refresh_token, expires_at, email, user_id }
+let refreshing = null;
+let authEpoch = 0;
+
+/** Test hook. */
+export function _setFetch(fn) {
+  fetchImpl = fn;
+  session = null;
+  refreshing = null;
+  authEpoch += 1;
+}
+
+function userIdFromJwt(token) {
+  try {
+    const part = String(token || '').split('.')[1];
+    if (!part) return null;
+    const sub = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'))?.sub;
+    return typeof sub === 'string' && sub ? sub : null;
+  } catch {
+    return null;
+  }
+}
+
+async function auth(p, body, token) {
+  const res = await fetchImpl(`${SUPABASE_URL}/auth/v1${p}`, {
+    method: 'POST',
+    headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body ?? {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.msg || data.error_description || data.message || `Sign-in failed (${res.status})`);
+    err.code = data.error_code || data.code || res.status;
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+async function save(s) {
+  session = s;
+  if (s) await store.set(teamDir(), SESSION, JSON.stringify(s));
+  else await store.remove(teamDir(), SESSION).catch(() => {});
+}
+
+function fromAuth(d, prev = null) {
+  return {
+    access_token: d.access_token,
+    refresh_token: d.refresh_token,
+    expires_at: d.expires_at,
+    email: d.user?.email ?? prev?.email ?? null,
+    user_id: d.user?.id ?? prev?.user_id ?? userIdFromJwt(d.access_token),
+  };
+}
+
+async function load() {
+  if (session) return session;
+  const map = await store.getMap(teamDir(), [SESSION]).catch(() => ({}));
+  if (!map[SESSION]) return null;
+  try {
+    session = JSON.parse(map[SESSION]);
+  } catch {
+    session = null;
+  }
+  return session;
+}
+
+export function normalizeEmail(email) {
+  const e = String(email ?? '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new Error('Enter a valid email address.');
+  return e;
+}
+
+export function normalizeCode(code) {
+  const c = String(code ?? '').replace(/\D/g, '');
+  if (c.length !== 6) throw new Error('Enter the 6-digit code from the email.');
+  return c;
+}
+
+// Accounts are created by invite only: never sign someone up from the app.
+export async function sendCode(email) {
+  try {
+    await auth('/otp', { email: normalizeEmail(email), create_user: false });
+  } catch (err) {
+    if (err.code === 'otp_disabled' || err.code === 'signup_disabled') throw new Error('This email doesn’t have a Plenum Team account. Access is invite-only for now.');
+    throw err;
+  }
+}
+
+export async function verifyCode(email, code) {
+  const myEpoch = ++authEpoch;
+  refreshing = null;
+  const d = await auth('/verify', { type: 'email', email: normalizeEmail(email), token: normalizeCode(code) });
+  if (myEpoch !== authEpoch) throw new Error('Signed out.');
+  await save(fromAuth(d));
+  return status();
+}
+
+/** Valid access token, refreshed when within a minute of expiry. null when signed out. */
+export async function accessToken() {
+  const s = await load();
+  if (!s) return null;
+  if (s.expires_at && s.expires_at * 1000 - Date.now() > 60_000) return s.access_token;
+  if (refreshing) return refreshing;
+  const myEpoch = authEpoch;
+  refreshing = (async () => {
+    try {
+      const d = await auth('/token?grant_type=refresh_token', { refresh_token: s.refresh_token });
+      if (myEpoch !== authEpoch) return null;
+      await save(fromAuth(d, s));
+      return session?.access_token ?? null;
+    } catch (err) {
+      if (myEpoch !== authEpoch) return null;
+      // 4xx (except rate limiting) means the session is dead: expired, used, revoked. 5xx/offline: keep it.
+      if (err.status >= 400 && err.status < 500 && err.status !== 429) { await save(null); return null; }
+      throw err;
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
+}
+
+/** REST call as the signed-in user. */
+export async function rest(p, init = {}) {
+  const token = await accessToken();
+  if (!token) throw new Error('Signed out.');
+  return fetchImpl(`${SUPABASE_URL}${p}`, { ...init, headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${token}`, ...(init.headers || {}) } });
+}
+
+/** { signedIn, userId, email, active } — active means the account may load Plenum Team. */
+export async function status() {
+  const s = await load();
+  if (!s) return { signedIn: false };
+  const uid = () => (session?.user_id ?? s.user_id ?? userIdFromJwt(session?.access_token ?? s.access_token)) || null;
+  let res;
+  try {
+    res = await rest('/rest/v1/accounts?select=active');
+  } catch (err) {
+    if (err.message === 'Signed out.') return { signedIn: false };
+    return { signedIn: true, userId: uid(), email: s.email, active: null, offline: true };
+  }
+  if (!res.ok) return { signedIn: true, userId: uid(), email: s.email, active: null, offline: true };
+  const rows = await res.json();
+  return { signedIn: true, userId: uid(), email: session?.email ?? s.email, active: rows[0]?.active === true };
+}
+
+export async function signOut() {
+  const s = await load();
+  const tok = s ? await accessToken().catch(() => s.access_token) : null;
+  authEpoch += 1;
+  refreshing = null;
+  if (tok) await auth('/logout?scope=local', {}, tok).catch(() => {});
+  await save(null);
+}

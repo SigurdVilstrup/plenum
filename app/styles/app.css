@@ -3345,6 +3345,9 @@ body.is-row-resizing * {
   background: none; border: 0; padding: 0; font: inherit; cursor: pointer;
   color: var(--primary); text-decoration: underline;
 }
+.linkbtn:disabled {
+  color: var(--ink-tertiary); cursor: default; text-decoration: none;
+}
 .empty-screen kbd { font-size: 11px; }
 @keyframes tour-pulse {
   0%, 100% { box-shadow: 0 0 0 0 var(--primary-bg); }
@@ -4115,3 +4118,41 @@ body.is-row-resizing * {
 .wip-check.warn { color: var(--warning); }
 .wip-check:hover { text-decoration: underline; text-underline-offset: 2px; }
 .wip-check-sep { color: var(--hairline-strong); }
+
+/* Settings → Plenum Team (host side; the module panel brings its own small panel.css) */
+.settings-body .team-error { color: var(--danger); margin: 8px 0 0; }
+.team-otp { position: relative; display: inline-flex; cursor: text; }
+.team-otp-cells { display: flex; gap: 6px; }
+.team-otp-cells i {
+  width: 34px; height: 40px; display: grid; place-items: center;
+  border: 1px solid var(--hairline-strong); border-radius: var(--radius-sm); background: var(--surface-1);
+  font: 600 18px/1 var(--mono); font-style: normal; color: var(--ink);
+}
+.team-otp-cells i:nth-child(3) { margin-right: 8px; }
+.team-otp-cells i.on { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+.team-otp input {
+  position: absolute; inset: 0; width: 100%; opacity: 0; border: 0; padding: 0;
+  font-size: 1px; caret-color: transparent; background: transparent; color: transparent;
+}
+.settings-body .team-note,
+.settings-body .team-foot { color: var(--ink-muted); margin: 10px 0 0; }
+.settings-body .team-foot { color: var(--ink-tertiary); font-size: 12px; margin-top: 16px; }
+.settings-body .team-panel { margin-top: 4px; }
+
+/* Plenum Team sign-in: a centred card over the window, opened from the account button. */
+.sheet-layer.open:has(.team-signin) { align-items: center; padding-bottom: 80px; }
+.modal.team-signin {
+  position: relative; width: 380px; padding: 32px 28px 22px; text-align: center;
+  border-top: 1px solid var(--hairline-strong); border-radius: var(--radius-lg);
+}
+.team-signin-close { position: absolute; top: 10px; right: 10px; }
+.team-signin-glyph { width: 40px; height: 40px; color: var(--primary); display: block; margin: 0 auto 14px; }
+.modal.team-signin h1 { margin: 0 0 6px; }
+.modal.team-signin > p { margin: 0 0 20px; }
+.team-signin form { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+.team-signin .team-otp { align-self: center; }
+.team-signin .team-otp-cells i { width: 42px; height: 52px; font-size: 22px; }
+.team-signin .team-otp-cells { gap: 8px; }
+.team-signin-go { justify-content: center; }
+.team-signin .team-error { color: var(--danger); margin: 12px 0 0; }
+.modal.team-signin > p.team-signin-links { margin: 16px 0 0; font-size: 12px; color: var(--ink-tertiary); }

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appendExcludeFor, removeExcludeLines } from './exclude.mjs';
+import { appendExcludeFor, appendLiteralExcludes, removeExcludeLines } from './exclude.mjs';
 
 function repo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-ex-'));
@@ -33,9 +33,30 @@ test('appendExcludeFor writes shared info/exclude from a linked worktree, dedupe
   assert.doesNotMatch(fs.readFileSync(exclude, 'utf8'), /__pycache__|notes-local/);
 });
 
-test('appendExcludeFor rejects unsafe paths', async () => {
+test('appendLiteralExcludes hides placed skill files in linked worktrees and escapes globs', async () => {
+  const { dir, g } = repo();
+  const wt = path.join(dir, '..', `${path.basename(dir)}-wt2`);
+  g('worktree', 'add', '-q', '-b', 'lane2', wt);
+  fs.mkdirSync(path.join(wt, '.claude/skills/review'), { recursive: true });
+  fs.writeFileSync(path.join(wt, '.claude/skills/review/SKILL.md'), '# Review');
+  fs.writeFileSync(path.join(wt, '.claude/skills/review/.plenum-team'), 'placed');
+  const added = await appendLiteralExcludes(wt, [
+    '.claude/skills/review/SKILL.md',
+    '.claude/skills/review/.plenum-team',
+    'weird[1]*.md',
+  ]);
+  assert.deepEqual(added, [
+    '/.claude/skills/review/SKILL.md',
+    '/.claude/skills/review/.plenum-team',
+    '/weird\\[1\\]\\*.md',
+  ]);
+  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: wt, encoding: 'utf8' }), '', 'skill files hidden from git');
+});
+
+test('appendExcludeFor and appendLiteralExcludes reject unsafe paths', async () => {
   const { dir } = repo();
   for (const bad of ['../x.pyc', '/abs.pyc', 'a\nb.pyc', '']) {
     await assert.rejects(appendExcludeFor(dir, [bad]), /Invalid path/);
+    await assert.rejects(appendLiteralExcludes(dir, [bad]), /Invalid path/);
   }
 });

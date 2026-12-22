@@ -37,6 +37,7 @@ const ALLOWED = new Set([
   'app.version', 'app.update.state', 'app.update.check', 'app.update.download',
   'app.update.install', 'app.update.act',
   'os.editors', 'os.diffMergeTools', 'os.shells',
+  'team.status', 'team.start', 'team.sendCode', 'team.verifyCode', 'team.signOut', 'team.call',
   'agents.get', 'agents.setSettings', 'agents.preview', 'agents.add', 'agents.remove', 'agents.linkOnPath',
 ]);
 
@@ -58,6 +59,11 @@ contextBridge.exposeInMainWorld('plenum', {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('repo.changed', handler);
     return () => ipcRenderer.removeListener('repo.changed', handler);
+  },
+  onTeam: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('team.changed', handler);
+    return () => ipcRenderer.removeListener('team.changed', handler);
   },
   onOpProgress: (cb) => {
     const handler = (_e, payload) => cb(payload);

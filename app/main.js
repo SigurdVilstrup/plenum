@@ -209,6 +209,8 @@ const state = {
   identity: null,
   accounts: null,
   secrets: { root: null, loading: false, data: null, error: null, editingKey: null },
+  /** Settings → Plenum Team: sign-in form + loaded module status. */
+  team: { status: null, email: '', code: '', codeSent: false, busy: false, error: '', resendAt: 0 },
   repoBoards: new Map(),
   repoBoardErrors: new Map(),
   setup: null,
@@ -3761,6 +3763,7 @@ function paintPanel() {
   el.panel.classList.toggle('is-refreshing', refreshing);
   enhanceSelects(el.panel);
   el.panel.querySelector('[data-settings]')?.addEventListener('click', () => openSettings());
+  el.panel.querySelector('[data-account]')?.addEventListener('click', openTeam);
   el.panel.querySelector('[data-feedback]')?.addEventListener('click', () => openFeedbackSheet());
   bindUpdateAct(el.panel);
   el.panel.querySelectorAll('[data-lane]').forEach((btn) => {
@@ -5952,6 +5955,31 @@ function openSheet(html) {
   form?.addEventListener('submit', (e) => e.preventDefault());
 }
 
+/** Small yes/no sheet. Resolves true when confirmed. */
+function confirmSheet({ title, body = '', confirm = 'OK', danger = false, eyebrow = '' }) {
+  return new Promise((resolve) => {
+    openSheet(`
+      <form class="modal confirm-sheet" role="dialog" aria-labelledby="confirm-title">
+        ${eyebrow ? `<div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}${esc(eyebrow)}</div>` : ''}
+        <h1 id="confirm-title">${esc(title)}</h1>
+        ${body ? `<p>${esc(body)}</p>` : ''}
+        <div class="row-end">
+          <button class="btn" type="button" data-cancel>Cancel</button>
+          <button class="btn ${danger ? 'danger' : 'primary'}" type="submit">${esc(confirm)}</button>
+        </div>
+      </form>`);
+    const form = el.sheetLayer.querySelector('form.confirm-sheet');
+    let done = false;
+    let mo = null;
+    const finish = (v) => { if (done) return; done = true; mo?.disconnect(); closeSheet(); resolve(v); };
+    form.addEventListener('submit', (e) => { e.preventDefault(); finish(true); });
+    form.querySelector('[data-cancel]').addEventListener('click', () => finish(false));
+    mo = new MutationObserver(() => { if (!el.sheetLayer.contains(form)) finish(false); });
+    mo.observe(el.sheetLayer, { childList: true });
+    form.querySelector('button[type=submit]').focus();
+  });
+}
+
 function closeSheet() {
   sheetSeq += 1;
   closeSelectMenus();
@@ -5977,6 +6005,7 @@ function maybeStartTour() {
   requestAnimationFrame(openQuickStart);
 }
 document.querySelector('[data-tour]')?.addEventListener('click', openQuickStart);
+document.querySelector('[data-team-open]')?.addEventListener('click', () => openTeam());
 
 const WARM_PRESETS = [[30000, '30 seconds'], [120000, '2 minutes'], [300000, '5 minutes'], [600000, '10 minutes']];
 
@@ -6073,7 +6102,9 @@ function startFeedbackPick() {
 }
 
 /** Footer shared by the board sidebar and the Settings sidebar so both look identical. */
-function panelFootHTML(settingsActive = false) {
+function panelFootHTML(active = '') {
+  const settingsActive = active === 'settings';
+  const accountActive = active === 'account';
   const u = state.update;
   const showUpdate = Boolean(u?.enabled);
   const tip = updateHoverTip(u);
@@ -6093,7 +6124,7 @@ function panelFootHTML(settingsActive = false) {
   return `<div class="panel-foot">
     <div class="foot-start">
       <button class="iconbtn${settingsActive ? ' active' : ''}" type="button" data-settings title="Settings ${MOD}," aria-label="Settings"${settingsActive ? ' aria-pressed="true"' : ''}>${iconHTML('gear-six')}</button>
-      <button class="iconbtn" type="button" disabled title="Account (coming soon)" aria-label="Account (coming soon)">${iconHTML('user')}</button>
+      <button class="iconbtn${accountActive ? ' active' : ''}" type="button" data-account title="Account" aria-label="Account"${accountActive ? ' aria-pressed="true"' : ''}>${iconHTML('user')}</button>
       ${updateBtn}
     </div>
     <button class="foot-link" type="button" data-feedback title="Feedback" aria-label="Feedback">${iconHTML('pencil-simple')}<span>Feedback</span></button>
@@ -10099,6 +10130,7 @@ const SETTINGS_PAGES = {
   },
   lane: () => lanePageHTML(),
   secrets: () => secretsPageHTML(),
+  team: () => teamPageHTML(),
   resources: () => resourcesPageHTML(),
   setup: () => setupWizardHTML(),
   statistics: () => statsPageHTML(),
@@ -12491,6 +12523,264 @@ function bindAccounts(root) {
   }));
 }
 
+/* Settings → Plenum Team. Only sign-in lives in the app; the rest is the signed, downloaded module. */
+let teamRendererMod = null;
+let teamPanelListener = null;
+let teamPanelEl = null;
+let teamMountedKey = null;
+let teamResendTimer = null;
+
+function clearTeamPanelState() {
+  teamRendererMod = null;
+  teamPanelListener = null;
+  teamPanelEl = null;
+  teamMountedKey = null;
+}
+
+function stopTeamResendTimer() {
+  if (teamResendTimer) {
+    clearInterval(teamResendTimer);
+    teamResendTimer = null;
+  }
+}
+
+async function loadTeam() {
+  try { state.team.status = await invoke('team.status'); } catch { return; }
+  if (!state.team.status?.signedIn || state.team.status.phase !== 'loaded') clearTeamPanelState();
+  if (state.settings.open && state.settings.page === 'team') renderSettings();
+}
+
+function teamPageHTML() {
+  const t = state.team;
+  const st = t.status;
+  const signedIn = !!st?.signedIn;
+  const head = `<h1>Plenum Team</h1><p class="lede">Your secrets and skills on every Mac, end-to-end encrypted.${signedIn ? '' : ' Sign in with your email.'}</p>`;
+  if (!st) return `${head}<div class="list">${settingsRow('users-three', 'Plenum Team', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking…</span>')}</div>`;
+  if (!st.signedIn) {
+    return `${head}<div class="list">${settingsRow('user', 'Not signed in', '', 'Sign in with your email. We send a 6-digit code.', '<button class="btn primary" type="button" data-team-signin>Sign in…</button>')}</div>`;
+  }
+  const signOut = '<button class="btn" type="button" data-team-signout>Sign out</button>';
+  const who = settingsRow('user', 'Account', '', esc(st.email || ''), `<span class="row-actions"><span class="status on"><i></i>Signed in</span>${signOut}</span>`);
+  if (st.phase === 'inactive') {
+    return `${head}<div class="list">${who}${settingsRow('users-three', 'No access yet', '', 'This account doesn’t have Plenum Team yet. Access is invite-only for now.', '<button class="btn" type="button" data-team-retry>Check again</button>')}</div>`;
+  }
+  if (st.phase === 'loading') {
+    return `${head}<div class="list">${who}${settingsRow('users-three', 'Plenum Team', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Downloading and checking signature…</span>')}</div>`;
+  }
+  const note = st.offline
+    ? (st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : 'Offline. Plenum Team loads when you’re back online.')
+    : '';
+  if (st.phase !== 'loaded') {
+    const msg = st.error?.message || note || 'Plenum Team isn’t available for this account yet.';
+    return `${head}<div class="list">${who}${settingsRow('warning-circle', 'Not loaded', '', esc(msg), '<button class="btn" type="button" data-team-retry>Retry</button>')}</div>`;
+  }
+  return `${head}<div class="list">${who}</div>
+    ${note || st.error ? `<p class="team-note">${esc(st.error?.message || note)}</p>` : ''}
+    <div class="team-panel" data-team-panel></div>
+    <p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>`;
+}
+
+/** Account button / "Plenum Team" link: sign in when signed out, otherwise the Team page. */
+async function openTeam() {
+  try { state.team.status = await invoke('team.status'); } catch { /* sign-in still works */ }
+  if (state.team.status?.signedIn) openSettings('team');
+  else openTeamSignIn();
+}
+
+function teamSignInBodyHTML() {
+  const t = state.team;
+  const err = t.error ? `<p class="team-error" role="alert">${esc(t.error)}</p>` : '';
+  const top = `<button class="iconbtn team-signin-close" type="button" data-team-close title="Close" aria-label="Close">${iconHTML('x')}</button>
+    <svg class="team-signin-glyph" aria-hidden="true"><use href="#i-plenum"></use></svg>`;
+  if (!t.codeSent) {
+    return `${top}
+      <h1 id="team-signin-title">Sign in to Plenum</h1>
+      <p>Secrets and skills on every Mac, end-to-end encrypted. We email you a 6-digit code.</p>
+      <form data-team-email>
+        <input class="input" name="email" type="email" value="${esc(t.email)}" placeholder="you@example.com" aria-label="Email" autocomplete="email" required />
+        <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Sending…' : 'Send code'}</button>
+      </form>${err}
+      <p class="team-signin-links"><button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
+  }
+  const wait = Math.max(0, Math.ceil((t.resendAt - Date.now()) / 1000));
+  return `${top}
+    <h1 id="team-signin-title">Check your email</h1>
+    <p>Enter the code sent to <strong>${esc(t.email)}</strong></p>
+    <form data-team-code>
+      <label class="team-otp">${otpCells(t.code)}<input name="code" value="${esc(t.code || '')}" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="6-digit code" spellcheck="false" required /></label>
+      <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Signing in…' : 'Sign in'}</button>
+    </form>${err}
+    <p class="team-signin-links"><button class="linkbtn" type="button" data-team-other>Use another email</button> · <button class="linkbtn" type="button" data-team-resend${wait ? ' disabled' : ''}>${wait ? `Resend in ${wait}s` : 'Resend code'}</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
+}
+
+/** Code from an "Open in Plenum" email link. Ignored unless sign-in is waiting for one. */
+function fillTeamCode(code) {
+  const t = state.team;
+  if (!/^\d{6}$/.test(String(code)) || t.status?.signedIn || !t.codeSent || t.busy) {
+    if (!t.status?.signedIn) toast('Request a code in Plenum first, then open the link.');
+    return;
+  }
+  if (!el.sheetLayer.querySelector('.team-signin')) openTeamSignIn();
+  t.code = String(code);
+  renderTeamSignIn();
+  el.sheetLayer.querySelector('[data-team-code]')?.requestSubmit();
+}
+
+function openTeamSignIn() {
+  state.team.error = '';
+  openSheet('<div class="modal team-signin" role="dialog" aria-modal="true" aria-labelledby="team-signin-title"></div>');
+  renderTeamSignIn();
+}
+
+function renderTeamSignIn() {
+  stopTeamResendTimer();
+  const box = el.sheetLayer.querySelector('.team-signin');
+  if (!box) return;
+  const t = state.team;
+  box.innerHTML = teamSignInBodyHTML();
+  const run = async (fn) => {
+    t.busy = true; t.error = ''; renderTeamSignIn();
+    try { await fn(); } catch (err) { t.error = String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
+    t.busy = false; renderTeamSignIn();
+  };
+  box.querySelectorAll('[data-team-close]').forEach((b) => b.addEventListener('click', closeSheet));
+  const emailForm = box.querySelector('[data-team-email]');
+  if (emailForm) {
+    emailForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      t.email = emailForm.elements.email.value.trim();
+      run(async () => {
+        await invoke('team.sendCode', t.email);
+        t.code = '';
+        t.codeSent = true;
+        t.resendAt = Date.now() + 30_000;
+      });
+    });
+    if (!t.busy) emailForm.elements.email.focus();
+  }
+  const codeForm = box.querySelector('[data-team-code]');
+  if (codeForm) {
+    const input = codeForm.elements.code;
+    const submit = () => run(async () => {
+      t.status = await invoke('team.verifyCode', { email: t.email, code: input.value });
+      t.codeSent = false;
+      t.code = '';
+      closeSheet();
+      toast(`Signed in as ${t.email}`, 'ok');
+      openSettings('team');
+    });
+    codeForm.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+    input.addEventListener('input', () => {
+      const digits = input.value.replace(/\D/g, '').slice(0, 6);
+      if (digits !== input.value) input.value = digits;
+      t.code = digits;
+      paintOtp(input);
+      if (digits.length === 6 && !t.busy) submit();
+    });
+    input.addEventListener('focus', () => paintOtp(input));
+    input.addEventListener('blur', () => paintOtp(input));
+    if (!t.busy) {
+      input.focus();
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch { /* ignore */ }
+    }
+  }
+  box.querySelector('[data-team-other]')?.addEventListener('click', () => {
+    t.codeSent = false; t.code = ''; t.error = '';
+    renderTeamSignIn();
+  });
+  const resendBtn = box.querySelector('[data-team-resend]');
+  if (resendBtn) {
+    resendBtn.addEventListener('click', () => run(async () => {
+      await invoke('team.sendCode', t.email);
+      t.resendAt = Date.now() + 30_000;
+      toast('New code sent.', 'ok');
+    }));
+    const tick = () => {
+      if (!resendBtn.isConnected) { stopTeamResendTimer(); return; }
+      const wait = Math.max(0, Math.ceil((t.resendAt - Date.now()) / 1000));
+      resendBtn.disabled = wait > 0 || t.busy;
+      resendBtn.textContent = wait > 0 ? `Resend in ${wait}s` : 'Resend code';
+      if (wait <= 0) stopTeamResendTimer();
+    };
+    if (t.resendAt > Date.now()) teamResendTimer = setInterval(tick, 1000);
+  }
+}
+
+function bindTeam(root) {
+  const t = state.team;
+  stopTeamResendTimer();
+  const run = async (fn) => {
+    t.busy = true; t.error = ''; renderSettings();
+    try { await fn(); } catch (err) { t.error = String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
+    t.busy = false; renderSettings();
+  };
+  root.querySelector('[data-team-signin]')?.addEventListener('click', openTeamSignIn);
+  root.querySelector('[data-team-retry]')?.addEventListener('click', () => run(async () => { t.status = await invoke('team.start'); }));
+  root.querySelector('[data-team-signout]')?.addEventListener('click', async () => {
+    const ok = await confirmSheet({
+      title: 'Sign out of Plenum Team?',
+      body: 'Secrets already on this Mac stay. Sync and skills stop.',
+      confirm: 'Sign out',
+    });
+    if (!ok) return;
+    clearTeamPanelState();
+    run(async () => { t.status = await invoke('team.signOut'); });
+  });
+  const slot = root.querySelector('[data-team-panel]');
+  if (slot) {
+    const key = `${t.status?.userId || t.status?.email || ''}:${t.status?.version || ''}`;
+    if (teamPanelEl && teamMountedKey === key) {
+      slot.replaceWith(teamPanelEl);
+    } else {
+      if (teamMountedKey && teamMountedKey !== key) teamRendererMod = null;
+      const panel = document.createElement('div');
+      panel.className = 'team-panel';
+      panel.dataset.teamPanel = '';
+      slot.replaceWith(panel);
+      teamPanelEl = panel;
+      teamMountedKey = key;
+      mountTeamPanel(panel, t.status?.version);
+    }
+  } else {
+    clearTeamPanelState();
+  }
+}
+
+async function mountTeamPanel(panel, version) {
+  const v = version ? String(version) : '';
+  const q = v ? `?v=${encodeURIComponent(v)}` : '';
+  try {
+    const existingCss = document.querySelector('link[data-team-css]');
+    if (existingCss && existingCss.dataset.teamCss !== v) existingCss.remove();
+    if (!document.querySelector('link[data-team-css]')) {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = `plenum-mod://module/panel.css${q}`;
+      link.dataset.teamCss = v;
+      link.addEventListener('error', () => link.remove());
+      document.head.appendChild(link);
+    }
+    const url = `plenum-mod://module/renderer.js${q}`;
+    teamRendererMod ??= await import(/* @vite-ignore */ url);
+    await teamRendererMod.mount(panel, {
+      call: (method, args) => invoke('team.call', { method, args }),
+      iconHTML, esc, toast, confirmSheet,
+      saveFile: (name, text) => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+        a.download = name; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      },
+      pickFolder: () => invoke('os.pickFolder', { title: 'Add a skill folder', buttonLabel: 'Add skill' }),
+      onEvent: (fn) => { teamPanelListener = fn; },
+    });
+  } catch (err) {
+    console.error('Plenum Team panel:', err);
+    if (teamPanelEl === panel) { teamPanelEl = null; teamMountedKey = null; }
+    panel.innerHTML = `<div class="list">${settingsRow('warning-circle', 'Panel failed to open', '', 'Plenum Team is loaded but its settings couldn’t be shown.', '')}</div>`;
+  }
+}
+
 async function loadSecrets({ focusMissing = false } = {}) {
   const t = activeTab();
   if (!t) {
@@ -12554,7 +12844,7 @@ function secretsPageHTML() {
   const b = state.repoBoards.get(t.path);
   const s = state.secrets;
   const activeRoot = activeLaneRoot();
-  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts, Tests or runs a command for an agent. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — values stay encrypted on this machine. Agents use them by name and see <span class="mono">[secret:NAME]</span> in what Plenum returns.</p>`;
+  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts, Tests or runs a command for an agent. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — ${(s.data?.syncedKeys || []).length ? 'values stay encrypted on this Mac and in your Plenum Team vault' : 'values stay encrypted on this machine'}. Agents use them by name and see <span class="mono">[secret:NAME]</span> in what Plenum returns.</p>`;
   const repoHead = (summary = '') =>
     `<div class="group-head lane-env-head"><div>${esc(t.title)}<small class="mono">${esc(b?.displayRoot || activeRoot || t.path)}</small></div>${summary}</div>`;
   if ((s.loading && !s.data) || (activeRoot && s.root !== activeRoot)) {
@@ -12607,7 +12897,7 @@ function secretsPageHTML() {
       return `<form class="list-row secrets secrets-edit" data-secret-edit-form="${esc(item.key)}">${iconHTML('lock-key')}<div class="name"><span class="mono">${esc(item.key)}</span><small>${sub}</small></div><div class="acct-fields"><input class="input mono" name="value" type="password" placeholder="Enter value" aria-label="Value for ${esc(item.key)}" data-secret-edit-val autocomplete="off" required /></div>${status}<span class="row-actions"><button class="btn" type="button" data-secret-cancel>Cancel</button><button class="btn primary" type="submit">Save</button></span></form>`;
     }
     const detail = item.hasValue
-      ? (item.inRecipe ? 'Encrypted on this machine' : 'Won’t inject until listed in env.from')
+      ? (item.inRecipe ? ((data.syncedKeys || []).includes(item.key) ? 'Encrypted · synced to your vault' : 'Encrypted on this machine') : 'Won’t inject until listed in env.from')
       : 'Start / Test will refuse until set';
     const actions = item.hasValue
       ? (item.inRecipe
@@ -12812,6 +13102,7 @@ function bindSecrets(root) {
     const key = b.dataset.secretRemove;
     const repoRoot = activeLaneRoot();
     if (!repoRoot) return;
+    if ((state.secrets.data?.syncedKeys || []).includes(key) && !(await confirmSheet({ title: `Remove ${key} from all Macs?`, body: 'It’s synced to your Plenum Team vault. Removing it here removes it on every Mac that syncs this repo.', confirm: 'Remove from all Macs', danger: true }))) return;
     b.disabled = true;
     try {
       const next = await invoke('secrets.remove', { key, root: repoRoot });
@@ -13740,6 +14031,7 @@ function openSettings(page = state.settings.page, opts = {}) {
   renderSettings();
   if (page === 'accounts') { loadIdentity(); loadAccounts(); }
   if (page === 'secrets') loadSecrets({ focusMissing: Boolean(opts?.focusMissing) });
+  if (page === 'team') loadTeam();
   if (page === 'repositories') loadRepos();
   if (page === 'lane') loadLane();
   if (page === 'resources') {
@@ -13763,13 +14055,28 @@ function closeSettings() {
   }
 }
 
+/** Six boxes drawn over one real input, so paste and one-time-code autofill still work. */
+function otpCells(code = '') {
+  return `<span class="team-otp-cells" aria-hidden="true">${Array.from({ length: 6 }, (_, i) => `<i>${esc(code[i] || '')}</i>`).join('')}</span>`;
+}
+
+function paintOtp(input) {
+  const v = input.value;
+  const focused = document.activeElement === input;
+  input.parentElement.querySelectorAll('.team-otp-cells i').forEach((c, i) => {
+    c.textContent = v[i] || '';
+    c.classList.toggle('on', focused && i === Math.min(v.length, 5));
+  });
+}
+
 function renderSettings() {
   const { page } = state.settings;
   const lit = page === 'setup' ? 'lane' : page; // Lane setup wizard lives under Lane
-  const nav = SETTINGS_NAV.map(([id, ic, label]) =>
-    `<button class="navitem${id === lit ? ' active' : ''}" type="button" data-page="${id}"${id === lit ? ' aria-current="page"' : ''}>${iconHTML(ic)}${label}</button>`).join('');
+  const navItem = ([id, ic, label]) =>
+    `<button class="navitem${id === lit ? ' active' : ''}" type="button" data-page="${id}"${id === lit ? ' aria-current="page"' : ''}>${iconHTML(ic)}${label}</button>`;
   el.settingsNav.innerHTML = `<div class="settings-nav-list"><button class="navitem back" type="button" data-board>${iconHTML('caret-right')}Board<kbd>esc</kbd></button>
-    <div class="heading">Settings</div>${nav}</div>${panelFootHTML(true)}`;
+    <div class="heading">Settings</div>${SETTINGS_NAV.map(navItem).join('')}
+    <div class="heading nav-group">Account</div>${navItem(['team', 'users-three', 'Plenum Team'])}</div>${panelFootHTML(page === 'team' ? 'account' : 'settings')}`;
   closeSelectMenus();
   el.settingsBody.className = `settings-body${page === 'setup' ? ' setup' : page === 'lane' ? ' setup lane' : page === 'resources' ? ' resources' : ''}`;
   el.settingsBody.innerHTML = (SETTINGS_PAGES[page] || SETTINGS_PAGES.general)();
@@ -13781,6 +14088,7 @@ function renderSettings() {
   }
   if (page === 'accounts') { bindIdentity(el.settingsBody); bindAccounts(el.settingsBody); }
   if (page === 'secrets') bindSecrets(el.settingsBody);
+  if (page === 'team') bindTeam(el.settingsBody);
   if (page === 'repositories') bindRepos(el.settingsBody);
   if (page === 'lane') bindLane(el.settingsBody);
   if (page === 'resources') bindResources(el.settingsBody);
@@ -13795,7 +14103,8 @@ function renderSettings() {
   bindUpdateAct(el.settingsNav);
   el.settingsNav.querySelector('[data-board]').addEventListener('click', closeSettings);
   el.settingsNav.querySelector('[data-feedback]')?.addEventListener('click', () => openFeedbackSheet());
-  el.settingsNav.querySelector('[data-settings]')?.addEventListener('click', closeSettings);
+  el.settingsNav.querySelector('[data-settings]')?.addEventListener('click', () => (page === 'team' ? openSettings('general') : closeSettings()));
+  el.settingsNav.querySelector('[data-account]')?.addEventListener('click', () => (page === 'team' ? closeSettings() : openTeam()));
   el.settingsNav.querySelectorAll('[data-page]').forEach((b) =>
     b.addEventListener('click', () => openSettings(b.dataset.page)));
   layout.remountRails();
@@ -15260,6 +15569,15 @@ async function boot() {
         return;
       }
       refresh().catch(() => {});
+    });
+  }
+  if (typeof api?.onTeam === 'function') {
+    api.onTeam((payload) => {
+      if (payload?.event === 'code') { fillTeamCode(payload.code); return; }
+      if (!state.settings.open) return;
+      if (state.settings.page === 'team' && payload?.event === 'team') loadTeam();
+      if (state.settings.page === 'team' && payload?.event === 'team-panel') teamPanelListener?.(payload.event);
+      if (state.settings.page === 'secrets' && payload?.event === 'secrets') loadSecrets();
     });
   }
   if (typeof api?.onOpProgress === 'function') {

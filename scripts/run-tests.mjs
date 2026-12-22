@@ -31,6 +31,7 @@ const UNIT = [
   'electron/git/*.test.mjs',
   'electron/mcp/*.test.mjs',
   'electron/agents/*.test.mjs',
+  'electron/team/*.test.mjs',
   'bin/*.test.mjs',
   'app/lib/*.test.mjs',
   '.agents/skills/plenum-release/scripts/*.test.mjs',

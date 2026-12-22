@@ -35,6 +35,7 @@ import * as terminal from './lane/terminal.mjs';
 import { doctor, acceptManifest, writeManifest, appendEnvFromKey, renameEnvFromKey, migrateResources } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
 import * as secrets from './lane/secrets.mjs';
+import * as team from './team/index.mjs';
 import { makeRedactor } from './lane/redact.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
 import { getIdentity, setIdentity } from './git/identity.mjs';
@@ -48,7 +49,7 @@ import {
   pruneFeedbackReports,
 } from './feedback.mjs';
 import { readBuildInfo } from './build-info.mjs';
-import { env as brandEnv } from './paths.mjs';
+import { env as brandEnv, runHome } from './paths.mjs';
 import { createUpdater } from './updates.mjs';
 import { ensureLauncher, ensureManPage, launcherPath, pathStatus, linkOnPath } from './agents/launcher.mjs';
 import { agentsHome, getAgentSettings, setAgentSettings } from './agents/settings.mjs';
@@ -79,6 +80,11 @@ protocol.registerSchemesAsPrivileged([
       bypassCSP: true,
       stream: true,
     },
+  },
+  // Plenum Team panel: serves only the verified module's renderer files, from memory.
+  {
+    scheme: 'plenum-mod',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
   },
 ]);
 
@@ -187,6 +193,24 @@ function createWindow() {
   });
 }
 
+// plenum://signin?code=123456 from the sign-in email (via plenum.sh/open). It only fills the sign-in
+// window while it waits for a code; the code is verified against the email typed there.
+// Packaged builds declare plenum:// in Info.plist and claim it at launch. Dev runs can't: every dev
+// Electron shares one bundle id, so macOS would hand the link to whichever Electron it finds first.
+if (app.isPackaged && !app.isDefaultProtocolClient('plenum')) app.setAsDefaultProtocolClient('plenum');
+app.on('open-url', (e, url) => {
+  e.preventDefault();
+  try {
+    const u = new URL(url);
+    const code = u.searchParams.get('code') || '';
+    if (u.hostname !== 'signin' || !/^\d{6}$/.test(code) || !win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send('team.changed', { event: 'code', code });
+  } catch { /* not ours */ }
+});
+
 app.whenReady().then(async () => {
   // Match Terminal PATH so git hooks / lane recipes find pnpm, nvm, Homebrew, etc.
   try {
@@ -212,6 +236,19 @@ app.whenReady().then(async () => {
       return new Response('Not found', { status: 404 });
     }
   });
+
+  protocol.handle('plenum-mod', (request) => {
+    const a = team.asset(new URL(request.url).pathname.replace(/^\//, ''));
+    if (!a) return new Response('Not found', { status: 404 });
+    return new Response(a.body, {
+      headers: { 'Content-Type': a.type, 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' },
+    });
+  });
+  team.configure({
+    listRoots: () => tabs.listTabs().tabs.map((t) => t.path),
+    notify: (event) => { try { win?.webContents.send('team.changed', { event }); } catch { /* gone */ } },
+  });
+  team.start().then(() => win?.webContents.send('team.changed', { event: 'team' })).catch((err) => console.error('team start:', err));
 
   if (process.platform === 'darwin') {
     app.setName('Plenum');
@@ -329,6 +366,7 @@ function ensureRepoWatch(root) {
   if (!root || !win || isWatchingRepo(root)) return;
   watchRepo(root, (changedRoot) => {
     try { win?.webContents.send('repo.changed', { root: changedRoot }); } catch { /* gone */ }
+    team.lanesMaybeChanged(changedRoot);
   });
 }
 
@@ -600,9 +638,12 @@ ipcMain.handle('repo.fetch', async (_e, rootArg, opts) => {
 });
 /** Active tab, or another open tab's root (Settings > Repository / Lane setup). Never an arbitrary path. */
 function tabRoot(root) {
-  if (!root) return activePath();
-  const abs = path.resolve(String(root));
-  if (!tabs.listTabs().tabs.some((t) => path.resolve(t.path) === abs)) throw new Error('Not an open repository.');
+  const chosen = root ? path.resolve(String(root)) : activePath();
+  if (!chosen) return chosen;
+  const abs = path.resolve(chosen);
+  const home = path.resolve(runHome());
+  if (abs === home || abs.startsWith(home + path.sep)) throw new Error('Not an open repository.');
+  if (root && !tabs.listTabs().tabs.some((t) => path.resolve(t.path) === abs)) throw new Error('Not an open repository.');
   return abs;
 }
 
@@ -822,15 +863,17 @@ function setupRunnerFor(e, act, root) {
   };
 }
 
-ipcMain.handle('lane.create', (e, ...args) => withMutatedRoot((root, p) => {
+ipcMain.handle('lane.create', (e, ...args) => withMutatedRoot(async (root, p) => {
   const prefs = getPrefs(prefsDir());
   const lanesFolder = expandHome(prefs.repoOverrides?.[root]?.lanesFolder || prefs.defaultLanesFolder);
-  return ops.createLane(root, {
+  const res = await ops.createLane(root, {
     ...p,
     lanesFolder,
     onProgress: progressSender(e, 'create', root),
     runSetup: setupRunnerFor(e, 'create', root),
   });
+  await team.prepare(root);
+  return res;
 }, ...args));
 async function accountsList() {
   return {
@@ -892,6 +935,7 @@ async function secretsState(root) {
     notHidden,
     storedKeys,
     agentKeys,
+    syncedKeys: team.syncedKeys(root),
     agentsMayRead: getAgentSettings().readSecrets === 'allow',
     storeError,
     manifestError: m?.error || null,
@@ -906,6 +950,7 @@ ipcMain.handle('secrets.set', async (_e, payload) => {
   const root = tabRoot(payload?.root);
   if (!root) throw new Error('No repository open.');
   await secrets.set(root, payload?.key, payload?.value);
+  team.secretsChanged(root);
   if (payload?.declare) {
     return boardCoord.withMutation(root, async () => {
       await writeRecipe(root, () => appendEnvFromKey(root, payload.key));
@@ -927,6 +972,7 @@ ipcMain.handle('secrets.rename', async (_e, payload) => {
   if (!root) throw new Error('No repository open.');
   return boardCoord.withMutation(root, async () => {
     await secrets.rename(root, payload?.from, payload?.to);
+    team.secretsChanged(root);
     let declared = false;
     await writeRecipe(root, async () => { declared = (await renameEnvFromKey(root, payload.from, payload.to)).renamed; });
     return { ...(await secretsState(root)), declared };
@@ -942,8 +988,15 @@ ipcMain.handle('secrets.remove', async (_e, payload) => {
   const root = tabRoot(payload?.root);
   if (!root) throw new Error('No repository open.');
   await secrets.remove(root, payload?.key);
+  team.secretsChanged(root);
   return secretsState(root);
 });
+ipcMain.handle('team.status', () => team.status());
+ipcMain.handle('team.start', () => team.start());
+ipcMain.handle('team.sendCode', (_e, email) => team.sendCode(email));
+ipcMain.handle('team.verifyCode', (_e, payload) => team.verifyCode(payload?.email, payload?.code));
+ipcMain.handle('team.signOut', () => team.signOut());
+ipcMain.handle('team.call', (_e, payload) => team.call(payload?.method, payload?.args));
 ipcMain.handle('git.identity.get', () => getIdentity(activePath()));
 ipcMain.handle('git.identity.set', (_e, payload) => setIdentity(activePath(), payload || {}));
 ipcMain.handle('lane.remove', (_e, ...args) => withMutatedRoot(async (root, idx, opts) => {
@@ -1064,10 +1117,14 @@ ipcMain.handle('lane.finishCleanup', (e, ...args) => withMutatedRoot((root, opts
   onStop: (stopRoot, stopIdx) => terminal.markStopping(stopRoot, stopIdx),
   onDestroy: (stopRoot, stopIdx) => terminal.destroy(stopRoot, stopIdx),
 }), ...args));
-ipcMain.handle('lane.repair', (e, ...args) => withMutatedRoot((root, idx) => ops.repairLane(root, idx, {
-  onProgress: progressSender(e, 'repair', root),
-  runSetup: setupRunnerFor(e, 'repair', root),
-}), ...args));
+ipcMain.handle('lane.repair', (e, ...args) => withMutatedRoot(async (root, idx) => {
+  const res = await ops.repairLane(root, idx, {
+    onProgress: progressSender(e, 'repair', root),
+    runSetup: setupRunnerFor(e, 'repair', root),
+  });
+  await team.prepare(root);
+  return res;
+}, ...args));
 ipcMain.handle('lane.conflicts', (_e, ...args) => withRoot(ops.conflictStatus, ...args));
 ipcMain.handle('lane.conflictStage', (_e, ...args) => withMutatedRoot(ops.conflictStage, ...args));
 ipcMain.handle('lane.conflictContinue', (_e, ...args) => withMutatedRoot(ops.conflictContinue, ...args));
@@ -1163,6 +1220,7 @@ supervisor.setStatusListener((changedRoot, reason) => {
 });
 let ptyFallbackNoted = false;
 ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
+  await team.prepare(root);
   const resourcesOpt = Array.isArray(opts?.resources) ? { resources: opts.resources.map(String) } : {};
   try {
     let started;

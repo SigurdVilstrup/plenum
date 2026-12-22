@@ -118,6 +118,14 @@
     "npmRebuild": false,
     "asarUnpack": [
       "node_modules/node-pty/**"
+    ],
+    "protocols": [
+      {
+        "name": "Plenum",
+        "schemes": [
+          "plenum"
+        ]
+      }
     ]
   },
   "devDependencies": {
