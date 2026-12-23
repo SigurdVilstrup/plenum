@@ -3595,9 +3595,10 @@ function openProjectRepoMenu(anchor) {
   const tab = activeTab();
   if (tab?.kind !== 'project') return;
   const r0 = anchor.getBoundingClientRect();
-  const { menu, add, addSep } = ctxMenuAt(r0.left, r0.bottom + 4);
+  // The button spans the panel; keep the menu inside it with the same inset as the Filter box.
+  const { menu, add, addSep } = ctxMenuAt(r0.left + 8, r0.bottom + 2);
   menu.classList.add('project-menu');
-  menu.style.minWidth = `${Math.round(r0.width)}px`;
+  menu.style.minWidth = menu.style.maxWidth = `${Math.round(r0.width - 16)}px`;
   const head = document.createElement('div');
   head.className = 'ctx-menu-head';
   head.textContent = `${tab.title} · ${tab.repos.length} repos`;
@@ -4007,7 +4008,18 @@ function paintPanel() {
     state.lanesOpen = !state.lanesOpen;
     paint();
   });
-  el.panel.querySelector('[data-project-picker]')?.addEventListener('click', (e) => openProjectRepoMenu(e.currentTarget));
+  const picker = el.panel.querySelector('[data-project-picker]');
+  if (picker) {
+    // A click on the button while its menu is open closes it (the menu's outside-click
+    // handler already removed it on mousedown), instead of opening it again.
+    let wasOpen = false;
+    picker.addEventListener('mousedown', () => { wasOpen = picker.getAttribute('aria-expanded') === 'true'; });
+    picker.addEventListener('click', (e) => {
+      if (e.detail === 0) wasOpen = picker.getAttribute('aria-expanded') === 'true'; // keyboard
+      if (wasOpen) { wasOpen = false; dismissCtxMenus(); picker.setAttribute('aria-expanded', 'false'); return; }
+      openProjectRepoMenu(e.currentTarget);
+    });
+  }
   el.panel.querySelector('[data-worktrees]')?.addEventListener('click', () => {
     state.worktreesOpen = !state.worktreesOpen;
     paint();

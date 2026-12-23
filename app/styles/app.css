@@ -4160,17 +4160,17 @@ body.is-row-resizing * {
 .team-signin .team-error { color: var(--danger); margin: 12px 0 0; }
 .modal.team-signin > p.team-signin-links { margin: 16px 0 0; font-size: 12px; color: var(--ink-tertiary); }
 
-/* Project tab: repo picker at the top of the lanes panel. Flat like the rows under it;
-   insets line up with the Filter box (10px section + 6px box padding). */
-.window.app .panel .section.project-picker-wrap { flex: 0 0 auto; padding: 6px 10px 4px; }
+/* Project tab: repo picker at the top of the lanes panel. Full-bleed between the
+   panel dividers; text lines up with the Filter icon, caret with row meta. */
+.window.app .panel .section.project-picker-wrap { flex: 0 0 auto; padding: 0; }
 .project-picker {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 5px 6px;
+  padding: 9px 12px 9px 16px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 0;
   background: transparent;
   color: var(--ink);
   font: inherit;
