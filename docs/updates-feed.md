@@ -45,7 +45,7 @@ Older Windows feed files may still exist on the server (`latest.yml`, `Plenum-Se
 
 ## Landing page vs updates
 
-The landing page is `site/index.html`. [`.github/workflows/site.yml`](../.github/workflows/site.yml) FTPs `site/` to the web root whenever `site/**` changes on `main`. It needs one more secret, `FTP_SITE_DIR` (e.g. `public_html/`, the parent of `updates/`, trailing slash). It only syncs files it uploaded, so `updates/` is never touched.
+The landing page lives in a separate private repo (`plenum-site`), which FTPs it to the web root (`FTP_SERVER` / `FTP_USERNAME` / `FTP_PASSWORD` / `FTP_SITE_DIR` on that repo). Screenshot and guide-video skills live there too. It only syncs files it uploaded, so `updates/` is never touched.
 
 - **plenum.sh/** — marketing + Download → `Plenum.dmg` (macOS). Windows/Linux point at README from-source sections.
 - **plenum.sh/updates/** — feed the app polls (`latest-mac.yml` + payloads)

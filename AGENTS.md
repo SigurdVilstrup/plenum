@@ -2,14 +2,23 @@
 
 Plenum is a git client for parallel work on macOS (Windows/Linux: build from source). A **lane** is a worktree with Plenum’s runner set up (`.plenum/lane.yaml` + Open as lane / create); plain worktrees sit under Worktrees until then. One board for Protected / Lanes / Worktrees, commit / push / pull / rebase / merge with a conflict walk, plus CLI and a local MCP server.
 
+## This repo is public
+
+The source is readable by anyone (source-available, see `LICENSE`). That covers code, comments, commit messages, branch names, docs, issues and PRs. Weigh it in every decision, not only before pushing.
+
+- Do not discuss or document here. Plans, specs, design debates, mocks, test notes and roadmap live in private repos next to this one (`../plenum-site`, `../plenum-team`; workspace rules in `../AGENTS.md`).
+- Comments and commits say what the code does and why it matters to a user. No internal reasoning, no private names, no local paths.
+- Never copy anything from the private repos in here unless it is meant to be public.
+- Unsure whether something can be public? Treat it as private and ask.
+
 ## Layout
 
 - `app/` — renderer
 - `electron/` — main process, git ops, lane supervisor, tabs, MCP, agent wiring
 - `bin/plenum.mjs` — CLI and `plenum mcp` (stdio)
 - `branding/` — icon masters (`npm run icons`)
-- `site/` — landing page for plenum.sh
 - `.agents/skills/` — shared skills (any agent that reads agentskills.io `SKILL.md`)
+- Landing / guides / blog — private sibling repo `../plenum-site` (not in this tree)
 
 ## Commands
 
@@ -72,9 +81,8 @@ Secrets: `env.copy` copies existing files from Protected into a lane on create/r
 
 - `plenum-dev` — feature vs small-fix lanes, commits-as-updates, plan → review → implement → subagent tests → squash ask. See `.agents/skills/plenum-dev/SKILL.md`.
 - `plenum-release` — ship desktop updates without breaking OTA self-heal: `npm run release:check` (pack + launch + updater/feed invariants) before any version tag; CI blocks publish if the loop is broken; verify https://plenum.sh/updates/. See `.agents/skills/plenum-release/SKILL.md`.
-- `plenum-screenshot` — retake the plenum.sh landing screenshot (`site/board.jpg`) from a real window on a demo repo with infra, protected, and a lane running. See `.agents/skills/plenum-screenshot/SKILL.md`.
-- `plenum-guide-video` — record plenum.sh/guides loops that look like a person using the app (cursor, camera, pacing), review them at column size, and wire them into a guide. See `.agents/skills/plenum-guide-video/SKILL.md`.
 - `avoid-ai-design` — audit/rewrite frontend that reads as generic AI UI. See `.agents/skills/avoid-ai-design/SKILL.md`.
+- Landing screenshot / guide videos — live in `../plenum-site` (`.agents/skills/plenum-screenshot`, `plenum-guide-video`); they launch this app via `PLENUM`.
 
 ## Design
 

@@ -17,3 +17,6 @@ tmp/
 # Stamped on build/dev — not source of truth in git.
 electron/build-info.json
 
+
+# Feature plans stay local (feature-start writes one per lane).
+.plenum/PLAN.md

@@ -33,7 +33,7 @@ Parallel checkouts you start, stop, and test. You, your agents, every lane on on
 
 <br>
 
-<a href="https://plenum.sh"><img src="site/board.jpg" alt="The Plenum board: protected main, lanes, and worktrees side by side" width="900"></a>
+<a href="https://plenum.sh"><img src="https://plenum.sh/board.jpg" alt="The Plenum board: protected main, lanes, and worktrees side by side" width="900"></a>
 
 </div>
 
@@ -357,7 +357,6 @@ Local pack and dist builds are unsigned. GitHub Releases sign and notarize **mac
 | `electron/` | Main process, git ops, lane supervisor, tabs, MCP |
 | `bin/plenum.mjs` | CLI + `plenum mcp` (stdio) |
 | `branding/` | Icon masters |
-| `site/` | Landing page for plenum.sh |
 | `.agents/` | Shared agent skills, see [`AGENTS.md`](AGENTS.md) |
 
 </details>

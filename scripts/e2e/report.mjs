@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Turns an e2e results directory into a Markdown report and a self-contained HTML page.
-//   node scripts/e2e/report.mjs [resultsDir]   → docs/superpowers/test-results/2026-12-06-lane-resource-graph.md (+ -shots/ as JPEG)
+//   node scripts/e2e/report.mjs [resultsDir]   → tmp/e2e-report/lane-resource-graph.md (+ -shots/ as JPEG)
 //                                                 and tmp/2026-12-06-lane-resource-graph.html (not committed)
 // (defaults to the latest tmp/e2e-stack/results/<timestamp>/). run.mjs also writes report.{md,html} into the results dir.
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const RESULTS_ROOT = path.join(REPO_ROOT, 'tmp/e2e-stack/results');
-const DOCS_BASE = path.join(REPO_ROOT, 'docs/superpowers/test-results/2026-12-06-lane-resource-graph');
+const DOCS_BASE = path.join(REPO_ROOT, 'tmp/e2e-report/lane-resource-graph');
 const EXCERPT = 2500;
 
 function load(dir) {

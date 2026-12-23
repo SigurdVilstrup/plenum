@@ -3,7 +3,7 @@
 // Runs each selected scenario from scripts/e2e/scenarios/<id>.mjs (default export: async () => boolean; it must record
 // at least one check, and returning false, throwing or timing out is a failure),
 // cleans up after each, writes evidence to tmp/e2e-stack/results/<timestamp>/ and a report next to it.
-// `node scripts/e2e/report.mjs` turns the latest results into docs/superpowers/test-results/.
+// `node scripts/e2e/report.mjs` turns the latest results into tmp/e2e-report/.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -118,7 +118,7 @@ async function main() {
     finishRun({ ran, notRun });
   }
   const { failed } = writeReport(dir);
-  console.log(`\nresults: ${dir}\nreport:  ${path.join(dir, 'report.md')}\n(node scripts/e2e/report.mjs writes it to docs/superpowers/test-results/)`);
+  console.log(`\nresults: ${dir}\nreport:  ${path.join(dir, 'report.md')}\n(node scripts/e2e/report.mjs writes it to tmp/e2e-report/)`);
   process.exit(failed ? 1 : 0);
 }
 

@@ -1,6 +1,6 @@
 # Git coverage
 
-Living matrix for Plenum as a primary Mac git client. Epic: `feat/git-primary-client` / [#49](https://github.com/SigurdVilstrup/plenum/issues/49). Full numbered inventory + phase exit rules live in the lane [`.plenum/PLAN.md`](../.plenum/PLAN.md) (Command inventory).
+Living matrix for Plenum as a primary Mac git client. Epic: `feat/git-primary-client` / [#49](https://github.com/SigurdVilstrup/plenum/issues/49).
 
 **Support** = primary GUI verb, safe defaults, conflict/error paths, Protected/remote gates. Not every CLI flag. MCP/CLI never commit/push/merge/force.
 

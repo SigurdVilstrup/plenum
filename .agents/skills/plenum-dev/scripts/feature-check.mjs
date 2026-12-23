@@ -108,13 +108,13 @@ function main() {
 
   if (!opts.skipDetect) {
     const detect = detectScript();
-    const uiRoots = ['app', 'site']
+    const uiRoots = ['app']
       .map((d) => path.join(lane.path, d))
       .filter((p) => fs.existsSync(p));
     if (!fs.existsSync(detect)) {
       report.gates.push({ id: 'avoid-ai-design', ok: true, skipped: true, detail: 'detect.mjs not found' });
     } else if (!uiRoots.length) {
-      report.gates.push({ id: 'avoid-ai-design', ok: true, skipped: true, detail: 'no app/ or site/ in lane' });
+      report.gates.push({ id: 'avoid-ai-design', ok: true, skipped: true, detail: 'no app/ in lane' });
     } else {
       const r = run(process.execPath, [detect, ...uiRoots], { cwd: lane.path });
       // detect: 0 clean, 2 findings, 1 error
