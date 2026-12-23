@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { detectProject } from './project.mjs';
 import { findRepoAutoFavicon, listRepoImages, repoImageFileUrl } from './repo-favicon.mjs';
 
 const ICONS = [
@@ -30,6 +31,8 @@ function write(data) {
 
 /** Attach a displayable favicon URL (data: or file:) without persisting file URLs. */
 function hydrateTab(tab) {
+  // A project lists member repos whose folder is gone, so the sidebar can say so.
+  if (isProject(tab)) return { ...tab, missing: tab.repos.filter((r) => !fs.existsSync(r)) };
   if (tab.favicon && String(tab.favicon).startsWith('data:')) return tab;
   if (tab.faviconRel) {
     const fileUrl = repoImageFileUrl(tab.path, tab.faviconRel);
@@ -291,10 +294,16 @@ export function restoreTab(snap, index) {
     faviconRel: snap?.faviconRel ? String(snap.faviconRel) : null,
   };
   if (snap?.kind === 'project') {
+    // Member repos come from the stored tab or from the folder itself, never from the snapshot.
+    const stored = data.tabs.find((t) => t.id === tab.id);
+    const root = isProject(stored) ? stored.root : path.resolve(String(snap.root || ''));
+    const known = isProject(stored) ? stored.repos : (detectProject(root).repos || []);
+    const want = new Set((Array.isArray(snap.repos) ? snap.repos : []).map(String));
     tab.kind = 'project';
-    tab.root = path.resolve(String(snap.root || ''));
-    tab.repos = (Array.isArray(snap.repos) ? snap.repos : []).map(String).filter((r) => r === tab.root || path.dirname(r) === tab.root);
-    if (!tab.repos.includes(tab.path) || !fs.existsSync(tab.root)) throw new Error('Tab can’t be restored.');
+    tab.root = root;
+    tab.repos = isProject(stored) ? known : known.filter((r) => want.has(r));
+    if (isProject(stored)) tab.path = stored.path;
+    if (!tab.repos.includes(tab.path) || (!isProject(stored) && detectProject(root).kind !== 'project')) throw new Error('Tab can’t be restored.');
     if (!snap.title) tab.title = path.basename(tab.root);
     tab.icon = ICONS.includes(snap?.icon) ? snap.icon : 'stack';
   }

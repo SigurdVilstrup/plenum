@@ -3568,23 +3568,58 @@ function openInfraDetailsMenu(anchor) {
 function projectReposHTML() {
   const tab = activeTab();
   if (tab?.kind !== 'project') return '';
+  const missing = new Set(tab.missing || []);
   const rows = tab.repos.map((r) => {
     const on = r === tab.path;
     const name = r.split(/[\\/]/).pop();
-    return `<button class="lane-row branch-row${on ? ' selected' : ''}" type="button" data-project-repo="${esc(r)}" aria-pressed="${on}" title="${esc(r)}">
-      <span class="mark">${iconHTML('folder-simple')}</span>
-      <span class="lane-main"><span class="name">${esc(name)}</span>${r === tab.root ? '<span class="pill bare">root</span>' : ''}</span>
+    const f = projectFetch.get(r);
+    const sub = missing.has(r) ? 'Folder not found'
+      : on ? ''
+        : f?.busy ? 'Fetching…'
+          : f?.error ? `Fetch failed · ${f.error}`
+            : f?.at ? `Fetched ${new Date(f.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    const bad = missing.has(r) || (!on && f?.error && !f.busy);
+    return `<button class="lane-row${sub ? ' lane-row-two-line' : ' branch-row'}${on ? ' selected' : ''}" type="button" data-project-repo="${esc(r)}" aria-pressed="${on}" title="${esc(sub ? `${r}\n${sub}` : r)}"${missing.has(r) ? ' disabled' : ''}>
+      <span class="mark"${bad ? ' style="color:var(--danger)"' : ''}>${iconHTML(bad ? 'warning-circle' : 'folder-simple')}</span>
+      <span class="lane-stack">
+        <span class="lane-main"><span class="name">${esc(name)}</span>${r === tab.root ? '<span class="pill bare">root</span>' : ''}</span>
+        ${sub ? `<span class="protected-sub"${bad ? ' style="color:var(--danger)"' : ''}>${esc(sub)}</span>` : ''}
+      </span>
     </button>`;
   }).join('');
   return `<div class="section section-accordion">
-    <div class="lane-row branch-toggle" aria-expanded="true">
+    <div class="branch-head">
+    <div class="lane-row branch-toggle">
       <span class="mark"></span>
       <span class="section-icon">${iconHTML('folder-simple', 'sm')}</span>
       <span class="name">Repos</span>
       <span class="meta">${tab.repos.length}</span>
     </div>
+    <button class="iconbtn add" type="button" data-project-fetch aria-label="Fetch all repos" title="Fetch all repos">${iconHTML('arrows-clockwise', 'sm')}</button>
+    </div>
     <div class="section-body">${rows}</div>
   </div>`;
+}
+
+const projectFetch = new Map(); // member repo → { busy, at, error }
+
+/** Fetch every other repo in the project tab, so their rows can say if one fails. */
+async function fetchProjectRepos({ force = false } = {}) {
+  const tab = activeTab();
+  if (!api || tab?.kind !== 'project') return;
+  const missing = new Set(tab.missing || []);
+  const due = tab.repos.filter((r) => r !== tab.path && !missing.has(r) && !projectFetch.get(r)?.busy
+    && (force || Date.now() - (projectFetch.get(r)?.at || 0) > 60_000));
+  if (force && tab.path) triggerBackgroundFetch(tab.id, tab.path, nonWipSeqByTab.get(tab.id) || 0, { force: true });
+  if (!due.length) return;
+  for (const r of due) projectFetch.set(r, { ...projectFetch.get(r), busy: true });
+  paint();
+  await Promise.all(due.map(async (r) => {
+    let error = null;
+    try { error = (await api.invoke('repo.fetch', r))?.error || null; } catch (e) { error = cleanIpcError(e, 'Fetch failed'); }
+    projectFetch.set(r, { busy: false, at: Date.now(), error });
+  }));
+  if (activeTab()?.id === tab.id) paint();
 }
 
 async function selectProjectRepo(repoPath) {
@@ -3922,6 +3957,7 @@ function paintPanel() {
   el.panel.querySelectorAll('[data-project-repo]').forEach((btn) => {
     btn.addEventListener('click', () => selectProjectRepo(btn.dataset.projectRepo));
   });
+  el.panel.querySelector('[data-project-fetch]')?.addEventListener('click', () => fetchProjectRepos({ force: true }));
   el.panel.querySelector('[data-worktrees]')?.addEventListener('click', () => {
     state.worktreesOpen = !state.worktreesOpen;
     paint();
@@ -15404,6 +15440,8 @@ const lastFetchAt = new Map(); // root → ms
 const fetchingByRoot = new Set();
 
 function triggerBackgroundFetch(tabId, root, fetchEpoch, { checkOrigin = false, force = false } = {}) {
+  // A repo shown in a project tab: fetch its sibling repos too.
+  if (checkOrigin) fetchProjectRepos();
   if (!api || !root || fetchingByRoot.has(root)) return;
   if (!force && Date.now() - (lastFetchAt.get(root) || 0) <= 20000) return;
   lastFetchAt.set(root, Date.now());

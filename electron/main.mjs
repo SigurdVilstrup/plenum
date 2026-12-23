@@ -631,14 +631,16 @@ ipcMain.handle('repo.fetch', async (_e, rootArg, opts) => {
         git(['fetch', '--prune', '--quiet', 'origin'], root),
         new Promise((_, reject) => setTimeout(() => reject(new Error('fetch timeout')), 15000)),
       ]);
-    } catch {
+    } catch (err) {
+      // Say why, so a project can show which of its repos failed to fetch.
+      const error = String(err?.message || err).split('\n').find((l) => /fatal|error|timeout/i.test(l)) || 'Fetch failed';
       const follow = await followAfterFetch();
-      if (follow) return follow;
+      if (follow) return { ...follow, error };
       if (opts?.checkOrigin) {
         const origin = await probeOrigin(root).catch(() => null);
-        return { changed: false, origin };
+        return { changed: false, origin, error };
       }
-      return { changed: false };
+      return { changed: false, error };
     }
     const after = await readRefs();
     const follow = await followAfterFetch();
