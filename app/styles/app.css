@@ -3185,18 +3185,19 @@ body.is-row-resizing * {
   font-size: 12px;
 }
 /* #69 / #100 panel filter — top of the rail. No borders: the titlebar edge is above, next .section draws the one below.
-   28px + that hairline = .graph-cols (28px + border-bottom), so both headers line up. */
+   28px + that hairline = .graph-cols (28px + border-bottom), so both headers line up.
+   Full-bleed between the dividers, like the project repo picker; icon at 16px lines up with it. */
 .window.app .panel .branch-search {
-  padding: 3px 10px;
+  padding: 0;
 }
 .window.app .panel .branch-search-box {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 0 6px;
-  height: 22px;
+  gap: 6px;
+  padding: 0 12px 0 16px;
+  height: 28px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 0;
   background: transparent;
   color: var(--ink-tertiary);
   box-sizing: border-box;
@@ -3227,7 +3228,7 @@ body.is-row-resizing * {
   background: transparent;
   font: inherit;
   font-size: 11px;
-  line-height: 22px;
+  line-height: 28px;
   color: var(--ink);
   appearance: none;
   -webkit-appearance: none;
