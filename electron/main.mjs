@@ -633,7 +633,9 @@ ipcMain.handle('repo.fetch', async (_e, rootArg, opts) => {
       ]);
     } catch (err) {
       // Say why, so a project can show which of its repos failed to fetch.
-      const error = String(err?.message || err).split('\n').find((l) => /fatal|error|timeout/i.test(l)) || 'Fetch failed';
+      const line = String(err?.message || err).split('\n').find((l) => /fatal|error|timeout/i.test(l)) || 'Fetch failed';
+      // Never pass on credentials embedded in a remote URL.
+      const error = line.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s'"@]+@/gi, '$1');
       const follow = await followAfterFetch();
       if (follow) return { ...follow, error };
       if (opts?.checkOrigin) {

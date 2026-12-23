@@ -2040,6 +2040,7 @@ html.feedback-redact * {
 html.feedback-redact .lane-row .name,
 html.feedback-redact [data-branch-name],
 html.feedback-redact .remote-alert span,
+html.feedback-redact .lane-row .protected-sub,
 html.feedback-redact #lane-head h1,
 html.feedback-redact #lane-head .path,
 html.feedback-redact .authorship-pill,
