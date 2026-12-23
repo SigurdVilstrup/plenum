@@ -25,6 +25,7 @@ import { dependentsOf, desiredState, diffState } from './resource-plan.mjs';
 import { applyMigrations, driftError, listPendingMigrations, usesSharedData } from './drift.mjs';
 import { assertPortsFree, checkAllReady, isPortFree, waitForReady } from './probes.mjs';
 import { manifestPath, runDir } from '../paths.mjs';
+import { projectMembers } from '../project.mjs';
 import { findGitBash, missingGitBashError, spawnShellAsync } from './shell.mjs';
 
 const LOG_TEE = fileURLToPath(new URL('./log-tee.mjs', import.meta.url));
@@ -1027,6 +1028,36 @@ function slotsExhaustedError(maxSlots) {
   return err;
 }
 
+/**
+ * Slots held in the other repos of a project. A lane spans repos under one name
+ * (the worktree folder), so it gets one slot everywhere: `same` is the slot that
+ * lane already holds in another repo, `taken` the slots other lanes hold there.
+ */
+function projectSlots(top, wt) {
+  const taken = new Set();
+  let same = null;
+  const name = path.basename(wt);
+  for (const peer of projectMembers(top)) {
+    if (canonicalPath(peer) === top) continue;
+    // ponytail: reads peer registries without their lock; a racing create in a peer can pick the same slot.
+    const data = readReg(peer);
+    for (const [p, s] of Object.entries(data.slots)) {
+      if (!Number.isInteger(s) || s < 1) continue;
+      if (path.basename(p) === name) same ??= s;
+      else taken.add(s);
+    }
+  }
+  return { taken, same };
+}
+
+/** Pick a slot that is free here and agrees with the lane's slot in the rest of its project. */
+async function pickLaneSlot(top, wt, used, manifest, opts) {
+  const { taken, same } = projectSlots(top, wt);
+  const maxSlots = manifest?.ports?.slots != null ? Number(manifest.ports.slots) : null;
+  if (same != null && !used.has(same) && (maxSlots == null || same < maxSlots)) return same;
+  return pickFreeSlot(new Set([...used, ...taken]), manifest, opts);
+}
+
 async function pickFreeSlot(usedSlots, manifest, { checkFree = true, strictSlots = false } = {}) {
   const hasExposed = Object.keys(manifest?.ports?.expose || {}).length > 0;
   const offset = Number(manifest?.ports?.offset ?? 0);
@@ -1082,7 +1113,7 @@ export async function ensurePortSlot(root, worktreePath, { trees = null, manifes
       return data.slots[wt];
     }
     const used = usedSlots(data, wt);
-    const slot = await pickFreeSlot(used, m, { checkFree, strictSlots });
+    const slot = await pickLaneSlot(top, wt, used, m, { checkFree, strictSlots });
     if (slot == null) return null;
     // Re-read after the awaits.
     const fresh = readReg(top);
@@ -1192,7 +1223,7 @@ export async function syncBoardSlots(root, trees, manifest) {
         map.set(p, data.slots[p]);
         continue;
       }
-      const slot = await pickFreeSlot(used, manifest, { checkFree: false, strictSlots: false });
+      const slot = await pickLaneSlot(top, p, used, manifest, { checkFree: false, strictSlots: false });
       if (slot == null) {
         map.set(p, null);
         continue;

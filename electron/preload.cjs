@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 const ALLOWED = new Set([
   'tabs.list', 'tabs.open', 'tabs.select', 'tabs.close', 'tabs.rename', 'tabs.setIcon',
   'tabs.listImages', 'tabs.setImage', 'tabs.reorder', 'tabs.restore', 'tabs.recents', 'tabs.removeRecent', 'gh.repos',
-  'project.detect', 'tabs.openProject', 'tabs.selectRepo',
+  'project.detect', 'project.lanes', 'tabs.openProject', 'tabs.selectRepo',
   'undo.snapshot', 'undo.restorePaths', 'undo.restoreLane', 'undo.uncommit', 'undo.restoreBranch', 'undo.restoreReset',
   'edit.native', 'clipboard.write',
   'board.get', 'stats.get', 'repo.refresh', 'repo.fetch', 'repo.doctor', 'repo.acceptManifest', 'repo.getManifest', 'repo.writeManifest', 'repo.migrateResources', 'repo.allowlistPort', 'repo.setTeamBranch', 'repo.setBaselines',

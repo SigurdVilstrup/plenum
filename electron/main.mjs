@@ -27,7 +27,7 @@ import * as reflog from './git/reflog.mjs';
 import * as bisect from './git/bisect.mjs';
 import * as submodules from './git/submodules.mjs';
 import * as tabs from './tabs.mjs';
-import { detectProject } from './project.mjs';
+import { detectProject, rememberProject } from './project.mjs';
 import { listGhRepos } from './git/gh-repos.mjs';
 import * as supervisor from './lane/supervisor.mjs';
 import { sampleUsage } from './lane/usage.mjs';
@@ -294,6 +294,8 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
   createWindow();
   // Adopt what already runs (CLI, a previous session) and bring it in line with the recipe.
+  // Projects restored from last session share slots with the CLI too.
+  for (const t of tabs.listTabs().tabs) if (t.kind === 'project') rememberProject(t.root, t.repos);
   for (const root of tabs.openRoots()) {
     supervisor.reconcile(root, { reason: 'app-start' }).catch(() => { /* not a repo any more */ });
   }
@@ -409,10 +411,22 @@ ipcMain.handle('tabs.openProject', async (_e, folder, repos) => {
   const pick = Array.isArray(repos) ? new Set(repos.map((r) => path.resolve(String(r)))) : null;
   const members = pick ? found.repos.filter((r) => pick.has(r)) : found.repos;
   const store = tabs.openProject(found.path, members);
+  rememberProject(found.path, members);
   const tab = store.tabs.find((t) => t.id === store.activeId);
   const board = await boardCoord.load(tab.path, { tier: 'local' });
   ensureRepoWatch(board.root);
   return { store, board };
+});
+// Worktree folder names per member repo: a lane spans the repos that hold its folder name.
+ipcMain.handle('project.lanes', async (_e, repos) => {
+  const out = {};
+  for (const r of Array.isArray(repos) ? repos : []) {
+    let root;
+    try { root = tabRoot(String(r)); } catch { continue; }
+    const { trees } = await listWorktrees(root).catch(() => ({ trees: [] }));
+    out[r] = trees.slice(1).map((t) => path.basename(t.path));
+  }
+  return out;
 });
 ipcMain.handle('tabs.selectRepo', (_e, id, repoPath) => {
   const store = tabs.selectRepo(id, repoPath);
@@ -635,7 +649,8 @@ ipcMain.handle('repo.fetch', async (_e, rootArg, opts) => {
       // Say why, so a project can show which of its repos failed to fetch.
       const line = String(err?.message || err).split('\n').find((l) => /fatal|error|timeout/i.test(l)) || 'Fetch failed';
       // Never pass on credentials embedded in a remote URL.
-      const error = line.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s'"@]+@/gi, '$1');
+      const hasOrigin = (await git(['remote'], root).catch(() => '')).split('\n').includes('origin');
+      const error = !hasOrigin ? null : line.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s'"@]+@/gi, '$1');
       const follow = await followAfterFetch();
       if (follow) return { ...follow, error };
       if (opts?.checkOrigin) {

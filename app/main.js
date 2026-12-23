@@ -3129,6 +3129,7 @@ function panelUsageFootHTML(b) {
 }
 
 function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '', sub = '' } = {}) {
+  sub = sub || projectLaneSub(l);
   const enter = state.enteringLanes.has(l.index) ? ' enter' : '';
   const flash = state.flashMarks.has(l.index) ? ' flash' : '';
   const rs = laneRunState(l);
@@ -3602,12 +3603,30 @@ function projectReposHTML() {
 }
 
 const projectFetch = new Map(); // member repo → { busy, at, error }
+let projectLanes = {}; // member repo → worktree folder names
+
+/** Load which repos hold each lane, so lane rows can say where else a lane lives. */
+async function loadProjectLanes() {
+  const tab = activeTab();
+  if (!api || tab?.kind !== 'project') return;
+  try { projectLanes = await api.invoke('project.lanes', tab.repos); } catch { return; }
+  if (activeTab()?.id === tab.id) paint();
+}
+
+function projectLaneSub(l) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project' || !l?.path) return '';
+  const folder = baseName(l.path);
+  const others = tab.repos.filter((r) => r !== tab.path && projectLanes[r]?.includes(folder));
+  return others.length ? `Also in ${others.map(baseName).join(', ')}` : '';
+}
 
 /** Fetch every other repo in the project tab, so their rows can say if one fails. */
 async function fetchProjectRepos({ force = false } = {}) {
   const tab = activeTab();
   if (!api || tab?.kind !== 'project') return;
   const missing = new Set(tab.missing || []);
+  loadProjectLanes();
   const due = tab.repos.filter((r) => r !== tab.path && !missing.has(r) && !projectFetch.get(r)?.busy
     && (force || Date.now() - (projectFetch.get(r)?.at || 0) > 60_000));
   if (force && tab.path) triggerBackgroundFetch(tab.id, tab.path, nonWipSeqByTab.get(tab.id) || 0, { force: true });
@@ -3758,7 +3777,7 @@ function paintPanel() {
       const isSelected = l.index === selected;
       return `<button class="lane-row branch-row${isSelected ? (infraOn ? ' current' : ' selected') : ''}" type="button" data-lane="${l.index}" aria-pressed="${isSelected}" title="${esc(l.name)} · Open as lane via header or right-click">
         <span class="mark">${iconHTML('git-branch')}</span>
-        <span class="lane-main"><span class="name">${esc(l.name)}</span></span>
+        <span class="lane-main"><span class="name">${esc(l.name)}</span>${projectLaneSub(l) ? `<span class="meta" title="${esc(projectLaneSub(l))}">+${projectLaneSub(l).split(',').length}</span>` : ''}</span>
       </button>`;
     }).join('')
     : emptyNote(q ? 'No match' : '');
@@ -7269,6 +7288,7 @@ function openCreateLane(opts = {}) {
       <label class="field">Feature name<input name="name" placeholder="invoice-pdf" required autofocus /></label>
       <label class="field">Branch<input name="branch" placeholder="feat/invoice-pdf" /></label>
       <label class="field">Base<select name="base" disabled><option>${esc(baseLabel)}</option></select></label>
+      ${laneReposFieldHTML(fromHead)}
       <div class="check">
         ${iconHTML('shield-check')}
         <div>${teamStepCopy}</div>
@@ -7303,9 +7323,11 @@ function openCreateLane(opts = {}) {
     const root = state.board?.root;
     try {
       await drainWipBeforeOp(tabId);
+      const alsoIn = [...form.querySelectorAll('[data-lane-repo]')].filter((c) => c.checked).map((c) => c.dataset.laneRepo);
       const board = await invoke('lane.create', ...pin({ name, branch, startPoint: fromHead || undefined }));
       const created = board.lanes.find((l) => l.branch === branch || l.name.includes(name))
         || board.lanes[board.lanes.length - 1];
+      if (alsoIn.length) createLaneInRepos(alsoIn, { name, branch, folder: baseName(created?.path || name) });
       pushCreateLaneUndo(tabId, created, { newBranch: true });
       if (settleBoard(tabId, root, board, { selectLane: created?.index, enterLane: created?.index })) {
         if (state.runLog?.setupActive || state.runLog?.setupLabel) {
@@ -7328,6 +7350,45 @@ function openCreateLane(opts = {}) {
     finally { endOp(tabId, 'create'); }
   });
   nameInput.focus();
+}
+
+/** In a project tab, New lane can make the same lane in other repos too. */
+function laneReposFieldHTML(fromHead) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project' || fromHead) return '';
+  const missing = new Set(tab.missing || []);
+  const others = tab.repos.filter((r) => r !== tab.path && !missing.has(r));
+  if (!others.length) return '';
+  return `<div class="field">Also in
+    <div class="list">${others.map((r) => `
+      <label class="list-row compact"><input type="checkbox" data-lane-repo="${esc(r)}" />
+        <div class="name">${esc(baseName(r))}</div></label>`).join('')}
+    </div></div>`;
+}
+
+/**
+ * Make the lane in other repos of the project, one at a time, under the same folder
+ * name so it keeps one port slot. A failure in one repo leaves the others in place.
+ */
+async function createLaneInRepos(repos, { name, branch, folder }) {
+  const made = [];
+  const failed = [];
+  for (const r of repos) {
+    try {
+      await api.invoke('lane.create', { name: folder, branch }, { __root: r });
+      made.push(baseName(r));
+    } catch (e) {
+      failed.push(`${baseName(r)}: ${cleanIpcError(e, 'failed').split('\n')[0]}`);
+    }
+  }
+  await loadProjectLanes();
+  if (failed.length) {
+    toast(`${name}: not made in ${failed.length} repo${failed.length === 1 ? '' : 's'}`, 'bad', {
+      detail: `${made.length ? `Made in ${made.join(', ')}. ` : ''}${failed.join(' · ')}`,
+    });
+  } else {
+    toast(`Lane ${name} also made in ${made.join(', ')}`, 'ok');
+  }
 }
 
 /** #159 prepared lanes say “lane”; plain worktrees say “worktree”. */

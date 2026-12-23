@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { runHome } from './paths.mjs';
 
 // A project is a folder whose repos ship together: the git repos one level down,
 // plus the folder itself when it is a repo too (the root repo).
@@ -61,4 +62,33 @@ export function detectProject(dir) {
   if (children.length >= 2) return { kind: 'project', path: abs, root: false, repos: children, unignored: [] };
   if (children.length === 1) return { kind: 'single', path: abs, repos: children };
   return { kind: 'empty', path: abs, repos: [] };
+}
+
+// Projects opened on this machine, so the CLI and the app agree on which repos share
+// lanes and port slots. Kept under ~/.plenum, never inside a repo.
+function storeFile() {
+  return path.join(runHome(), 'projects.json');
+}
+
+function readStore() {
+  try { return JSON.parse(fs.readFileSync(storeFile(), 'utf8')) || {}; } catch { return {}; }
+}
+
+/** Record a project's member repos (called when it opens as a project). */
+export function rememberProject(folder, repos) {
+  const data = readStore();
+  data[path.resolve(folder)] = repos.map((r) => path.resolve(r));
+  fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
+  fs.writeFileSync(storeFile(), JSON.stringify(data, null, 2));
+}
+
+const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+
+/** Repos of the opened project `repoRoot` belongs to (itself included), or [] when it stands alone. */
+export function projectMembers(repoRoot) {
+  const me = real(repoRoot);
+  for (const repos of Object.values(readStore())) {
+    if (Array.isArray(repos) && repos.some((r) => real(r) === me)) return repos;
+  }
+  return [];
 }
