@@ -3565,41 +3565,57 @@ function openInfraDetailsMenu(anchor) {
   attachCtxMenu(menu);
 }
 
-/** Member repos of a project tab; picking one shows its lanes and graph below. */
+/** Status for a member repo the tab is not showing: missing folder, fetch state. */
+function projectRepoStatus(tab, r) {
+  if ((tab.missing || []).includes(r)) return { text: 'not found', bad: true };
+  if (r === tab.path) return { text: '' };
+  const f = projectFetch.get(r);
+  if (f?.busy) return { text: 'fetching…' };
+  if (f?.error) return { text: 'fetch failed', bad: true, detail: f.error };
+  return { text: '' };
+}
+
+/** Project tab: one button names the repo shown; click it to switch repos. */
 function projectReposHTML() {
   const tab = activeTab();
   if (tab?.kind !== 'project') return '';
-  const missing = new Set(tab.missing || []);
-  const rows = tab.repos.map((r) => {
-    const on = r === tab.path;
-    const name = r.split(/[\\/]/).pop();
-    const f = projectFetch.get(r);
-    const sub = missing.has(r) ? 'Folder not found'
-      : on ? ''
-        : f?.busy ? 'Fetching…'
-          : f?.error ? `Fetch failed · ${f.error}`
-            : f?.at ? `Fetched ${new Date(f.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-    const bad = missing.has(r) || (!on && f?.error && !f.busy);
-    return `<button class="lane-row${sub ? ' lane-row-two-line' : ' branch-row'}${on ? ' selected' : ''}" type="button" data-project-repo="${esc(r)}" aria-pressed="${on}" title="${esc(sub ? `${r}\n${sub}` : r)}"${missing.has(r) ? ' disabled' : ''}>
-      <span class="mark"${bad ? ' style="color:var(--danger)"' : ''}>${iconHTML(bad ? 'warning-circle' : 'folder-simple')}</span>
-      <span class="lane-stack">
-        <span class="lane-main"><span class="name">${esc(name)}</span>${r === tab.root ? '<span class="pill bare">root</span>' : ''}</span>
-        ${sub ? `<span class="protected-sub"${bad ? ' style="color:var(--danger)"' : ''}>${esc(sub)}</span>` : ''}
+  const anyBad = tab.repos.some((r) => projectRepoStatus(tab, r).bad);
+  return `<div class="section project-picker-wrap">
+    <button class="project-picker" type="button" data-project-picker aria-haspopup="menu" title="${esc(tab.path)}">
+      <span class="project-picker-text">
+        <span class="name">${esc(baseName(tab.path))}${tab.path === tab.root ? ' <span class="pill bare">root</span>' : ''}</span>
+        <span class="sub">${esc(tab.title)} · ${tab.repos.length} repos${anyBad ? ' · <span class="bad">needs a look</span>' : ''}</span>
       </span>
-    </button>`;
-  }).join('');
-  return `<div class="section section-accordion">
-    <div class="branch-head">
-    <div class="lane-row branch-toggle">
-      <span class="mark"></span>
-      <span class="section-icon">${iconHTML('folder-simple', 'sm')}</span>
-      <span class="name">Repos</span>
-      <span class="meta">${tab.repos.length}</span>
-    </div>
-    <button class="iconbtn add" type="button" data-project-fetch aria-label="Fetch all repos" title="Fetch all repos">${iconHTML('arrows-clockwise', 'sm')}</button>
-    </div>
-    <div class="section-body">${rows}</div>
+      ${iconHTML('caret-down', 'sm')}
+    </button>
   </div>`;
+}
+
+function openProjectRepoMenu(anchor) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project') return;
+  const r0 = anchor.getBoundingClientRect();
+  const { menu, add, addSep } = ctxMenuAt(r0.left, r0.bottom + 4);
+  menu.style.minWidth = `${Math.round(r0.width)}px`;
+  for (const r of tab.repos) {
+    const st = projectRepoStatus(tab, r);
+    const missing = (tab.missing || []).includes(r);
+    add(baseName(r), () => selectProjectRepo(r), {
+      icon: r === tab.path ? 'check' : (st.bad ? 'warning-circle' : 'folder-simple'),
+      disabled: missing,
+    });
+    const btn = menu.lastElementChild;
+    if (st.detail) btn.title = st.detail;
+    if (st.text || r === tab.root) {
+      const hint = document.createElement('span');
+      hint.className = `ctx-hint${st.bad ? ' bad' : ''}`;
+      hint.textContent = st.text || 'root';
+      btn.appendChild(hint);
+    }
+  }
+  addSep();
+  add('Fetch all repos', () => fetchProjectRepos({ force: true }), { icon: 'arrows-clockwise' });
+  attachCtxMenu(menu);
 }
 
 const projectFetch = new Map(); // member repo → { busy, at, error }
@@ -3973,10 +3989,7 @@ function paintPanel() {
     state.lanesOpen = !state.lanesOpen;
     paint();
   });
-  el.panel.querySelectorAll('[data-project-repo]').forEach((btn) => {
-    btn.addEventListener('click', () => selectProjectRepo(btn.dataset.projectRepo));
-  });
-  el.panel.querySelector('[data-project-fetch]')?.addEventListener('click', () => fetchProjectRepos({ force: true }));
+  el.panel.querySelector('[data-project-picker]')?.addEventListener('click', (e) => openProjectRepoMenu(e.currentTarget));
   el.panel.querySelector('[data-worktrees]')?.addEventListener('click', () => {
     state.worktreesOpen = !state.worktreesOpen;
     paint();

@@ -2041,6 +2041,8 @@ html.feedback-redact .lane-row .name,
 html.feedback-redact [data-branch-name],
 html.feedback-redact .remote-alert span,
 html.feedback-redact .lane-row .protected-sub,
+html.feedback-redact .project-picker-text > span,
+html.feedback-redact .ctx-menu .ctx-hint,
 html.feedback-redact #lane-head h1,
 html.feedback-redact #lane-head .path,
 html.feedback-redact .authorship-pill,
@@ -4157,3 +4159,27 @@ body.is-row-resizing * {
 .team-signin-go { justify-content: center; }
 .team-signin .team-error { color: var(--danger); margin: 12px 0 0; }
 .modal.team-signin > p.team-signin-links { margin: 16px 0 0; font-size: 12px; color: var(--ink-tertiary); }
+
+/* Project tab: repo picker at the top of the lanes panel. */
+.project-picker-wrap { padding: 8px 8px 6px; }
+.project-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+.project-picker:hover { background: var(--surface-3); }
+.project-picker > .icon { margin-left: auto; flex: none; color: var(--ink-tertiary); }
+.project-picker-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.project-picker-text .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.project-picker-text .sub { font-size: 11px; color: var(--ink-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.project-picker-text .bad, .ctx-menu .ctx-hint.bad { color: var(--danger); }
+.ctx-menu .ctx-hint { flex: none; margin-left: 8px; font-size: 11px; color: var(--ink-subtle); font-family: var(--font-mono, ui-monospace, monospace); }
