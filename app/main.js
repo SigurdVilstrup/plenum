@@ -150,7 +150,7 @@ const iconHTML = (n, c = '') => {
 const TAB_ICONS = [
   'folder-simple', 'tree-structure', 'git-branch', 'git-commit',
   'sparkle', 'robot', 'shield-check', 'files', 'flask', 'database',
-  'gear-six', 'command',
+  'gear-six', 'command', 'stack',
 ];
 
 const pathCache = new Map();
@@ -2606,7 +2606,7 @@ async function paintRecents() {
     <ul class="empty-recents-list">${list.map((r) => `
       <li class="recent-row">
         <button class="recent-open" type="button" data-recent="${esc(r.path)}" title="${esc(r.path)}">
-          ${iconHTML('folder-simple', 'sm')}
+          ${iconHTML(r.kind === 'project' ? 'stack' : 'folder-simple', 'sm')}
           <span class="recent-name">${esc(r.title)}</span>
           <span class="recent-path">${esc(r.display || r.path)}</span>
         </button>
@@ -3564,6 +3564,57 @@ function openInfraDetailsMenu(anchor) {
   attachCtxMenu(menu);
 }
 
+/** Member repos of a project tab; picking one shows its lanes and graph below. */
+function projectReposHTML() {
+  const tab = activeTab();
+  if (tab?.kind !== 'project') return '';
+  const rows = tab.repos.map((r) => {
+    const on = r === tab.path;
+    const name = r.split(/[\\/]/).pop();
+    return `<button class="lane-row branch-row${on ? ' selected' : ''}" type="button" data-project-repo="${esc(r)}" aria-pressed="${on}" title="${esc(r)}">
+      <span class="mark">${iconHTML('folder-simple')}</span>
+      <span class="lane-main"><span class="name">${esc(name)}</span>${r === tab.root ? '<span class="pill bare">root</span>' : ''}</span>
+    </button>`;
+  }).join('');
+  return `<div class="section section-accordion">
+    <div class="lane-row branch-toggle" aria-expanded="true">
+      <span class="mark"></span>
+      <span class="section-icon">${iconHTML('folder-simple', 'sm')}</span>
+      <span class="name">Repos</span>
+      <span class="meta">${tab.repos.length}</span>
+    </div>
+    <div class="section-body">${rows}</div>
+  </div>`;
+}
+
+async function selectProjectRepo(repoPath) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project' || !repoPath || repoPath === tab.path) return;
+  const id = tab.id;
+  const seq = ++state.switchSeq;
+  closePushChoice();
+  if (state.cleanup.open) closeCleanup({ repaint: false });
+  if (state.branchOverview.open) closeBranchOverview({ repaint: false });
+  dropWarm(id);
+  resetViewChrome({ preserveDom: true });
+  setLoading(true, 'Opening repository…', repoPath, { soft: true });
+  try {
+    const [res, board] = await Promise.all([
+      invoke('tabs.selectRepo', id, repoPath),
+      invoke('board.get', repoPath, { historyLimit: state.historyLimit || 120, tier: 'local' }),
+    ]);
+    if (seq !== state.switchSeq || state.store.activeId !== id) return;
+    applyStore(res.store);
+    setLoading(false);
+    applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0, tabSwitch: true });
+    triggerBackgroundFetch(id, board.root, nonWipSeqByTab.get(id) || 0, { checkOrigin: true, force: true });
+  } catch {
+    if (seq !== state.switchSeq) return;
+    setLoading(false);
+    paint();
+  }
+}
+
 function paintPanel() {
   const b = state.board;
   const selected = state.selectedLane;
@@ -3588,7 +3639,7 @@ function paintPanel() {
   const lanesOpen = state.lanesOpen || !!q;
   const worktreesOpen = state.worktreesOpen || !!q;
   // #185: Filter first; Protected lives under Lanes for one “what’s open” map.
-  let html = `<div class="section branch-search">
+  let html = projectReposHTML() + `<div class="section branch-search">
     <label class="branch-search-box">${iconHTML('magnifying-glass', 'sm')}<input type="search" data-branch-filter value="${esc(state.branchFilter)}" placeholder="Filter" aria-label="Filter lanes, worktrees, and branches" spellcheck="false" autocomplete="off" /></label>
   </div>`;
 
@@ -3616,7 +3667,7 @@ function paintPanel() {
     : '';
   const primaryBlockFor = (cls) => (primaryVisible
     ? `<div class="lane-block${primaryStrip ? ' selected' : ''}${cls}">
-      <button class="lane-row lane-row-two-line${primaryRowCls}" type="button" data-lane="0" aria-pressed="${primarySelected}" title="Protected · Root workspace. You still commit and push here; Start works when a lane runner is configured.">
+      <button class="lane-row lane-row-two-line${primaryRowCls}" type="button" data-lane="0" aria-pressed="${primarySelected}" title="Protected · Main checkout. You still commit and push here; Start works when a lane runner is configured.">
         <span class="${primaryMarkCls}">${markPrimary}${runBadgeHTML(primaryRs)}</span>
         <span class="lane-stack">
           <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span>${laneWipHTML(primary)}${primaryMem}</span>
@@ -3867,6 +3918,9 @@ function paintPanel() {
   el.panel.querySelector('[data-lanes]')?.addEventListener('click', () => {
     state.lanesOpen = !state.lanesOpen;
     paint();
+  });
+  el.panel.querySelectorAll('[data-project-repo]').forEach((btn) => {
+    btn.addEventListener('click', () => selectProjectRepo(btn.dataset.projectRepo));
   });
   el.panel.querySelector('[data-worktrees]')?.addEventListener('click', () => {
     state.worktreesOpen = !state.worktreesOpen;
@@ -10122,7 +10176,7 @@ const SETTINGS_PAGES = {
     return `${head}
       <div class="group-head">${esc(t.title)}<small class="mono">${esc(b?.displayRoot || t.path)}</small></div>
       <div class="list">
-        ${settingsRow('shield-check', 'Team tip', b?.teamBranchSource === 'override' ? 'Override (local git config)' : 'Behind counts against this', b ? `<span class="mono">${esc(b.teamRef)}</span>` : loadingBadge, b ? teamBranchControlHTML(b, root, t.title) : '', 'Integration tip Protected and lanes count ↓↑ against. Not a lock — Protected is the root workspace. Auto re-reads origin/HEAD. Stored as local git config plenum.teamBranch.')}
+        ${settingsRow('shield-check', 'Team tip', b?.teamBranchSource === 'override' ? 'Override (local git config)' : 'Behind counts against this', b ? `<span class="mono">${esc(b.teamRef)}</span>` : loadingBadge, b ? teamBranchControlHTML(b, root, t.title) : '', 'Integration tip Protected and lanes count ↓↑ against. Not a lock — Protected is the main checkout. Auto re-reads origin/HEAD. Stored as local git config plenum.teamBranch.')}
         ${settingsRow('git-fork', 'Comparison baselines', 'Extra tips to count ↓↑ against', b ? baselinesControlHTML(b, root, t.title) : loadingBadge, '', 'Long-lived tips like demo or staging. Comparison only: they are not protected. Pick one in the Local header. Stored as local git config plenum.baseline.')}
         ${settingsRow('tree-structure', 'Lanes folder', 'Where Create lane puts worktrees', `Blank → <span class="mono">${esc(state.prefs.defaultLanesFolder || '.worktrees')}</span> from General`, `<input class="input" data-lanes-root="${esc(root)}" value="${esc(folder)}" placeholder="${esc(state.prefs.defaultLanesFolder || '.worktrees')}" aria-label="Lanes folder for ${esc(t.title)}" />`, 'This repo only. Relative paths sit under the checkout; absolute paths are fine.')}
         ${settingsRow('stack', 'Lane recipe', 'Start, Test, ports, services', laneDetail, '<button class="btn" type="button" data-open-lane>Open Lane</button>', 'Opens Settings → Lane to edit .plenum/lane.yaml as a form, or run Lane setup when the file is missing.')}
@@ -15069,7 +15123,126 @@ async function openRemotesSheet() {
   loadRemotes();
 }
 
+/** Remembered answer for a folder that could open two ways. */
+function openAsPref(dir) {
+  return state.prefs?.repoOverrides?.[dir]?.openAs || null;
+}
+
+function rememberOpenAs(dir, openAs) {
+  const all = { ...(state.prefs?.repoOverrides || {}) };
+  all[dir] = { ...(all[dir] || {}), openAs };
+  api.invoke('prefs.set', { repoOverrides: all }).then((p) => { state.prefs = p; }).catch(() => {});
+}
+
+const baseName = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || p;
+
+/**
+ * Open a folder: a repo opens as before; a folder of repos asks to open them
+ * together as one project. The answer is remembered per folder.
+ */
 async function openRepoPath(path) {
+  if (!api || !path) return openRepoTab(path);
+  let found = null;
+  try { found = await api.invoke('project.detect', path); } catch { /* fall back to opening the repo */ }
+  if (!found || found.kind === 'missing') return openRepoTab(path);
+  if (found.kind === 'repo') {
+    const pref = openAsPref(found.path);
+    if (!found.parent || pref === 'repo') return openRepoTab(found.path);
+    if (pref === 'project') return openRepoPath(found.parent);
+    return openProjectSheet(found);
+  }
+  if (found.kind === 'project') {
+    const pref = openAsPref(found.path);
+    if (pref === 'project') return openProjectTab(found.path);
+    if (pref === 'repo' && found.root) return openRepoTab(found.path);
+  }
+  return openProjectSheet(found);
+}
+
+function openProjectSheet(found) {
+  const where = esc(found.path);
+  const eyebrow = (ic) => `<div class="eyebrow" title="${where}">${iconHTML(ic, 'sm')}Open folder · ${esc(baseName(found.path))}</div>`;
+  const foot = (body) => `<div class="row-end" style="flex-wrap:wrap">${body}</div>`;
+  let html = '';
+  if (found.kind === 'project') {
+    const name = esc(baseName(found.path));
+    const notIgnored = new Set(found.unignored || []);
+    const rows = found.repos.map((r) => `
+      <label class="list-row compact">
+        <input type="checkbox" data-member="${esc(r)}" checked ${r === found.path ? 'disabled' : ''} />
+        <div class="name">${esc(baseName(r))}${r === found.path ? ' <span class="pill bare">root</span>' : ''}
+          ${notIgnored.has(r) ? `<small>Not in ${name}’s .gitignore: it shows as untracked in the root.</small>` : ''}</div>
+      </label>`).join('');
+    html = `
+      ${eyebrow('stack')}
+      <h1 id="project-title">${found.root ? `${name} is a repo with ${found.repos.length - 1} repos inside` : `This folder holds ${found.repos.length} repositories`}</h1>
+      <p>Open them together as one project: one tab, with every repo in it.</p>
+      <div class="list">${rows}</div>
+      ${foot(`<button class="btn" type="button" data-close>Cancel</button>
+        ${found.root ? `<button class="btn" type="button" data-open-repo="${where}">Open ${name} only</button>` : ''}
+        <button class="btn primary" type="submit">${iconHTML('stack', 'sm')}Open project</button>`)}`;
+  } else if (found.kind === 'repo') {
+    const name = esc(baseName(found.path));
+    const proj = esc(baseName(found.parent));
+    html = `
+      ${eyebrow('folder-simple')}
+      <h1 id="project-title">${name} is part of the ${proj} project</h1>
+      <p>Open the project to see its other repos in the same tab, or open ${name} on its own.</p>
+      ${foot(`<button class="btn" type="button" data-open-repo="${where}">Open ${name} only</button>
+        <button class="btn primary" type="button" data-open-parent>${iconHTML('stack', 'sm')}Open ${proj} project</button>`)}`;
+  } else if (found.kind === 'single') {
+    const only = found.repos[0];
+    html = `
+      ${eyebrow('folder-simple')}
+      <h1 id="project-title">One repository inside</h1>
+      <p>A project needs two or more. Open <span class="mono">${esc(baseName(only))}</span> on its own.</p>
+      ${foot(`<button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn primary" type="button" data-open-repo="${esc(only)}">${iconHTML('folder-simple', 'sm')}Open ${esc(baseName(only))}</button>`)}`;
+  } else {
+    html = `
+      ${eyebrow('warning-circle')}
+      <h1 id="project-title">No git repositories here</h1>
+      <p>Plenum looked in this folder and one level down.</p>
+      ${foot(`<button class="btn" type="button" data-pick-again>Pick another folder</button>
+        <button class="btn primary" type="button" data-init-here>${iconHTML('plus', 'sm')}Init repository</button>`)}`;
+  }
+  openSheet(`<form class="modal" role="dialog" aria-labelledby="project-title">${html}</form>`);
+  const modal = el.sheetLayer.querySelector('.modal');
+  const done = (fn) => { closeSheet(); fn(); };
+  modal.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const picked = [...modal.querySelectorAll('[data-member]')].filter((c) => c.checked).map((c) => c.dataset.member);
+    if (picked.filter((r) => r !== found.path).length + (found.root ? 1 : 0) < 2) {
+      toast('Pick at least two repositories.', 'bad');
+      return;
+    }
+    rememberOpenAs(found.path, 'project');
+    done(() => openProjectTab(found.path, picked));
+  });
+  modal.querySelector('[data-open-repo]')?.addEventListener('click', (e) => {
+    const target = e.currentTarget.dataset.openRepo;
+    if (found.kind !== 'single') rememberOpenAs(found.path, 'repo');
+    done(() => openRepoTab(target));
+  });
+  modal.querySelector('[data-open-parent]')?.addEventListener('click', () => {
+    rememberOpenAs(found.path, 'project');
+    done(() => openRepoPath(found.parent));
+  });
+  modal.querySelector('[data-pick-again]')?.addEventListener('click', () => done(() => openRepo()));
+  modal.querySelector('[data-init-here]')?.addEventListener('click', () => done(async () => {
+    try {
+      const res = await invoke('repo.init', { dir: found.path });
+      toast(`Initialized ${res.path}`, 'ok');
+      await openRepoTab(res.path);
+    } catch { /* toasted */ }
+  }));
+}
+
+function openProjectTab(folder, repos) {
+  return openRepoTab(folder, () => invoke('tabs.openProject', folder, repos));
+}
+
+async function openRepoTab(path, open = () => invoke('tabs.open', path)) {
   // Opening from New Tab replaces it; a failed open puts it back.
   const fromNewTab = state.newTabActive;
   state.newTab = state.newTabActive = false;
@@ -15079,7 +15252,7 @@ async function openRepoPath(path) {
     if (state.cleanup.open) closeCleanup({ repaint: false });
     if (state.branchOverview.open) closeBranchOverview({ repaint: false });
     if (state.store.activeId && state.board) snapshotWarm(state.store.activeId);
-    const res = await invoke('tabs.open', path);
+    const res = await open();
     applyStore(res.store);
     // Re-selecting an already-open tab should restore its warm chrome.
     const warm = state.warmTabs.get(res.store.activeId);

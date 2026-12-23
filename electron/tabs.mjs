@@ -8,7 +8,7 @@ import { findRepoAutoFavicon, listRepoImages, repoImageFileUrl } from './repo-fa
 const ICONS = [
   'folder-simple', 'tree-structure', 'git-branch', 'git-commit',
   'sparkle', 'robot', 'shield-check', 'files', 'flask', 'database',
-  'gear-six', 'command',
+  'gear-six', 'command', 'stack',
 ];
 
 function storePath() {
@@ -45,20 +45,35 @@ function hydrate(data) {
 
 const MAX_RECENTS = 10;
 
-/** Move a repo to the front of the recents list (old tabs.json files have none). */
+const isProject = (tab) => tab?.kind === 'project';
+/** Folder a tab stands for: the project folder, or the repo. */
+const tabHome = (tab) => (isProject(tab) ? tab.root : tab.path);
+
+/** Move a repo or project to the front of the recents list (old tabs.json files have none). */
 function touchRecent(data, tab) {
-  const list = (data.recents || []).filter((r) => r.path !== tab.path);
-  list.unshift({ path: tab.path, title: tab.title, at: Date.now() });
+  const home = tabHome(tab);
+  const list = (data.recents || []).filter((r) => r.path !== home);
+  list.unshift({ path: home, title: tab.title, at: Date.now(), ...(isProject(tab) ? { kind: 'project' } : {}) });
   data.recents = list.slice(0, MAX_RECENTS);
 }
 
-/** Recent repos that still exist on disk and are not open in a tab. */
+/** Every repo root open in a tab, project members included. */
+export function openRoots() {
+  const out = new Set();
+  for (const t of read().tabs) {
+    out.add(t.path);
+    for (const r of t.repos || []) out.add(r);
+  }
+  return [...out];
+}
+
+/** Recent repos and projects that still exist on disk and are not open in a tab. */
 export function listRecents({ existsSync = fs.existsSync } = {}) {
   const data = read();
-  const open = new Set(data.tabs.map((t) => t.path));
+  const open = new Set(data.tabs.map(tabHome));
   const home = os.homedir();
   return (data.recents || [])
-    .filter((r) => !open.has(r.path) && existsSync(path.join(r.path, '.git')))
+    .filter((r) => !open.has(r.path) && existsSync(r.kind === 'project' ? r.path : path.join(r.path, '.git')))
     .map((r) => ({ ...r, display: home && r.path.startsWith(home + path.sep) ? `~${r.path.slice(home.length)}` : r.path }));
 }
 
@@ -70,8 +85,8 @@ export function removeRecent(repoPath) {
 }
 
 function applyFavicon(tab, enabled, { force = false } = {}) {
-  // Manual preset or custom image - leave alone.
-  if (tab.iconManual) return;
+  // Manual preset or custom image - leave alone. A project has no single repo to scout.
+  if (tab.iconManual || isProject(tab)) return;
   if (!enabled) {
     tab.favicon = null;
     tab.faviconRel = null;
@@ -93,7 +108,7 @@ export function listTabs() {
 export function openTab(repoPath, title, { favicons = true } = {}) {
   const data = read();
   const abs = path.resolve(repoPath);
-  const existing = data.tabs.find((t) => t.path === abs);
+  const existing = data.tabs.find((t) => t.path === abs && !isProject(t));
   if (existing) {
     data.activeId = existing.id;
     applyFavicon(existing, favicons);
@@ -114,6 +129,53 @@ export function openTab(repoPath, title, { favicons = true } = {}) {
   data.tabs.push(tab);
   data.activeId = tab.id;
   touchRecent(data, tab);
+  write(data);
+  return hydrate(data);
+}
+
+/**
+ * Open a project folder as one tab. `repos` are its member repos (root repo first,
+ * when the folder is one); the tab's `path` is the repo shown right now.
+ */
+export function openProject(folder, repos, title) {
+  const data = read();
+  const root = path.resolve(folder);
+  const list = (repos || []).map((r) => path.resolve(r));
+  if (!list.length) throw new Error('No repositories in this project.');
+  let tab = data.tabs.find((t) => isProject(t) && t.root === root);
+  if (tab) {
+    tab.repos = list;
+    if (!list.includes(tab.path)) tab.path = list[0];
+  } else {
+    tab = {
+      id: randomUUID(),
+      kind: 'project',
+      root,
+      repos: list,
+      // A root repo is usually the glue; start on the first repo inside it.
+      path: list.find((r) => r !== root) || list[0],
+      title: title || path.basename(root),
+      icon: 'stack',
+      iconManual: false,
+      favicon: null,
+      faviconRel: null,
+    };
+    data.tabs.push(tab);
+  }
+  data.activeId = tab.id;
+  touchRecent(data, tab);
+  write(data);
+  return hydrate(data);
+}
+
+/** Show another member repo in a project tab. */
+export function selectRepo(id, repoPath) {
+  const data = read();
+  const tab = data.tabs.find((t) => t.id === id);
+  if (!isProject(tab)) throw new Error('Tab not found.');
+  const abs = path.resolve(String(repoPath || ''));
+  if (!tab.repos.includes(abs)) throw new Error('Not a repository in this project.');
+  tab.path = abs;
   write(data);
   return hydrate(data);
 }
@@ -180,7 +242,7 @@ export function renameTab(id, title, icon) {
   const tab = data.tabs.find((t) => t.id === id);
   if (!tab) throw new Error('Tab not found.');
   const trimmed = String(title || '').trim();
-  tab.title = trimmed || path.basename(tab.path);
+  tab.title = trimmed || path.basename(tabHome(tab));
   if (icon != null) setTabIcon(tab, icon);
   write(data);
   return hydrate(data);
@@ -228,6 +290,14 @@ export function restoreTab(snap, index) {
     favicon: String(snap?.favicon || '').startsWith('data:') ? snap.favicon : null,
     faviconRel: snap?.faviconRel ? String(snap.faviconRel) : null,
   };
+  if (snap?.kind === 'project') {
+    tab.kind = 'project';
+    tab.root = path.resolve(String(snap.root || ''));
+    tab.repos = (Array.isArray(snap.repos) ? snap.repos : []).map(String).filter((r) => r === tab.root || path.dirname(r) === tab.root);
+    if (!tab.repos.includes(tab.path) || !fs.existsSync(tab.root)) throw new Error('Tab can’t be restored.');
+    if (!snap.title) tab.title = path.basename(tab.root);
+    tab.icon = ICONS.includes(snap?.icon) ? snap.icon : 'stack';
+  }
   const i = data.tabs.findIndex((t) => t.id === tab.id);
   if (!tab.id || !path.isAbsolute(tab.path) || tab.path !== path.resolve(tab.path)) throw new Error('Tab can’t be restored.');
   // An existing tab keeps its path; a closed one must come back to a real checkout.
@@ -237,7 +307,7 @@ export function restoreTab(snap, index) {
     if (!repoImageFileUrl(tab.path, tab.faviconRel)) tab.faviconRel = null;
   }
   if (i >= 0) data.tabs[i] = tab;
-  else if (data.tabs.some((t) => t.path === tab.path)) throw new Error('That repository is already open.');
+  else if (data.tabs.some((t) => tabHome(t) === tabHome(tab) && isProject(t) === isProject(tab))) throw new Error('That repository is already open.');
   else data.tabs.splice(Math.min(Math.max(0, Number(index) || 0), data.tabs.length), 0, tab);
   write(data);
   return hydrate(data);

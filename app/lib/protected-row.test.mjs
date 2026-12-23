@@ -6,7 +6,7 @@ test('without lane.yaml shows calm Git only copy even if running is stale', () =
   const sub = protectedRowSubtitle({ runnable: false, running: true, dataMode: 'shared' });
   assert.equal(sub.text, 'Protected · Git only');
   assert.equal(sub.running, false);
-  assert.match(sub.title, /Root workspace/);
+  assert.match(sub.title, /Main checkout/);
 });
 
 test('handles null or undefined lane gracefully', () => {

@@ -199,6 +199,8 @@ function sanitize(partial) {
         if (!o || typeof o !== 'object') continue;
         const row = {};
         if (typeof o.lanesFolder === 'string' && o.lanesFolder.trim()) row.lanesFolder = o.lanesFolder.trim();
+        // A repo with repos inside: open it as a project or as the repo alone.
+        if (o.openAs === 'project' || o.openAs === 'repo') row.openAs = o.openAs;
         const groups = sanitizeStatsGroups(o.statsGroups);
         if (groups.length) row.statsGroups = groups;
         if (Object.keys(row).length) out[k][root] = row;

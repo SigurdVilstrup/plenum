@@ -27,6 +27,7 @@ import * as reflog from './git/reflog.mjs';
 import * as bisect from './git/bisect.mjs';
 import * as submodules from './git/submodules.mjs';
 import * as tabs from './tabs.mjs';
+import { detectProject } from './project.mjs';
 import { listGhRepos } from './git/gh-repos.mjs';
 import * as supervisor from './lane/supervisor.mjs';
 import { sampleUsage } from './lane/usage.mjs';
@@ -229,7 +230,7 @@ app.whenReady().then(async () => {
     try {
       const abs = new URL(request.url).searchParams.get('p');
       if (!abs || !path.isAbsolute(abs)) return new Response('Bad path', { status: 400 });
-      const roots = tabs.listTabs().tabs.map((t) => t.path);
+      const roots = tabs.openRoots();
       if (!isPathUnderRepos(abs, roots)) return new Response('Forbidden', { status: 403 });
       return net.fetch(pathToFileURL(abs).href);
     } catch {
@@ -245,7 +246,7 @@ app.whenReady().then(async () => {
     });
   });
   team.configure({
-    listRoots: () => tabs.listTabs().tabs.map((t) => t.path),
+    listRoots: () => tabs.openRoots(),
     notify: (event) => { try { win?.webContents.send('team.changed', { event }); } catch { /* gone */ } },
   });
   team.start().then(() => win?.webContents.send('team.changed', { event: 'team' })).catch((err) => console.error('team start:', err));
@@ -293,8 +294,8 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
   createWindow();
   // Adopt what already runs (CLI, a previous session) and bring it in line with the recipe.
-  for (const t of tabs.listTabs().tabs) {
-    supervisor.reconcile(t.path, { reason: 'app-start' }).catch(() => { /* not a repo any more */ });
+  for (const root of tabs.openRoots()) {
+    supervisor.reconcile(root, { reason: 'app-start' }).catch(() => { /* not a repo any more */ });
   }
   updates = createUpdater({
     getVersion: () => app.getVersion(),
@@ -317,7 +318,8 @@ app.whenReady().then(async () => {
     if (cleanupRunning) return;
     cleanupRunning = true;
     try {
-      for (const t of tabs.listTabs().tabs) {
+      for (const root of tabs.openRoots()) {
+        const t = { path: root };
         const res = await supervisor.cleanupTick(t.path).catch(() => null);
         const hints = supervisor.getResourceHints(t.path);
         const sig = hints.map((h) => `${h.key}:${h.kind}`).join('|');
@@ -391,10 +393,30 @@ ipcMain.handle('tabs.select', (_e, id) => {
   return { store };
 });
 ipcMain.handle('tabs.close', (_e, id) => {
-  const before = tabs.listTabs().tabs.find((t) => t.id === id);
+  const before = tabs.openRoots();
   const store = tabs.closeTab(id);
-  if (before?.path && !store.tabs.some((t) => t.path === before.path)) stopWatch(before.path);
+  const still = new Set(tabs.openRoots());
+  for (const r of before) if (!still.has(r)) stopWatch(r);
   const tab = store.tabs.find((t) => t.id === store.activeId);
+  if (tab?.path) ensureRepoWatch(tab.path);
+  return { store };
+});
+ipcMain.handle('project.detect', (_e, dir) => detectProject(expandHome(String(dir || ''))));
+ipcMain.handle('tabs.openProject', async (_e, folder, repos) => {
+  const found = detectProject(expandHome(String(folder || '')));
+  if (found.kind !== 'project') throw new Error('This folder is not a project.');
+  // Only repos the folder really holds; the renderer can leave some out.
+  const pick = Array.isArray(repos) ? new Set(repos.map((r) => path.resolve(String(r)))) : null;
+  const members = pick ? found.repos.filter((r) => pick.has(r)) : found.repos;
+  const store = tabs.openProject(found.path, members);
+  const tab = store.tabs.find((t) => t.id === store.activeId);
+  const board = await boardCoord.load(tab.path, { tier: 'local' });
+  ensureRepoWatch(board.root);
+  return { store, board };
+});
+ipcMain.handle('tabs.selectRepo', (_e, id, repoPath) => {
+  const store = tabs.selectRepo(id, repoPath);
+  const tab = store.tabs.find((t) => t.id === id);
   if (tab?.path) ensureRepoWatch(tab.path);
   return { store };
 });
@@ -643,7 +665,7 @@ function tabRoot(root) {
   const abs = path.resolve(chosen);
   const home = path.resolve(runHome());
   if (abs === home || abs.startsWith(home + path.sep)) throw new Error('Not an open repository.');
-  if (root && !tabs.listTabs().tabs.some((t) => path.resolve(t.path) === abs)) throw new Error('Not an open repository.');
+  if (root && !tabs.openRoots().some((r) => path.resolve(r) === abs)) throw new Error('Not an open repository.');
   return abs;
 }
 

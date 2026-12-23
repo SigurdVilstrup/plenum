@@ -15,7 +15,7 @@ const DATA_MODE_COPY = Object.freeze({
   },
   isolated: {
     label: null,
-    title: 'Protected · Root workspace.',
+    title: 'Protected · Main checkout.',
   },
 });
 
@@ -27,7 +27,7 @@ export function protectedRowSubtitle(lane) {
   if (!lane?.runnable) {
     return {
       text: 'Protected · Git only',
-      title: 'Root workspace. Commit and push here; set up a lane runner to Start and Test.',
+      title: 'Main checkout. Commit and push here; set up a lane runner to Start and Test.',
       running: false,
     };
   }

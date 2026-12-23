@@ -28,6 +28,7 @@ const UNIT = [
   'electron/updates.test.mjs',
   'electron/release-notes.test.mjs',
   'electron/os-open.test.mjs',
+  'electron/project.test.mjs',
   'electron/git/*.test.mjs',
   'electron/mcp/*.test.mjs',
   'electron/agents/*.test.mjs',
