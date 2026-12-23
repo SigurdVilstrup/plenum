@@ -3579,12 +3579,12 @@ function projectRepoStatus(tab, r) {
 function projectReposHTML() {
   const tab = activeTab();
   if (tab?.kind !== 'project') return '';
-  const anyBad = tab.repos.some((r) => projectRepoStatus(tab, r).bad);
+  const bad = tab.repos.filter((r) => projectRepoStatus(tab, r).bad).length;
   return `<div class="section project-picker-wrap">
-    <button class="project-picker" type="button" data-project-picker aria-haspopup="menu" title="${esc(tab.path)}">
+    <button class="project-picker" type="button" data-project-picker aria-haspopup="menu" aria-expanded="false" title="${esc(tab.path)}">
       <span class="project-picker-text">
         <span class="name">${esc(baseName(tab.path))}${tab.path === tab.root ? ' <span class="pill bare">root</span>' : ''}</span>
-        <span class="sub">${esc(tab.title)} · ${tab.repos.length} repos${anyBad ? ' · <span class="bad">needs a look</span>' : ''}</span>
+        <span class="sub">${esc(tab.title)} · ${tab.repos.length} repos${bad ? ` · <span class="bad">${bad} need${bad === 1 ? 's' : ''} a look</span>` : ''}</span>
       </span>
       ${iconHTML('caret-down', 'sm')}
     </button>
@@ -3596,15 +3596,22 @@ function openProjectRepoMenu(anchor) {
   if (tab?.kind !== 'project') return;
   const r0 = anchor.getBoundingClientRect();
   const { menu, add, addSep } = ctxMenuAt(r0.left, r0.bottom + 4);
+  menu.classList.add('project-menu');
   menu.style.minWidth = `${Math.round(r0.width)}px`;
+  const head = document.createElement('div');
+  head.className = 'ctx-menu-head';
+  head.textContent = `${tab.title} · ${tab.repos.length} repos`;
+  menu.appendChild(head);
   for (const r of tab.repos) {
     const st = projectRepoStatus(tab, r);
-    const missing = (tab.missing || []).includes(r);
-    add(baseName(r), () => selectProjectRepo(r), {
-      icon: r === tab.path ? 'check' : (st.bad ? 'warning-circle' : 'folder-simple'),
-      disabled: missing,
+    const current = r === tab.path;
+    add(baseName(r), () => { if (!current) selectProjectRepo(r); }, {
+      icon: st.bad ? 'warning-circle' : 'folder-simple',
+      disabled: (tab.missing || []).includes(r),
     });
     const btn = menu.lastElementChild;
+    if (st.bad) btn.classList.add('bad');
+    if (current) btn.classList.add('current');
     if (st.detail) btn.title = st.detail;
     if (st.text || r === tab.root) {
       const hint = document.createElement('span');
@@ -3612,10 +3619,21 @@ function openProjectRepoMenu(anchor) {
       hint.textContent = st.text || 'root';
       btn.appendChild(hint);
     }
+    if (current) {
+      const check = icon('check');
+      check.classList.add('ctx-check');
+      btn.appendChild(check);
+    }
   }
   addSep();
   add('Fetch all repos', () => fetchProjectRepos({ force: true }), { icon: 'arrows-clockwise' });
   attachCtxMenu(menu);
+  // Caret flips while the menu is open.
+  anchor.setAttribute('aria-expanded', 'true');
+  const done = new MutationObserver(() => {
+    if (!menu.isConnected) { anchor.setAttribute('aria-expanded', 'false'); done.disconnect(); }
+  });
+  done.observe(document.body, { childList: true });
 }
 
 const projectFetch = new Map(); // member repo → { busy, at, error }
