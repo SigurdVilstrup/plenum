@@ -1,6 +1,5 @@
 import './lib/icons.js';
 import { renderGraph, renderLinearHistory, patchGraphLaneSelection } from './lib/graph-live.js';
-import { authorshipPillHTML } from './lib/authorship-pill.js';
 import { authorshipBadgeLegendHTML, aiToolPillIconHTML } from './lib/ai-tool-badge.js';
 import {
   shouldFreeze,
@@ -4837,9 +4836,8 @@ function laneRunHTML(l) {
 }
 
 /**
- * Header title. In a project tab it reads `repo ⌄ / lane ⌄`: both are menus, one
- * for the repos of the project, one for the lanes of this repo. The project name
- * is left out; the tab already shows it.
+ * Header title. In a project tab it reads `repo ⌄ / lane`: the repo opens a menu of
+ * the project's repos. The project name is left out; the tab already shows it.
  */
 function headTitleHTML(l, inner, tip) {
   const tab = activeTab();
@@ -4848,10 +4846,10 @@ function headTitleHTML(l, inner, tip) {
   const caret = iconHTML('caret-down', 'sm');
   return `<div class="title crumbs">
     <button class="head-crumb repo-crumb" type="button" data-repo-crumb aria-haspopup="menu" aria-expanded="false" title="${esc(tab.path)}${bad ? `\n${bad} repo${bad === 1 ? '' : 's'} need${bad === 1 ? 's' : ''} a look` : ''}">
-      <span class="crumb-name">${esc(baseName(tab.path))}</span>${bad ? '<i class="crumb-alert" aria-label="A repo needs a look"></i>' : ''}${caret}
+      ${iconHTML('folder-simple', 'sm')}<span class="crumb-name">${esc(baseName(tab.path))}</span>${bad ? '<i class="crumb-alert" aria-label="A repo needs a look"></i>' : ''}${caret}
     </button>
     <span class="crumb-sep" aria-hidden="true">/</span>
-    <button class="head-crumb lane-crumb" type="button" data-lane-crumb aria-haspopup="menu" aria-expanded="false" title="${esc(tip)}">${inner}${caret}</button>
+    <div class="lane-title" title="${esc(tip)}">${inner}</div>
   </div>`;
 }
 
@@ -4878,43 +4876,6 @@ function trackMenuOpen(anchor, menu) {
   done.observe(document.body, { childList: true });
 }
 
-/** Lanes of the repo shown: Protected, lanes, then plain worktrees. */
-function openLaneSwitchMenu(anchor) {
-  const b = state.board;
-  if (!b) return;
-  const r0 = anchor.getBoundingClientRect();
-  const { menu, add, addSep } = ctxMenuAt(r0.left, r0.bottom + 4);
-  menu.classList.add('project-menu');
-  const row = (l, iconName) => {
-    const current = l.index === state.selectedLane;
-    add(l.name, () => { if (!current) setSelectedLane(l.index, { reveal: true }); }, { icon: iconName });
-    const btn = menu.lastElementChild;
-    if (current) {
-      btn.classList.add('current');
-      const check = icon('check');
-      check.classList.add('ctx-check');
-      btn.appendChild(check);
-    }
-    const sub = projectLaneSub(l);
-    if (sub) {
-      const hint = document.createElement('span');
-      hint.className = 'ctx-hint';
-      hint.textContent = `+${sub.split(',').length}`;
-      btn.title = sub;
-      btn.insertBefore(hint, btn.querySelector('.ctx-check'));
-    }
-  };
-  row(b.lanes[0], 'shield-check');
-  const rest = b.lanes.slice(1);
-  const lanes = b.hasManifest ? rest.filter((l) => l.prepared) : [];
-  const trees = b.hasManifest ? rest.filter((l) => !l.prepared) : rest;
-  if (lanes.length) { addSep(); lanes.forEach((l) => row(l, 'stack')); }
-  if (trees.length) { addSep(); trees.forEach((l) => row(l, 'git-branch')); }
-  addSep();
-  add('New lane…', () => openCreateLane(), { icon: 'plus' });
-  attachCtxMenu(menu);
-  trackMenuOpen(anchor, menu);
-}
 
 function paintHeader() {
   const b = state.board;
@@ -4943,7 +4904,6 @@ function paintHeader() {
         ${br?.upstream && upAhead
           ? `<span class="fact bad" title="vs ${esc(br.upstream)}">${iconHTML('arrow-up', 'sm')}<strong>${upAhead}</strong> ahead of ${esc(br.upstream)}</span>`
           : ''}
-        ${authorshipPillHTML(l.authorship, l.tool, iconHTML)}
       </div>
       <div class="actions">
         ${gitActionsHTML(l)}
@@ -4969,7 +4929,6 @@ function paintHeader() {
       : sub.dirty
         ? `<button class="fact warn" type="button" data-act="submodules" title="Submodule checkouts moved"><strong>submodules</strong> dirty</button>`
         : '';
-    const pill = authorshipPillHTML(l.authorship, l.tool, iconHTML);
     // #159 worktree vs lane wording; #158 only surface safe remove in the header —
     // unsafe stays on right-click so it does not look like an alert that needs attention.
     const removeNoun = removeNounFor(l);
@@ -4985,7 +4944,7 @@ function paintHeader() {
     html = `<div class="head-row">
       ${headTitleHTML(l, `${iconHTML('tree-structure')}
         <div><h1 title="${esc(l.name)}">${esc(l.name)}</h1>${activeTab()?.kind === 'project' ? '' : `<div class="path" title="${esc(l.folder || l.displayPath || l.path)}">${esc(l.folder || l.displayPath || l.path)}</div>`}</div>`, l.folder || l.displayPath || l.path)}
-      <div class="facts">${bisectFact}${detachedFact}${merged}${subFact}${pill}</div>
+      <div class="facts">${bisectFact}${detachedFact}${merged}${subFact}</div>
       <div class="actions">
         ${openAsLane}${remove}${gitActionsHTML(l)}
         <span class="env-sep"></span>
@@ -4997,8 +4956,6 @@ function paintHeader() {
   el.laneHead.innerHTML = html;
   const repoCrumb = el.laneHead.querySelector('[data-repo-crumb]');
   if (repoCrumb) bindMenuToggle(repoCrumb, openProjectRepoMenu);
-  const laneCrumb = el.laneHead.querySelector('[data-lane-crumb]');
-  if (laneCrumb) bindMenuToggle(laneCrumb, openLaneSwitchMenu);
   el.laneHead.querySelector('.title')?.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     openLaneCtxMenu(e.clientX, e.clientY, l);
