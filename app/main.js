@@ -4839,9 +4839,10 @@ function laneRunHTML(l) {
  * Header title. In a project tab it reads `repo ⌄ / lane`: the repo opens a menu of
  * the project's repos. The project name is left out; the tab already shows it.
  */
-function headTitleHTML(l, inner, tip) {
+function headTitleHTML(l, iconName, inner, tip) {
   const tab = activeTab();
-  if (tab?.kind !== 'project') return `<div class="title" title="${esc(tip)}">${inner}</div>`;
+  if (tab?.kind !== 'project') return `<div class="title" title="${esc(tip)}">${iconHTML(iconName)}${inner}</div>`;
+  // After the repo crumb, the lane reads as part of a path; no lane icon.
   const bad = tab.repos.filter((r) => projectRepoStatus(tab, r).bad).length;
   const caret = iconHTML('caret-down', 'sm');
   return `<div class="title crumbs">
@@ -4888,7 +4889,7 @@ function paintHeader() {
     // #138 Push-adjacent ahead/behind vs upstream remote tip, not teamRef.
     // #153 dirty pull auto-stashes — no longer block the fact row.
     html = `<div class="head-row">
-      ${headTitleHTML(l, `${iconHTML('shield-check')}<h1 title="${esc(l.name)}">${esc(l.name)}</h1>`, `Primary checkout · ${l.displayPath || l.path}`)}
+      ${headTitleHTML(l, 'shield-check', `<h1 title="${esc(l.name)}">${esc(l.name)}</h1>`, `Primary checkout · ${l.displayPath || l.path}`)}
       <div class="facts">
         ${boardBisecting() ? `<span class="fact warn">${iconHTML('magnifying-glass', 'sm')}<strong>bisecting</strong></span>` : ''}
         ${!boardBisecting() && laneDetached(l) ? `<span class="fact warn">${iconHTML('git-branch', 'sm')}<strong>detached</strong> HEAD</span>` : ''}
@@ -4942,8 +4943,7 @@ function paintHeader() {
         : `<button class="btn" type="button" data-act="doctor">${iconHTML('gear-six', 'sm')}Lane setup</button>`)
       : '';
     html = `<div class="head-row">
-      ${headTitleHTML(l, `${iconHTML('tree-structure')}
-        <div><h1 title="${esc(l.name)}">${esc(l.name)}</h1>${activeTab()?.kind === 'project' ? '' : `<div class="path" title="${esc(l.folder || l.displayPath || l.path)}">${esc(l.folder || l.displayPath || l.path)}</div>`}</div>`, l.folder || l.displayPath || l.path)}
+      ${headTitleHTML(l, 'tree-structure', `<div><h1 title="${esc(l.name)}">${esc(l.name)}</h1>${activeTab()?.kind === 'project' ? '' : `<div class="path" title="${esc(l.folder || l.displayPath || l.path)}">${esc(l.folder || l.displayPath || l.path)}</div>`}</div>`, l.folder || l.displayPath || l.path)}
       <div class="facts">${bisectFact}${detachedFact}${merged}${subFact}</div>
       <div class="actions">
         ${openAsLane}${remove}${gitActionsHTML(l)}
