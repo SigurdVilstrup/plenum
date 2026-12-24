@@ -4287,3 +4287,6 @@ body.is-row-resizing * {
   color: var(--c); font-size: 10.5px; font-weight: 600; line-height: 18px;
 }
 .window.app .graph .repo-tag::before { content: ''; flex: none; width: 5px; height: 5px; border-radius: 1.5px; background: var(--c); }
+/* Pull/Push on a lane that spans repos: how many repos the click runs in. */
+.btn .btn-repos { margin-left: 2px; font-size: 11px; color: var(--ink-tertiary); }
+.btn.primary .btn-repos { color: inherit; opacity: .75; }

@@ -89,6 +89,7 @@ import {
 } from './lib/cleanup.js';
 import { protectedRowSubtitle, laneRunState, infraRunState } from './lib/protected-row.js';
 import { projectMapModel, mergeRepoHistories } from './lib/project-map.js';
+import { halfState, planLaneSync } from './lib/lane-sync.js';
 import {
   RESOURCE_ICONS, resourceIcon, resourcesToDraft, draftToResources, draftResourceProblems, resourceGraphSvg, renameResource,
 } from './lib/lane-resources.js';
@@ -3825,11 +3826,12 @@ function bindProjectMap() {
 /** Select a lane of a project tab by repo and worktree path; a repo's own path is its Protected lane. */
 function openProjectLane(repo, lanePath, { sha = null } = {}) {
   const tab = activeTab();
-  if (tab?.kind !== 'project' || !repo || (tab.missing || []).includes(repo)) return;
-  if (repo !== tab.path) { selectProjectRepo(repo, { lanePath, sha }); return; }
+  if (tab?.kind !== 'project' || !repo || (tab.missing || []).includes(repo)) return Promise.resolve();
+  if (repo !== tab.path) return selectProjectRepo(repo, { lanePath, sha });
   const hit = state.board.lanes.find((l) => l.path === lanePath) || (lanePath === repo ? state.board.lanes[0] : null);
   if (hit) setSelectedLane(hit.index, { reveal: true });
   paint();
+  return Promise.resolve();
 }
 
 async function selectProjectRepo(repoPath, { lanePath = null, sha = null } = {}) {
@@ -4742,13 +4744,17 @@ function openPullMenu(anchor, lane) {
     item.setAttribute('role', 'menuitemcheckbox');
     item.setAttribute('aria-checked', String(on));
   };
-  add('Pull now', () => handleAction('pull', lane), { icon: 'cloud-arrow-down' });
+  // Same rule as handleAction: a diverged open repo pulls on its own.
+  const spans = laneSyncHalves(lane).length > 0 && !laneDivergedFromUpstream(lane);
+  const here = spans ? ` in ${baseName(state.board.root)}` : '';
+  add(spans ? 'Pull in all repos' : 'Pull now', () => handleAction('pull', lane), { icon: 'cloud-arrow-down' });
+  if (spans) add(`Pull only${here}`, () => handleAction('pullOne', lane));
   addSep();
-  add('Auto-pull after fetch', () => toggleAutoPull(lane, !lane.autoPull), lane.autoPull ? { icon: 'check' } : false);
+  add(`Auto-pull after fetch${here}`, () => toggleAutoPull(lane, !lane.autoPull), lane.autoPull ? { icon: 'check' } : false);
   check(Boolean(lane.autoPull));
   if (canFollow(lane)) {
     const team = state.board?.teamBranch || 'main';
-    add(`Follow ${team}`, () => toggleFollow(lane, !lane.follow), lane.follow ? { icon: 'check' } : false);
+    add(`Follow ${team}${here}`, () => toggleFollow(lane, !lane.follow), lane.follow ? { icon: 'check' } : false);
     check(Boolean(lane.follow));
   }
   attachCtxMenu(menu);
@@ -4813,6 +4819,111 @@ function toastFollowEvents(events) {
   }
 }
 
+/** Halves of a project lane with the board each one lives in; empty unless it spans 2+ repos on one branch. */
+function laneSyncHalves(lane) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project' || !lane || lane.isPrimary || !lane.branch) return [];
+  const halves = projectLaneHalves(lane).map((h) => ({
+    ...h,
+    board: h.repo === tab.path ? state.board : projectBoards.get(h.repo),
+    missing: (tab.missing || []).includes(h.repo),
+  }));
+  return halves.filter((h) => h.lane.branch === lane.branch).length > 1 ? halves : [];
+}
+
+/** Header numbers for a spanning lane: summed behind and to-push counts, plus a per-repo tooltip. */
+function laneSyncSummary(lane, halves) {
+  const rows = halves.filter((h) => h.board && h.lane.branch === lane.branch).map((h) => ({ repo: baseName(h.repo), ...halfState(h.board, h.lane) }));
+  const names = rows.map((r) => r.repo);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  return {
+    n: rows.length,
+    behind: rows.reduce((t, r) => t + r.behind, 0),
+    push: rows.reduce((t, r) => t + (r.diverged ? 0 : r.pushCount), 0), // diverged repos are skipped
+    canPush: rows.some((r) => r.hasPush && !r.diverged),
+    pullTitle: `Pull ${lane.name} in ${list}${rows.some((r) => r.behind) ? ` (${rows.filter((r) => r.behind).map((r) => `${r.repo} ${r.behind}↓`).join(', ')})` : ''}`,
+    pushTitle: `Push ${lane.name} in ${list}${rows.some((r) => r.pushCount) ? ` (${rows.filter((r) => r.pushCount).map((r) => `${r.repo} ${r.diverged ? 'diverged, skipped' : `${r.pushCount}↑`}`).join(', ')}, as of the last fetch)` : ''}`,
+  };
+}
+
+const SYNC_WORDS = { pull: ['Pull', 'Pulled', 'Pulling', 'pulled'], push: ['Push', 'Pushed', 'Pushing', 'pushed'] };
+
+/**
+ * Pull or Push a lane in every repo it spans, one repo at a time. Keeps going past a failure,
+ * stops at a conflict, and ends with one toast that names what still needs you.
+ */
+async function syncLaneHalves(act, lane) {
+  const tab = activeTab();
+  const tabId = tab?.id;
+  if (!tabId || !beginOp(act)) return;
+  const [Verb, Done, Doing, done] = SYNC_WORDS[act];
+  const openRoot = state.board?.root;
+  const results = [];
+  let stop = null;
+  let plan = [];
+  try {
+    await loadProjectBoards(); // fresh lane indexes and counts for the other repos
+    if (state.store.activeId !== tabId) return;
+    const lead = laneByIndex(lane.index) || lane;
+    plan = planLaneSync(act, laneSyncHalves(lead), lead.branch);
+    for (const p of plan.filter((x) => x.run)) {
+      setOpProgress(act, `${Doing} ${baseName(p.repo)}…`);
+      const own = p.repo === openRoot;
+      try {
+        if (own) await drainWipBeforeOp(tabId, p.lane.index);
+        const res = await api.invoke(`lane.${act}`, p.lane.index, act === 'pull' ? { mode: 'ff-only' } : undefined, { __root: p.repo });
+        if (res?.conflict) { stop = { p, res }; break; }
+        if (own) settleBoard(tabId, openRoot, res);
+        else if (res?.lanes) projectBoards.set(p.repo, res);
+        results.push({ p, ok: true });
+      } catch (e) {
+        const rejected = act === 'push' && isPushRejected(e);
+        results.push({ p, reason: rejected ? 'rejected, pull first' : (cleanGitMessage(e) || String(e?.message || e)).split('\n')[0], fix: rejected ? 'push' : 'open' });
+      }
+    }
+  } finally {
+    endOp(tabId, act);
+  }
+  loadProjectBoards();
+  if (state.store.activeId !== tabId) return;
+  const ok = results.filter((r) => r.ok).map((r) => baseName(r.p.repo));
+  const left = plan.filter((p) => p.run && !results.some((r) => r.p === p) && p !== stop?.p).map((p) => baseName(p.repo));
+  if (stop) {
+    const { p, res } = stop;
+    if (p.repo !== openRoot) await openProjectLane(p.repo, p.lane.path);
+    if (state.store.activeId !== tabId) return;
+    state.conflictRoot = res.conflictRoot || null;
+    openConflictSheet(laneByIndex(state.selectedLane) || p.lane, res);
+    if (left.length) toast(`${left.join(', ')} not ${done} yet`, 'warn', { detail: `Resolve ${baseName(p.repo)}, then ${Verb} again` });
+    return;
+  }
+  const needs = [...plan.filter((p) => !p.run && !p.quiet), ...results.filter((r) => !r.ok).map((r) => ({ ...r.p, reason: r.reason, fix: r.fix }))];
+  if (!needs.length) {
+    if (ok.length) toast(`${Done} ${lane.name} in ${ok.length === 1 ? ok[0] : `${ok.length} repos`}`, 'ok');
+    else toast(`Nothing to ${act} in ${lane.name}`, '');
+    return;
+  }
+  const first = needs.find((n) => n.fix);
+  const fixLabel = first?.fix === 'pull' ? `Pull ${baseName(first.repo)}…` : first?.fix === 'push' ? `Push ${baseName(first.repo)}…` : `Open ${baseName(first?.repo || '')}`;
+  toast(ok.length ? `${Done} ${lane.name} in ${ok.join(', ')}` : `Couldn’t ${act} ${lane.name}`, 'warn', {
+    sticky: true, // the only place that says what is left
+    detail: needs.map((n) => `${baseName(n.repo)}: ${n.reason}`).join(' · '),
+    actions: first ? [{
+      label: fixLabel,
+      primary: true,
+      run: async () => {
+        if (state.store.activeId !== tabId) return;
+        await openProjectLane(first.repo, first.lane.path);
+        if (state.store.activeId !== tabId) return;
+        const here = laneByIndex(state.selectedLane);
+        if (!here) return;
+        if (first.fix === 'pull') openPullChoiceSheet(here);
+        else if (first.fix === 'push') openPushChoice({ kind: 'lane', lane: here, reason: 'rejected' });
+      },
+    }] : null,
+  });
+}
+
 function gitActionsHTML(l) {
   // Fixed slots: Commit · Stash · Pop · Pull · Push (or Force push when diverged).
   const stashes = state.board?.stashCount || 0;
@@ -4844,14 +4955,17 @@ function gitActionsHTML(l) {
     ? `<button class="btn" type="button" data-act="stashPop" title="Pop, apply or drop a stash">${iconHTML('stack', 'sm')}Pop stash…${stashes > 1 ? ` · ${stashes}` : ''}</button>`
     : `<button class="btn" type="button" data-act="stashPop" disabled title="No stash">${iconHTML('stack', 'sm')}Pop stash…</button>`);
   const tip = laneBranchTip(l);
-  const pullBehind = tip?.upstreamBehind || 0;
   const diverged = !l.isPrimary && laneDivergedFromUpstream(l);
+  // A lane in several repos: Pull and Push run in each of them (Force push stays per repo).
+  const span = diverged ? null : (() => { const h = laneSyncHalves(l); return h.length ? laneSyncSummary(l, h) : null; })();
+  const pullBehind = span ? span.behind : (tip?.upstreamBehind || 0);
+  const repos = span ? ` <span class="btn-repos" aria-hidden="true">×${span.n}</span>` : '';
   // When diverged (typical after rebase), Force push is the one next step — don't also light Pull.
   const pullTitle = diverged
     ? `Diverged from ${esc(tip?.upstream || 'upstream')}. Pull would re-merge the old remote tip — Force push is usually right after a rebase.`
     : `${pullBehind ? `${pullBehind} behind ${esc(tip.upstream)}. ` : ''}Pull ${esc(l.name)} (ff-only)`;
   const auto = autoPullState(l);
-  const pullBtn = `<button class="btn${pullBehind && !diverged ? ' primary' : ''}${auto && autoPulling() ? ' busy' : ''}" type="button" data-act="pull" title="${auto ? `${esc(auto.title)} ` : ''}${pullTitle}">${iconHTML('cloud-arrow-down', 'sm')}Pull${pullBehind ? ` <span class="mono">${pullBehind}↓</span>` : ''}</button>`;
+  const pullBtn = `<button class="btn${pullBehind && !diverged ? ' primary' : ''}${auto && autoPulling() ? ' busy' : ''}" type="button" data-act="pull" title="${auto ? `${esc(auto.title)} ` : ''}${span ? esc(span.pullTitle) : pullTitle}"${span ? ` aria-label="Pull in ${span.n} repos"` : ''}>${iconHTML('cloud-arrow-down', 'sm')}Pull${pullBehind ? ` <span class="mono">${pullBehind}↓</span>` : ''}${repos}</button>`;
   const caret = `<button class="btn pull-caret" type="button" data-act="pullMenu" data-follow aria-haspopup="menu" aria-label="Pull options" title="Pull options: auto-pull, follow ${esc(state.board?.teamBranch || 'main')}">${iconHTML('caret-down', 'sm')}</button>`;
   const sync = auto ? ` sync ${auto.cls}` : '';
   a.push(`<span class="btn-join${sync}">${pullBtn}${caret}${followSegHTML(l)}</span>`);
@@ -4860,6 +4974,10 @@ function gitActionsHTML(l) {
     const ahead = tip?.upstreamAhead || 0;
     const behind = tip?.upstreamBehind || 0;
     a.push(`<button class="btn danger" type="button" data-act="forcePush" title="Recommended after a rebase. Diverged from ${esc(up)} (${ahead}↑ ${behind}↓). Uses Settings → Force push mode (default: with lease).">${iconHTML('warning-circle', 'sm')}Force push</button>`);
+  } else if (span) {
+    a.push(span.canPush
+      ? `<button class="btn" type="button" data-act="push" title="${esc(span.pushTitle)}" aria-label="Push in ${span.n} repos">${iconHTML('arrow-up', 'sm')}Push${span.push ? ` <span class="mono">${span.push}</span>` : ''}${repos}</button>`
+      : `<button class="btn" type="button" data-act="push" disabled title="Nothing to push in ${span.n} repos">${iconHTML('arrow-up', 'sm')}Push${repos}</button>`);
   } else {
     // Prefer upstream ahead when the tip tracks a remote; else lane.unpushed (first-push / no upstream).
     const pushCount = tip?.upstream ? (tip.upstreamAhead || 0) : (l.unpushed || 0);
@@ -5273,7 +5391,7 @@ async function handleAction(act, lane, url) {
         toast(boardBisecting() ? 'End bisect before Push' : 'Create a branch before Push', 'warn');
         return;
       }
-      return pushLaneTip(lane);
+      return laneSyncHalves(lane).length ? syncLaneHalves('push', lane) : pushLaneTip(lane);
     }
     if (act === 'forcePush') {
       if (lane?.isPrimary) {
@@ -5286,7 +5404,8 @@ async function handleAction(act, lane, url) {
       }
       return pushLaneTip(lane, { force: forcePushModePref() });
     }
-    if (act === 'pull') {
+    if (act === 'pull' && laneSyncHalves(lane).length && !laneDivergedFromUpstream(lane)) return syncLaneHalves('pull', lane);
+    if (act === 'pull' || act === 'pullOne') {
       if (laneDetached(lane) || boardBisecting()) {
         toast(boardBisecting() ? 'End bisect before Pull' : 'Create a branch before Pull', 'warn');
         return;
