@@ -435,22 +435,35 @@ function syncGraphColumnChrome(graphEl = el.graph, {
   if (remount && graphEl === el.graph) layout.remountGraphCols();
 }
 
+/** Repo colour in a project tab: the same on map cards, graph tags and header chips. */
+const repoColor = (tab, r) => `var(--pm-c${tab.repos.indexOf(r) % 6})`;
+
 /**
- * Project tabs: the graph of a lane shows every repo the lane is in (main is in all of them),
- * interleaved in one timeline. Rows from the other repos carry a repo tag.
+ * The repos a project lane is in, in project order: the lane's worktree folder in each repo.
+ * A Protected lane is its own repo's main checkout only.
  */
+function projectLaneHalves(lane) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project' || !lane) return [];
+  if (lane.isPrimary) return [{ repo: tab.path, lane }];
+  const folder = baseName(lane.path);
+  return tab.repos.flatMap((r) => {
+    if (r === tab.path) return [{ repo: r, lane }];
+    const half = projectBoards.get(r)?.lanes.find((l) => !l.isPrimary && baseName(l.path) === folder);
+    return half ? [{ repo: r, lane: half }] : [];
+  });
+}
+
+/** Project tabs: a lane's graph interleaves every repo the lane is in; rows say which repo. */
 function laneGraphCommits(commits, lane) {
   const tab = activeTab();
-  if (tab?.kind !== 'project' || !lane) return commits;
-  const folder = lane.isPrimary ? null : baseName(lane.path);
-  const parts = [{ commits, tag: { name: baseName(tab.path), color: `var(--pm-c${tab.repos.indexOf(tab.path) % 6})` } }];
-  const shown = shownRepos(tab);
-  tab.repos.forEach((r, i) => {
-    const b = r !== tab.path && shown.includes(r) && projectBoards.get(r);
-    const half = b && (folder ? b.lanes.find((l) => !l.isPrimary && baseName(l.path) === folder) : b.lanes[0]);
-    if (half) parts.push({ commits: b.commits || [], tag: { name: baseName(r), path: r, lanePath: half.path, color: `var(--pm-c${i % 6})` } });
-  });
-  return parts.length > 1 ? mergeRepoHistories(parts) : commits;
+  const halves = projectLaneHalves(lane);
+  if (halves.length < 2) return commits;
+  // The open repo goes first: its uncommitted row and columns lead.
+  halves.sort((x, y) => (y.repo === tab.path) - (x.repo === tab.path));
+  return mergeRepoHistories(halves.map((h) => (h.repo === tab.path
+    ? { commits, tag: { name: baseName(h.repo), color: repoColor(tab, h.repo) } }
+    : { commits: projectBoards.get(h.repo).commits || [], tag: { name: baseName(h.repo), path: h.repo, lanePath: h.lane.path, color: repoColor(tab, h.repo) } })));
 }
 
 function paintBoardGraph({ laneSwitch = false } = {}) {
@@ -3597,58 +3610,6 @@ function projectRepoStatus(tab, r) {
 }
 
 
-function openProjectRepoMenu(anchor) {
-  const tab = activeTab();
-  if (tab?.kind !== 'project') return;
-  const r0 = anchor.getBoundingClientRect();
-  const { menu, add, addSep } = ctxMenuAt(r0.left, r0.bottom + 4);
-  menu.classList.add('project-menu');
-  const head = document.createElement('div');
-  head.className = 'ctx-menu-head';
-  head.textContent = `${tab.title} · ${tab.repos.length} repos`;
-  menu.appendChild(head);
-  for (const r of tab.repos) {
-    const st = projectRepoStatus(tab, r);
-    const current = r === tab.path;
-    add(baseName(r), () => { if (!current) selectProjectRepo(r); }, {
-      icon: st.bad ? 'warning-circle' : 'folder-simple',
-      disabled: (tab.missing || []).includes(r),
-    });
-    const btn = menu.lastElementChild;
-    if (st.bad) btn.classList.add('bad');
-    if (current) btn.classList.add('current');
-    if (st.detail) btn.title = st.detail;
-    if (st.text || r === tab.root) {
-      const hint = document.createElement('span');
-      hint.className = `ctx-hint${st.bad ? ' bad' : ''}`;
-      hint.textContent = st.text || 'root';
-      btn.appendChild(hint);
-    }
-    const on = r === tab.path || projectShown.get(tab.id)?.has(r);
-    const box = document.createElement('span');
-    box.className = `ctx-show${on ? ' on' : ''}${current ? ' locked' : ''}`;
-    box.setAttribute('role', 'checkbox');
-    box.setAttribute('aria-checked', String(Boolean(on)));
-    box.title = current ? 'Open repo, always in the graph' : (on ? 'Hide from the graph' : 'Show in the graph');
-    if (on) box.appendChild(icon('check'));
-    box.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (current || btn.disabled) return;
-      toggleShownRepo(r);
-      const now = projectShown.get(tab.id)?.has(r);
-      box.classList.toggle('on', now);
-      box.setAttribute('aria-checked', String(now));
-      box.title = now ? 'Hide from the graph' : 'Show in the graph';
-      box.replaceChildren(...(now ? [icon('check')] : []));
-    });
-    btn.appendChild(box);
-  }
-  addSep();
-  add('Fetch all repos', () => fetchProjectRepos({ force: true }), { icon: 'arrows-clockwise' });
-  attachCtxMenu(menu);
-  trackMenuOpen(anchor, menu);
-}
-
 const projectFetch = new Map(); // member repo → { busy, at, error }
 let projectLanes = {}; // member repo → worktree folder names
 
@@ -3691,22 +3652,7 @@ async function fetchProjectRepos({ force = false } = {}) {
 }
 
 const projectMapOn = new Set(); // project tab ids showing the map instead of the graph
-const projectShown = new Map(); // project tab id → repos picked for the graph, besides the open one
 
-/** Repos the graph shows: the open one plus any picked in the repo menu, in project order. */
-function shownRepos(tab) {
-  const picked = projectShown.get(tab.id) || new Set();
-  return tab.repos.filter((r) => r === tab.path || picked.has(r));
-}
-
-function toggleShownRepo(r) {
-  const tab = activeTab();
-  if (tab?.kind !== 'project' || r === tab.path) return;
-  const picked = new Set(projectShown.get(tab.id));
-  if (picked.has(r)) picked.delete(r); else picked.add(r);
-  projectShown.set(tab.id, picked);
-  paint();
-}
 const projectBoards = new Map(); // member repo → board, for repos the tab is not showing
 
 function setProjectMap(on) {
@@ -3867,15 +3813,23 @@ function bindProjectMap() {
     const tab = activeTab();
     if (tab?.kind !== 'project') return;
     if (e.target.closest('[data-pm-fetch]')) { fetchProjectRepos({ force: true }); return; }
+    // A repo card opens that repo's Protected lane; a lane opens that lane.
     const lane = e.target.closest('[data-pm-lane]');
     const repo = lane?.dataset.pmIn || e.target.closest('[data-pm-repo]')?.dataset.pmRepo;
     if (!repo || (tab.missing || []).includes(repo)) return;
     projectMapOn.delete(tab.id);
-    if (repo !== tab.path) { selectProjectRepo(repo, { lanePath: lane?.dataset.pmLane }); return; }
-    const hit = lane && state.board.lanes.find((l) => l.path === lane.dataset.pmLane);
-    if (hit) setSelectedLane(hit.index, { reveal: true });
-    paint();
+    openProjectLane(repo, lane?.dataset.pmLane || repo);
   });
+}
+
+/** Select a lane of a project tab by repo and worktree path; a repo's own path is its Protected lane. */
+function openProjectLane(repo, lanePath, { sha = null } = {}) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project' || !repo || (tab.missing || []).includes(repo)) return;
+  if (repo !== tab.path) { selectProjectRepo(repo, { lanePath, sha }); return; }
+  const hit = state.board.lanes.find((l) => l.path === lanePath) || (lanePath === repo ? state.board.lanes[0] : null);
+  if (hit) setSelectedLane(hit.index, { reveal: true });
+  paint();
 }
 
 async function selectProjectRepo(repoPath, { lanePath = null, sha = null } = {}) {
@@ -3897,7 +3851,7 @@ async function selectProjectRepo(repoPath, { lanePath = null, sha = null } = {})
     if (seq !== state.switchSeq || state.store.activeId !== id) return;
     applyStore(res.store);
     setLoading(false);
-    const want = lanePath && board.lanes.find((l) => l.path === lanePath);
+    const want = lanePath && (board.lanes.find((l) => l.path === lanePath) || (lanePath === repoPath ? board.lanes[0] : null));
     applyBoard(board, { selectLane: want ? want.index : (board.lanes[1]?.index ?? 0), tabSwitch: true });
     loadProjectBoards();
     if (sha) {
@@ -3913,6 +3867,60 @@ async function selectProjectRepo(repoPath, { lanePath = null, sha = null } = {})
     setLoading(false);
     paint();
   }
+}
+
+/** A lane row for a repo the tab is not showing; clicking it opens that repo on the lane. */
+function projectForeignRowHTML(repo, l, name, sub) {
+  const mark = l.isPrimary
+    ? `<span class="mark protected">${iconHTML('shield-check')}${runBadgeHTML(laneRunState(l))}</span>`
+    : `<span class="mark ${l.readiness === 'working' ? 'working' : l.readiness === 'safe' ? 'safe' : 'unmerged'}">${iconHTML('stack')}${runBadgeHTML(laneRunState(l))}</span>`;
+  return `<div class="lane-block"><button class="lane-row lane-row-two-line" type="button" data-project-lane="${esc(repo)}" data-project-path="${esc(l.path)}" title="${esc(name)} in ${esc(baseName(repo))}">
+    ${mark}<span class="lane-stack"><span class="lane-main"><span class="name">${esc(name)}</span><span class="meta"></span>${laneWipHTML(l)}</span><span class="protected-sub${sub.bad ? ' bad' : ''}" title="${esc(sub.text)}">${esc(sub.text)}</span></span>
+  </button></div>`;
+}
+
+/**
+ * Project tabs list lanes for the whole project: each repo's Protected lane, then every lane
+ * once, with the repos it spans. Rows of the open repo are the usual rows (run strip and all).
+ */
+function projectLanesPanel({ b, selected, q, primaryBlock, sharedRow, laneList, infraOn }) {
+  const tab = activeTab();
+  const hit = (...xs) => !q || xs.some((x) => String(x || '').toLowerCase().includes(q));
+  const out = [];
+  let rows = 0;
+  for (const r of tab.repos) {
+    if (r === tab.path) {
+      if (primaryBlock) rows++;
+      out.push(sharedRow + primaryBlock);
+      continue;
+    }
+    const main = projectBoards.get(r)?.lanes?.[0];
+    if (!main || !hit(baseName(r))) continue;
+    const st = projectRepoStatus(tab, r);
+    out.push(projectForeignRowHTML(r, main, baseName(r), { text: `Protected · ${st.text || main.branch || 'main'}`, bad: st.bad }));
+    rows++;
+  }
+  const groups = new Map();
+  for (const r of tab.repos) {
+    const b2 = r === tab.path ? null : projectBoards.get(r);
+    const lanes = r === tab.path ? laneList : (b2?.hasManifest ? b2.lanes.filter((l) => !l.isPrimary && l.prepared) : []);
+    for (const l of lanes) {
+      const key = baseName(l.path);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ repo: r, lane: l });
+    }
+  }
+  const sorted = [...groups.values()].sort((x, y) => x[0].lane.name.localeCompare(y[0].lane.name));
+  for (const halves of sorted) {
+    const sub = halves.map((h) => baseName(h.repo)).join(' · ');
+    if (!hit(halves[0].lane.name, halves[0].lane.branch, sub)) continue;
+    const own = halves.find((h) => h.repo === tab.path);
+    out.push(own
+      ? laneRowHTML(own.lane, b, selected, { infraOn, sub })
+      : projectForeignRowHTML(halves[0].repo, halves[0].lane, halves[0].lane.name, { text: sub }));
+    rows++;
+  }
+  return { html: out.join(''), rows };
 }
 
 function paintPanel() {
@@ -3933,7 +3941,10 @@ function paintPanel() {
     || String(l.name || '').toLowerCase().includes(q)
     || String(l.branch || '').toLowerCase().includes(q)
     || String(l.folder || '').toLowerCase().includes(q);
-  const primaryVisible = matchLane(primary);
+  const inProject = activeTab()?.kind === 'project';
+  // Project tabs name each Protected lane after its repo.
+  const primaryName = inProject ? baseName(b.root) : primary.name;
+  const primaryVisible = inProject ? (!q || primaryName.toLowerCase().includes(q)) : matchLane(primary);
   const visibleLanes = laneList.filter(matchLane);
   const visibleWorktrees = worktrees.filter(matchLane);
   const lanesOpen = state.lanesOpen || !!q;
@@ -3970,7 +3981,7 @@ function paintPanel() {
       <button class="lane-row lane-row-two-line${primaryRowCls}" type="button" data-lane="0" aria-pressed="${primarySelected}" title="Protected · Main checkout. You still commit and push here; Start works when a lane runner is configured.">
         <span class="${primaryMarkCls}">${markPrimary}${runBadgeHTML(primaryRs)}</span>
         <span class="lane-stack">
-          <span class="lane-main"><span class="name" title="${esc(primary.name)}">${esc(primary.name)}</span>${laneWipHTML(primary)}${primaryMem}</span>
+          <span class="lane-main"><span class="name" title="${esc(primaryName)}">${esc(primaryName)}</span>${laneWipHTML(primary)}${primaryMem}</span>
           <span class="protected-sub" title="${esc(primarySub.title)}">${esc(primarySub.text)}</span>
         </span>
       </button>
@@ -3992,12 +4003,17 @@ function paintPanel() {
     })
     : '';
   const hintsHTML = tree ? resourceHintsHTML(b, q) : '';
-  const lanesBody = tree
+  let lanesBody = tree
     ? (treeBody ? `${treeBody}${lanesReserve}` : emptyNote(lanesEmpty))
     : (primaryBlock || sharedRow || visibleLanes.length)
       ? `${sharedRow}${primaryBlock}${visibleLanes.map((l) => laneRowHTML(l, b, selected, { infraOn, treeCls: treeCls(l.index) })).join('')}${lanesReserve}`
       : emptyNote(lanesEmpty);
-  const laneCount = (primaryVisible ? 1 : 0) + visibleLanes.length;
+  let laneCount = (primaryVisible ? 1 : 0) + visibleLanes.length;
+  if (inProject) {
+    const p = projectLanesPanel({ b, selected, q, primaryBlock: primaryBlockFor(''), sharedRow, laneList, infraOn });
+    lanesBody = p.rows ? `${p.html}${lanesReserve}` : emptyNote(lanesEmpty);
+    laneCount = p.rows;
+  }
   const reconcileHTML = reconcileProgressHTML(state.reconcileByRoot.get(b.root));
   const sectionResize = (key) =>
     `<i class="section-resize" data-section-resize="${key}" title="Drag to resize · double-click to reset" aria-hidden="true"></i>`;
@@ -4211,6 +4227,7 @@ function paintPanel() {
       handleAction(btn.dataset.act, lane, btn.dataset.url);
     });
   });
+  el.panel.querySelectorAll('[data-project-lane]').forEach((btn) => btn.addEventListener('click', () => openProjectLane(btn.dataset.projectLane, btn.dataset.projectPath)));
   el.panel.querySelector('[data-new-lane]')?.addEventListener('click', (e) => {
     e.stopPropagation();
     openCreateLane();
@@ -4384,7 +4401,7 @@ function ensureSectionLayoutObserver() {
 
 /** Saved section heights; Lanes starts taller when it holds the resource tree (a saved height wins). */
 function panelSectionHeights() {
-  return readSectionHeights(globalThis.localStorage, sectionHeightDefaults({ tree: Boolean(state.board?.resourceTree) }));
+  return readSectionHeights(globalThis.localStorage, sectionHeightDefaults({ tree: Boolean(state.board?.resourceTree) || activeTab()?.kind === 'project' }));
 }
 
 function bindSectionResize(handle) {
@@ -4430,7 +4447,7 @@ function bindSectionResize(handle) {
   handle.addEventListener('dblclick', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    persist(sectionHeightDefaults({ tree: Boolean(state.board?.resourceTree) })[key]);
+    persist(sectionHeightDefaults({ tree: Boolean(state.board?.resourceTree) || activeTab()?.kind === 'project' })[key]);
   });
 }
 
@@ -5070,51 +5087,25 @@ function laneRunHTML(l) {
 }
 
 /**
- * Header title. In a project tab it reads `repo ⌄ / lane`: the repo opens a menu of
- * the project's repos. The project name is left out; the tab already shows it.
+ * Header title. In a project tab it reads `Graph|Map  lane`, and a lane that spans repos gets
+ * one chip per repo: the chip picks the repo Commit, Stash, Pull and Push act on.
  */
 function headTitleHTML(l, iconName, inner, tip) {
   const tab = activeTab();
   if (tab?.kind !== 'project') return `<div class="title" title="${esc(tip)}">${iconHTML(iconName)}${inner}</div>`;
-  // After the repo crumb, the lane reads as part of a path; no lane icon.
-  const bad = tab.repos.filter((r) => projectRepoStatus(tab, r).bad).length;
-  const caret = iconHTML('caret-down', 'sm');
   const mapOn = projectMapOn.has(tab.id);
+  const halves = projectLaneHalves(l);
+  const title = l.isPrimary
+    ? `<div><h1 title="${esc(tab.path)}">${esc(baseName(tab.path))}</h1><div class="path">Protected · ${esc(l.branch || l.name)}</div></div>`
+    : `<div><h1 title="${esc(l.name)}">${esc(l.name)}</h1><div class="path">${halves.length} repo${halves.length === 1 ? '' : 's'}</div></div>`;
+  const chips = halves.length > 1
+    ? `<div class="half-chips" role="group" aria-label="Repo this lane acts on">${halves.map((h) => `<button class="half-chip" type="button" data-half="${esc(h.repo)}" data-half-lane="${esc(h.lane.path)}" aria-pressed="${h.repo === tab.path}" title="Commit, stash, pull and push in ${esc(baseName(h.repo))}"><i style="--c:${repoColor(tab, h.repo)}"></i>${esc(baseName(h.repo))}${h.lane.dirty ? `<span class="mono">✎${h.lane.dirty}</span>` : ''}</button>`).join('')}</div>`
+    : '';
   return `<div class="title crumbs">
     <div class="file-pane-modes pm-toggle" role="group" aria-label="Project view">${[['graph', 'Graph'], ['map', 'Map']].map(([k, label]) => `<button type="button" class="file-mode-btn${(k === 'map') === mapOn ? ' on' : ''}" data-pm-view="${k}" aria-pressed="${(k === 'map') === mapOn}">${label}</button>`).join('')}</div>
-    <button class="head-crumb repo-crumb" type="button" data-repo-crumb aria-haspopup="menu" aria-expanded="false" title="${esc(tab.path)}${bad ? `\n${bad} repo${bad === 1 ? '' : 's'} need${bad === 1 ? 's' : ''} a look` : ''}">
-      ${iconHTML('folder-simple', 'sm')}<span class="crumb-name">${esc(baseName(tab.path))}</span>${shownRepos(tab).length > 1 ? `<span class="crumb-more" title="${esc(shownRepos(tab).filter((r) => r !== tab.path).map(baseName).join(', '))} also in the graph">+${shownRepos(tab).length - 1}</span>` : ''}${bad ? '<i class="crumb-alert" aria-label="A repo needs a look"></i>' : ''}${caret}
-    </button>
-    <span class="crumb-sep" aria-hidden="true">/</span>
-    <div class="lane-title" title="${esc(tip)}">${inner}</div>
+    <div class="lane-title" title="${esc(tip)}">${title}</div>
+    ${chips}
   </div>`;
-}
-
-/**
- * Open a menu from `btn`; a second click (or Enter) on `btn` while it is open closes it.
- * The menu's outside-click handler has already removed it on mousedown by then.
- */
-function bindMenuToggle(btn, open) {
-  let wasOpen = false;
-  btn.addEventListener('mousedown', () => { wasOpen = btn.getAttribute('aria-expanded') === 'true'; });
-  btn.addEventListener('click', (e) => {
-    if (e.detail === 0) wasOpen = btn.getAttribute('aria-expanded') === 'true';
-    if (wasOpen) { wasOpen = false; dismissCtxMenus(); btn.setAttribute('aria-expanded', 'false'); return; }
-    open(btn);
-  });
-}
-
-/** Flip the anchor's caret while its menu is open. */
-function trackMenuOpen(anchor, menu) {
-  anchor.setAttribute('aria-expanded', 'true');
-  const done = new MutationObserver(() => {
-    if (!menu.isConnected) {
-      anchor.setAttribute('aria-expanded', 'false');
-      if (anchor.matches('[data-repo-crumb]')) el.laneHead.querySelector('[data-repo-crumb]')?.setAttribute('aria-expanded', 'false');
-      done.disconnect();
-    }
-  });
-  done.observe(document.body, { childList: true });
 }
 
 
@@ -5194,10 +5185,7 @@ function paintHeader() {
     </div>`;
   }
   el.laneHead.innerHTML = html;
-  const repoCrumb = el.laneHead.querySelector('[data-repo-crumb]');
-  if (repoCrumb) bindMenuToggle(repoCrumb, openProjectRepoMenu);
-  // Ticking a repo in the open menu repaints the header; keep the new crumb marked open.
-  if (repoCrumb && document.querySelector('.ctx-menu.project-menu')) repoCrumb.setAttribute('aria-expanded', 'true');
+  el.laneHead.querySelectorAll('[data-half]').forEach((btn) => btn.addEventListener('click', () => openProjectLane(btn.dataset.half, btn.dataset.halfLane)));
   el.laneHead.querySelectorAll('[data-pm-view]').forEach((btn) => btn.addEventListener('click', () => setProjectMap(btn.dataset.pmView === 'map')));
   el.laneHead.querySelector('.title')?.addEventListener('contextmenu', (e) => {
     e.preventDefault();
@@ -16280,7 +16268,7 @@ el.graph.addEventListener('click', (e) => {
   if (commit?.dataset.repo && el.graph.contains(commit)) {
     const lanePath = laneGraphCommits([], laneByIndex(state.selectedLane))
       .find((c) => c.id === commit.dataset.commit)?.repoTag?.lanePath;
-    selectProjectRepo(commit.dataset.repo, { lanePath, sha: commit.dataset.commit });
+    openProjectLane(commit.dataset.repo, lanePath, { sha: commit.dataset.commit });
     return;
   }
   if (commit && el.graph.contains(commit)) {

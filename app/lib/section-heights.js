@@ -9,7 +9,7 @@ export const SECTION_HEIGHT_DEFAULTS = Object.freeze({
   remote: 160,
 });
 
-/** Lanes default when the board draws the resource tree: about six two-line rows plus Infrastructure. */
+/** Lanes default when the board draws the resource tree, or lists a whole project: about six two-line rows plus Infrastructure. */
 export const LANES_TREE_HEIGHT = 300;
 
 /** Defaults for this board: a taller Lanes section when it holds the resource tree. */
