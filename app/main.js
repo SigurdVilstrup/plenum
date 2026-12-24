@@ -88,7 +88,7 @@ import {
   orderCleanupActions,
 } from './lib/cleanup.js';
 import { protectedRowSubtitle, laneRunState, infraRunState } from './lib/protected-row.js';
-import { projectMapModel } from './lib/project-map.js';
+import { projectMapModel, mergeRepoHistories } from './lib/project-map.js';
 import {
   RESOURCE_ICONS, resourceIcon, resourcesToDraft, draftToResources, draftResourceProblems, resourceGraphSvg, renameResource,
 } from './lib/lane-resources.js';
@@ -435,6 +435,23 @@ function syncGraphColumnChrome(graphEl = el.graph, {
   if (remount && graphEl === el.graph) layout.remountGraphCols();
 }
 
+/**
+ * Project tabs: the graph of a lane shows every repo the lane is in (main is in all of them),
+ * interleaved in one timeline. Rows from the other repos carry a repo tag.
+ */
+function laneGraphCommits(commits, lane) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project' || !lane) return commits;
+  const folder = lane.isPrimary ? null : baseName(lane.path);
+  const parts = [{ commits, tag: { name: baseName(tab.path), color: `var(--pm-c${tab.repos.indexOf(tab.path) % 6})` } }];
+  tab.repos.forEach((r, i) => {
+    const b = r !== tab.path && projectBoards.get(r);
+    const half = b && (folder ? b.lanes.find((l) => !l.isPrimary && baseName(l.path) === folder) : b.lanes[0]);
+    if (half) parts.push({ commits: b.commits || [], tag: { name: baseName(r), path: r, lanePath: half.path, color: `var(--pm-c${i % 6})` } });
+  });
+  return parts.length > 1 ? mergeRepoHistories(parts) : commits;
+}
+
 function paintBoardGraph({ laneSwitch = false } = {}) {
   if (!state.board || !el.graph) return;
   const cols = graphColumnPrefs();
@@ -458,7 +475,7 @@ function paintBoardGraph({ laneSwitch = false } = {}) {
     || parseFloat(getComputedStyle(el.graph).getPropertyValue('--graph-labels-w'))
     || 148;
   // #184: WIP row only for the selected dirty lane; others keep dirty counts in the rail.
-  const commits = (state.board.commits || []).filter((c) => !c.isWIP || c.lane === state.selectedLane);
+  const commits = laneGraphCommits((state.board.commits || []).filter((c) => !c.isWIP || c.lane === state.selectedLane), lane);
   const graphOpts = {
     commits,
     selectedLane: state.selectedLane,
@@ -3643,6 +3660,7 @@ async function fetchProjectRepos({ force = false } = {}) {
   if (!api || tab?.kind !== 'project') return;
   const missing = new Set(tab.missing || []);
   loadProjectLanes();
+  loadProjectBoards();
   const due = tab.repos.filter((r) => r !== tab.path && !missing.has(r) && !projectFetch.get(r)?.busy
     && (force || Date.now() - (projectFetch.get(r)?.at || 0) > 60_000));
   if (force && tab.path) triggerBackgroundFetch(tab.id, tab.path, nonWipSeqByTab.get(tab.id) || 0, { force: true });
@@ -3654,7 +3672,7 @@ async function fetchProjectRepos({ force = false } = {}) {
     try { error = (await api.invoke('repo.fetch', r))?.error || null; } catch (e) { error = cleanIpcError(e, 'Fetch failed'); }
     projectFetch.set(r, { busy: false, at: Date.now(), error });
   }));
-  if (projectMapOn.has(tab.id)) await loadProjectBoards();
+  await loadProjectBoards();
   if (activeTab()?.id === tab.id) paint();
 }
 
@@ -3830,7 +3848,7 @@ function bindProjectMap() {
   });
 }
 
-async function selectProjectRepo(repoPath, { lanePath = null } = {}) {
+async function selectProjectRepo(repoPath, { lanePath = null, sha = null } = {}) {
   const tab = activeTab();
   if (tab?.kind !== 'project' || !repoPath || repoPath === tab.path) return;
   const id = tab.id;
@@ -3851,6 +3869,14 @@ async function selectProjectRepo(repoPath, { lanePath = null } = {}) {
     setLoading(false);
     const want = lanePath && board.lanes.find((l) => l.path === lanePath);
     applyBoard(board, { selectLane: want ? want.index : (board.lanes[1]?.index ?? 0), tabSwitch: true });
+    loadProjectBoards();
+    if (sha) {
+      state.changes = { kind: 'commit', sha };
+      state.changesPaintKey = '';
+      state.changesTreePaintKey = '';
+      applyGraphCommitSelection(sha);
+      paint();
+    }
     triggerBackgroundFetch(id, board.root, nonWipSeqByTab.get(id) || 0, { checkOrigin: true, force: true });
   } catch {
     if (seq !== state.switchSeq) return;
@@ -16215,6 +16241,12 @@ el.graph.addEventListener('click', (e) => {
     return;
   }
   const commit = e.target.closest('[data-commit]');
+  if (commit?.dataset.repo && el.graph.contains(commit)) {
+    const lanePath = laneGraphCommits([], laneByIndex(state.selectedLane))
+      .find((c) => c.id === commit.dataset.commit)?.repoTag?.lanePath;
+    selectProjectRepo(commit.dataset.repo, { lanePath, sha: commit.dataset.commit });
+    return;
+  }
   if (commit && el.graph.contains(commit)) {
     const sha = commit.dataset.commit;
     const closing = state.changes?.kind === 'commit' && state.changes.sha === sha;
@@ -16234,6 +16266,8 @@ el.graph.addEventListener('click', (e) => {
   }
 });
 el.graph.addEventListener('contextmenu', (e) => {
+  // Branch and commit menus act on the repo the tab shows; rows from other repos open on click.
+  if (e.target.closest('[data-repo]')) { e.preventDefault(); return; }
   const tag = e.target.closest('[data-tag-name]');
   if (tag && el.graph.contains(tag)) {
     e.preventDefault();

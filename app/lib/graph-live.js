@@ -398,11 +398,11 @@ export function renderGraph(root, {
     const refsAttr = c.refs?.length ? ' data-has-refs="1"' : '';
     // Keep author tooltip on `.who` only - a title on the row steals hover from the avatar.
     // Refs: clipped pills + optional +N (hover menu of the rest).
-    parts.push(`<div class="row clickable${sel}${on}${curCls}${unpushed}"${laneStyle} role="button" tabindex="0" data-commit="${esc(c.id)}"${refsAttr}>${rowCells(cols, {
+    parts.push(`<div class="row clickable${sel}${on}${curCls}${unpushed}"${laneStyle} role="button" tabindex="0" data-commit="${esc(c.id)}"${c.repoTag?.path ? ` data-repo="${esc(c.repoTag.path)}"` : ''}${refsAttr}>${rowCells(cols, {
       labels: refs,
       graph: '',
       author: who,
-      commit: `<span class="text">${esc(c.subject)}</span>`,
+      commit: `${c.repoTag ? `<span class="repo-tag" style="--c:${c.repoTag.color}">${esc(c.repoTag.name)}</span>` : ''}<span class="text">${esc(c.subject)}</span>`,
       sha,
       when: esc(c.when),
     }, {

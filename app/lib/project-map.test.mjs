@@ -32,3 +32,15 @@ test('a lane spans the repos that hold its worktree folder, sorted by what needs
   ]);
   assert.deepEqual(lanes[1].halves.map((h) => h.repo), ['/p/app', '/p/team']);
 });
+
+test('a spanning lane graph interleaves repos newest first and keeps each repo in its own columns', async () => {
+  const { mergeRepoHistories } = await import('./project-map.js');
+  const own = [{ id: 'w', isWIP: true, lane: 0 }, { id: 'a2', at: 5, lane: 0 }, { id: 'a1', at: 1, lane: 1 }];
+  const other = [{ id: 'w2', isWIP: true, lane: 0 }, { id: 'b2', at: 9, lane: 0 }, { id: 'b1', at: 3, lane: 0 }];
+  const out = mergeRepoHistories([{ commits: own }, { commits: other, tag: { name: 'api' } }]);
+  assert.deepEqual(out.map((c) => c.id), ['w', 'b2', 'a2', 'b1', 'a1']);
+  assert.deepEqual(out.map((c) => c.lane), [0, 2, 0, 2, 1]);
+  assert.equal(out[1].repoTag.name, 'api');
+  assert.equal(out[2].repoTag, undefined);
+  assert.equal(mergeRepoHistories([{ commits: own }]), own);
+});

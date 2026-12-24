@@ -4203,8 +4203,8 @@ body.is-row-resizing * {
 /* Project map: the project tab's overview. Repos are columns; each lane sits under the repos it spans. */
 .window.app .graph[hidden], .project-map[hidden] { display: none !important; }
 .lane-head .pm-toggle { flex: none; margin: 0; }
+.window.app { --pm-c0: #8ab4ff; --pm-c1: #27a644; --pm-c2: #e879b9; --pm-c3: #f2c94c; --pm-c4: #5ec8d8; --pm-c5: #b18cf2; }
 .project-map {
-  --pm-c0: #8ab4ff; --pm-c1: #27a644; --pm-c2: #e879b9; --pm-c3: #f2c94c; --pm-c4: #5ec8d8; --pm-c5: #b18cf2;
   display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
   background: radial-gradient(circle, var(--hairline) 0.6px, transparent 0.8px) 0 0 / 18px 18px, var(--canvas);
 }
@@ -4296,3 +4296,11 @@ body.is-row-resizing * {
 .pm-note { margin-left: auto; color: var(--ink-tertiary); white-space: nowrap; }
 .pm-note.running, .pm-note.starting { color: var(--success); }
 .pm-note.failed { color: var(--danger); }
+/* A lane's graph across repos: each row says which repo it is from. */
+.window.app .graph .repo-tag {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; margin-right: 8px; padding: 0 6px 0 5px;
+  width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  height: 18px; border-radius: 4px; background: color-mix(in srgb, var(--c) 14%, transparent);
+  color: var(--c); font-size: 10.5px; font-weight: 600; line-height: 18px;
+}
+.window.app .graph .repo-tag::before { content: ''; flex: none; width: 5px; height: 5px; border-radius: 1.5px; background: var(--c); }

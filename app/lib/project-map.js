@@ -73,3 +73,33 @@ export function projectMapModel(repos, boards) {
   lanes.sort((a, b) => RANK[a.status] - RANK[b.status] || b.halves.length - a.halves.length || a.name.localeCompare(b.name));
   return { cols, lanes };
 }
+
+/**
+ * One commit list from several repos, for the graph of a lane that spans them. The first
+ * part is the repo the tab shows and keeps its uncommitted rows on top; the others add
+ * their commits only. Each repo keeps its own order and moves to graph columns right of
+ * the previous repo's, and the lists interleave newest first. A part's `tag` is copied onto
+ * its commits as `repoTag`, so rows can say where they come from.
+ */
+export function mergeRepoHistories(parts) {
+  const [own, ...rest] = parts;
+  const wip = own.commits.filter((c) => c.isWIP);
+  let offset = 0;
+  const lists = parts.map((p, i) => {
+    const list = p.commits.filter((c) => !c.isWIP);
+    const shift = offset;
+    offset += 1 + Math.max(0, ...p.commits.map((c) => c.lane || 0));
+    return i === 0 && !p.tag ? list : list.map((c) => ({ ...c, lane: c.lane + shift, repoTag: p.tag }));
+  });
+  if (!rest.length) return own.commits;
+  const out = [...wip];
+  const at = lists.map(() => 0);
+  for (;;) {
+    let pick = -1;
+    lists.forEach((l, i) => {
+      if (at[i] < l.length && (pick < 0 || (l[at[i]].at || 0) > (lists[pick][at[pick]].at || 0))) pick = i;
+    });
+    if (pick < 0) return out;
+    out.push(lists[pick][at[pick]++]);
+  }
+}
