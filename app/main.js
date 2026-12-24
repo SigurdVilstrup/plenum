@@ -88,6 +88,7 @@ import {
   orderCleanupActions,
 } from './lib/cleanup.js';
 import { protectedRowSubtitle, laneRunState, infraRunState } from './lib/protected-row.js';
+import { projectMapModel } from './lib/project-map.js';
 import {
   RESOURCE_ICONS, resourceIcon, resourcesToDraft, draftToResources, draftResourceProblems, resourceGraphSvg, renameResource,
 } from './lib/lane-resources.js';
@@ -391,6 +392,7 @@ const el = {
   body: document.getElementById('body'),
   laneHead: document.getElementById('lane-head'),
   graph: document.querySelector('.graph'),
+  projectMap: document.getElementById('project-map'),
   paletteLayer: document.getElementById('palette-layer'),
   paletteInput: document.getElementById('palette-input'),
   paletteResults: document.getElementById('palette-results'),
@@ -495,6 +497,7 @@ function paintBoardGraph({ laneSwitch = false } = {}) {
   attachOlderSentinel(rowsEl);
 }
 
+bindProjectMap();
 const layout = bindLayoutResizers({
   panel: el.panel,
   changes: el.changes,
@@ -1984,6 +1987,7 @@ function paintInner({ skipGraph = false, skipFilePane = false, laneSwitch = fals
   }
   paintPanel();
   paintHeader();
+  paintProjectMap();
   if (!skipGraph || !el.graph?.querySelector('.rows .row')) paintBoardGraph({ laneSwitch });
   followSelectedLane();
   if (state.changes) paintChanges({ skipFilePane });
@@ -3650,10 +3654,141 @@ async function fetchProjectRepos({ force = false } = {}) {
     try { error = (await api.invoke('repo.fetch', r))?.error || null; } catch (e) { error = cleanIpcError(e, 'Fetch failed'); }
     projectFetch.set(r, { busy: false, at: Date.now(), error });
   }));
+  if (projectMapOn.has(tab.id)) await loadProjectBoards();
   if (activeTab()?.id === tab.id) paint();
 }
 
-async function selectProjectRepo(repoPath) {
+const projectMapOn = new Set(); // project tab ids showing the map instead of the graph
+const projectBoards = new Map(); // member repo → board, for repos the tab is not showing
+
+function setProjectMap(on) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project' || on === projectMapOn.has(tab.id)) return;
+  if (on) {
+    projectMapOn.add(tab.id);
+    loadProjectBoards();
+  } else projectMapOn.delete(tab.id);
+  paint();
+}
+
+/** Read every other member repo's board, so the map can show its main and lanes. */
+async function loadProjectBoards() {
+  const tab = activeTab();
+  if (!api || tab?.kind !== 'project') return;
+  const missing = new Set(tab.missing || []);
+  await Promise.all(tab.repos.filter((r) => r !== tab.path && !missing.has(r)).map(async (r) => {
+    try { projectBoards.set(r, await api.invoke('board.get', r, { historyLimit: 12, tier: 'local' })); } catch { /* card says not loaded */ }
+  }));
+  if (activeTab()?.id === tab.id) paint();
+}
+
+const PM_STATUS = {
+  failed: ['Failing', 'warning-circle'], paused: ['Paused', 'git-merge'], half: ['Half merged', 'warning-circle'],
+  running: ['Running', 'play'], agent: ['Agent', 'robot'], working: ['In progress', 'pencil-simple'],
+  idle: ['Idle', ''], merged: ['Merged', 'check-circle'],
+};
+
+function pmCountsHTML(l) {
+  const bits = [];
+  if (l.ahead) bits.push(`<span title="${l.ahead} ahead of main">↑${l.ahead}</span>`);
+  if (l.behind) bits.push(`<span class="warn" title="${l.behind} behind">↓${l.behind}</span>`);
+  if (l.dirty) bits.push(`<span class="warn" title="${l.dirty} uncommitted file${l.dirty === 1 ? '' : 's'}">✎${l.dirty}</span>`);
+  return bits.length ? bits.join('') : '<span class="muted">clean</span>';
+}
+
+function pmCardHTML(c, tab, i) {
+  const st = projectRepoStatus(tab, c.path);
+  const b = c.board;
+  const current = c.path === tab.path;
+  const lanes = (b?.lanes?.length || 1) - 1;
+  const infra = b?.shared?.configured ? infraRunState(b.shared) : null;
+  const dots = c.history.slice().reverse()
+    .map((x) => `<i class="${esc(x.kind || 'human')}" title="${esc(x.subject)}"></i>`).join('');
+  const main = c.main;
+  return `<button class="pm-card${current ? ' current' : ''}${st.bad ? ' bad' : ''}" type="button" data-pm-repo="${esc(c.path)}" title="${esc(c.path)}">
+    <span class="pm-card-head"><i class="pm-dot" style="--c:var(--pm-c${i % 6})"></i><strong>${esc(c.name)}</strong>${c.path === tab.root ? '<span class="pm-tag">root</span>' : ''}${current ? '<span class="pm-tag on">open</span>' : ''}${st.text ? `<span class="pm-st${st.bad ? ' bad' : ''}" title="${esc(st.detail || st.text)}">${esc(st.text)}</span>` : ''}</span>
+    ${b ? `<span class="pm-row">${iconHTML('shield-check', 'sm')}<span class="mono">${esc(main?.branch || main?.name || 'main')}</span><span class="pm-counts mono">${pmCountsHTML(main || {})}</span><span class="pm-sub">${lanes} lane${lanes === 1 ? '' : 's'}</span></span>
+    <span class="pm-dots" aria-hidden="true">${dots}</span>
+    ${c.last ? `<span class="pm-last"><span class="mono">${esc(c.last.id.slice(0, 7))}</span><span class="pm-subj">${esc(c.last.subject)}</span><span class="pm-sub">${esc(c.last.when || '')}</span></span>` : ''}
+    ${infra ? `<span class="pm-row pm-infra ${infra}">${iconHTML('database', 'sm')}Infrastructure ${esc(RUN_STATE_LABEL[infra].toLowerCase())}</span>` : ''}`
+    : `<span class="pm-row pm-sub">${(tab.missing || []).includes(c.path) ? 'Folder not found' : 'Loading…'}</span>`}
+  </button>`;
+}
+
+function pmLaneHTML(ln, row, cols, sel) {
+  const [label, ic] = PM_STATUS[ln.status];
+  const halves = new Map(ln.halves.map((h) => [h.col, h]));
+  const ports = ln.halves.flatMap((h) => Object.values(h.lane.ports || {})).slice(0, 2);
+  const cells = [];
+  for (let i = ln.from; i <= ln.to; i++) {
+    const h = halves.get(i);
+    if (!h) { cells.push(`<span class="pm-half none">not in ${esc(cols[i].name)}</span>`); continue; }
+    const l = h.lane;
+    const rs = laneRunState(l);
+    const note = l.operation ? `${PAUSED_OP_LABEL[l.operation] || 'paused'}`
+      : l.readiness === 'safe' ? 'merged'
+        : rs && rs !== 'stopped' ? RUN_STATE_LABEL[rs].toLowerCase()
+          : l.authorship === 'agent' ? 'agent' : '';
+    cells.push(`<button class="pm-half${sel === l.path ? ' selected' : ''}" type="button" data-pm-lane="${esc(l.path)}" data-pm-in="${esc(h.repo)}" title="${esc(l.name)} in ${esc(cols[i].name)}">
+      <i class="pm-dot" style="--c:var(--pm-c${i % 6})"></i><span class="pm-counts mono">${pmCountsHTML(l)}</span>${note ? `<span class="pm-note ${esc(rs || '')}">${esc(note)}</span>` : ''}
+    </button>`);
+  }
+  const first = ln.halves[0];
+  return `<div class="pm-band s-${ln.status}" style="grid-column:${ln.from + 1} / ${ln.to + 2};grid-row:${row}">
+    <button class="pm-band-head" type="button" data-pm-lane="${esc(first.lane.path)}" data-pm-in="${esc(first.repo)}">
+      ${iconHTML('stack', 'sm')}<strong>${esc(ln.name)}</strong><span class="pm-status">${ic ? iconHTML(ic, 'sm') : ''}${label}</span>
+      ${ln.halves.length > 1 ? `<span class="pm-sub">${ln.halves.length} repos</span>` : ''}
+      ${ports.length ? `<span class="pm-sub mono">${ports.map((x) => `:${x}`).join(' ')}</span>` : ''}
+    </button>
+    <div class="pm-halves" style="grid-template-columns:repeat(${ln.to - ln.from + 1}, minmax(0, 1fr))">${cells.join('')}</div>
+  </div>`;
+}
+
+/** Project tabs: the map replaces the commit graph while it is on; the lanes panel stays. */
+function paintProjectMap() {
+  const tab = activeTab();
+  const on = tab?.kind === 'project' && projectMapOn.has(tab.id) && Boolean(state.board);
+  if (el.graph) el.graph.hidden = on;
+  if (!el.projectMap) return;
+  el.projectMap.hidden = !on;
+  if (!on) { el.projectMap.innerHTML = ''; return; }
+  const boards = Object.fromEntries(tab.repos.map((r) => [r, r === tab.path ? state.board : projectBoards.get(r)]));
+  const { cols, lanes } = projectMapModel(tab.repos, boards);
+  const sel = laneByIndex(state.selectedLane)?.path;
+  const need = lanes.filter((l) => ['failed', 'paused', 'half'].includes(l.status)).length;
+  const running = lanes.filter((l) => l.status === 'running').length;
+  const scroll = el.projectMap.querySelector('.pm-scroll')?.scrollTop || 0;
+  el.projectMap.innerHTML = `<div class="pm-bar">
+      <span><strong>${cols.length}</strong> repos</span><span><strong>${lanes.length}</strong> lane${lanes.length === 1 ? '' : 's'}</span>
+      ${running ? `<span class="ok"><strong>${running}</strong> running</span>` : ''}
+      ${need ? `<span class="bad"><strong>${need}</strong> need${need === 1 ? 's' : ''} you</span>` : ''}
+      <button class="btn" type="button" data-pm-fetch>${iconHTML('arrows-clockwise', 'sm')}Fetch all</button>
+    </div>
+    <div class="pm-scroll"><div class="pm-grid" style="--cols:${cols.length}">
+      ${cols.map((c, i) => pmCardHTML(c, tab, i)).join('')}
+      <div class="pm-label" style="grid-row:2">Lanes <span>each one sits under the repos it spans</span></div>
+      ${lanes.map((ln, i) => pmLaneHTML(ln, i + 3, cols, sel)).join('') || '<div class="pm-empty" style="grid-row:3">No lanes yet. A lane with the same folder name in several repos shows up once, across them.</div>'}
+    </div></div>`;
+  el.projectMap.querySelector('.pm-scroll').scrollTop = scroll;
+}
+
+function bindProjectMap() {
+  el.projectMap?.addEventListener('click', (e) => {
+    const tab = activeTab();
+    if (tab?.kind !== 'project') return;
+    if (e.target.closest('[data-pm-fetch]')) { fetchProjectRepos({ force: true }); return; }
+    const lane = e.target.closest('[data-pm-lane]');
+    const repo = lane?.dataset.pmIn || e.target.closest('[data-pm-repo]')?.dataset.pmRepo;
+    if (!repo || (tab.missing || []).includes(repo)) return;
+    projectMapOn.delete(tab.id);
+    if (repo !== tab.path) { selectProjectRepo(repo, { lanePath: lane?.dataset.pmLane }); return; }
+    const hit = lane && state.board.lanes.find((l) => l.path === lane.dataset.pmLane);
+    if (hit) setSelectedLane(hit.index, { reveal: true });
+    paint();
+  });
+}
+
+async function selectProjectRepo(repoPath, { lanePath = null } = {}) {
   const tab = activeTab();
   if (tab?.kind !== 'project' || !repoPath || repoPath === tab.path) return;
   const id = tab.id;
@@ -3672,7 +3807,8 @@ async function selectProjectRepo(repoPath) {
     if (seq !== state.switchSeq || state.store.activeId !== id) return;
     applyStore(res.store);
     setLoading(false);
-    applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0, tabSwitch: true });
+    const want = lanePath && board.lanes.find((l) => l.path === lanePath);
+    applyBoard(board, { selectLane: want ? want.index : (board.lanes[1]?.index ?? 0), tabSwitch: true });
     triggerBackgroundFetch(id, board.root, nonWipSeqByTab.get(id) || 0, { checkOrigin: true, force: true });
   } catch {
     if (seq !== state.switchSeq) return;
@@ -4845,7 +4981,9 @@ function headTitleHTML(l, iconName, inner, tip) {
   // After the repo crumb, the lane reads as part of a path; no lane icon.
   const bad = tab.repos.filter((r) => projectRepoStatus(tab, r).bad).length;
   const caret = iconHTML('caret-down', 'sm');
+  const mapOn = projectMapOn.has(tab.id);
   return `<div class="title crumbs">
+    <div class="file-pane-modes pm-toggle" role="group" aria-label="Project view">${[['graph', 'Graph'], ['map', 'Map']].map(([k, label]) => `<button type="button" class="file-mode-btn${(k === 'map') === mapOn ? ' on' : ''}" data-pm-view="${k}" aria-pressed="${(k === 'map') === mapOn}">${label}</button>`).join('')}</div>
     <button class="head-crumb repo-crumb" type="button" data-repo-crumb aria-haspopup="menu" aria-expanded="false" title="${esc(tab.path)}${bad ? `\n${bad} repo${bad === 1 ? '' : 's'} need${bad === 1 ? 's' : ''} a look` : ''}">
       ${iconHTML('folder-simple', 'sm')}<span class="crumb-name">${esc(baseName(tab.path))}</span>${bad ? '<i class="crumb-alert" aria-label="A repo needs a look"></i>' : ''}${caret}
     </button>
@@ -4956,6 +5094,7 @@ function paintHeader() {
   el.laneHead.innerHTML = html;
   const repoCrumb = el.laneHead.querySelector('[data-repo-crumb]');
   if (repoCrumb) bindMenuToggle(repoCrumb, openProjectRepoMenu);
+  el.laneHead.querySelectorAll('[data-pm-view]').forEach((btn) => btn.addEventListener('click', () => setProjectMap(btn.dataset.pmView === 'map')));
   el.laneHead.querySelector('.title')?.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     openLaneCtxMenu(e.clientX, e.clientY, l);

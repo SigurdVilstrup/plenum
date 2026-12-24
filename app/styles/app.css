@@ -4199,3 +4199,88 @@ body.is-row-resizing * {
 .ctx-menu .ctx-hint { flex: none; margin-left: 12px; font-size: 11px; color: var(--ink-subtle); }
 .ctx-menu .ctx-check { flex: none; width: 14px; height: 14px; margin-left: 6px; color: var(--primary); }
 .ctx-menu .ctx-menu-head { padding: 6px 8px 4px; font-size: 11px; color: var(--ink-subtle); }
+
+/* Project map: the project tab's overview. Repos are columns; each lane sits under the repos it spans. */
+.window.app .graph[hidden], .project-map[hidden] { display: none !important; }
+.lane-head .pm-toggle { flex: none; margin: 0; }
+.project-map {
+  --pm-c0: #8ab4ff; --pm-c1: #27a644; --pm-c2: #e879b9; --pm-c3: #f2c94c; --pm-c4: #5ec8d8; --pm-c5: #b18cf2;
+  display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
+  background: radial-gradient(circle, var(--hairline) 0.6px, transparent 0.8px) 0 0 / 18px 18px, var(--canvas);
+}
+.pm-bar {
+  display: flex; align-items: center; gap: 16px; flex: none; height: 40px; padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--hairline); background: var(--canvas); font-size: 12px; color: var(--ink-tertiary);
+}
+.pm-bar strong { color: var(--ink); font-weight: 600; }
+.pm-bar .ok strong { color: var(--success); }
+.pm-bar .bad strong { color: var(--danger); }
+.pm-bar .btn { margin-left: auto; }
+.pm-scroll { flex: 1; min-height: 0; overflow: auto; padding: 20px; }
+.pm-grid { display: grid; grid-template-columns: repeat(var(--cols), minmax(220px, 1fr)); gap: 10px 14px; align-items: start; }
+.pm-card, .pm-band-head, .pm-half { appearance: none; font: inherit; color: inherit; text-align: left; cursor: default; }
+.pm-card {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px;
+  border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--surface-1); grid-row: 1;
+}
+.pm-card:hover { border-color: var(--hairline-strong); }
+.pm-card.current { border-color: color-mix(in srgb, var(--primary) 60%, var(--hairline)); }
+.pm-card.bad { border-color: color-mix(in srgb, var(--danger) 55%, var(--hairline)); }
+.pm-card:focus-visible, .pm-band-head:focus-visible, .pm-half:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--primary); }
+.pm-card-head, .pm-row, .pm-last, .pm-band-head, .pm-half { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pm-card-head strong { font-size: 13px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-card .icon, .pm-band-head .icon { flex: none; width: 12px; height: 12px; color: var(--ink-tertiary); }
+.pm-tag { flex: none; padding: 0 5px; border: 1px solid var(--hairline); border-radius: 4px; font-size: 10px; line-height: 15px; color: var(--ink-tertiary); }
+.pm-tag.on { color: var(--primary-hover); border-color: color-mix(in srgb, var(--primary) 50%, transparent); }
+.pm-st { margin-left: auto; font-size: 11px; color: var(--ink-tertiary); white-space: nowrap; }
+.pm-st.bad { color: var(--danger); }
+.pm-row { font-size: 12px; color: var(--ink-muted); }
+.pm-counts { display: inline-flex; gap: 6px; font-size: 11px; color: var(--ink-muted); }
+.pm-counts .warn { color: var(--warning); }
+.pm-counts .muted, .pm-sub { color: var(--ink-tertiary); }
+.pm-sub { margin-left: auto; font-size: 11px; white-space: nowrap; }
+.pm-dots { position: relative; display: flex; justify-content: space-between; align-items: center; height: 10px; }
+.pm-dots::before { content: ''; position: absolute; inset: 50% 0 auto; height: 1px; background: var(--hairline-strong); }
+.pm-dots i { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--canvas); border: 1.5px solid var(--human); }
+.pm-dots i.agent { border-color: var(--agent); }
+.pm-dots i.assisted { border-color: var(--assisted); }
+.pm-dots i:last-child { background: var(--human); }
+.pm-last { font-size: 11px; color: var(--ink-tertiary); }
+.pm-last .mono { flex: none; }
+.pm-subj { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-muted); }
+.pm-infra { font-size: 11px; color: var(--ink-tertiary); }
+.pm-infra.running { color: var(--success); }
+.pm-infra.failed { color: var(--danger); }
+.pm-label { grid-column: 1 / -1; margin-top: 10px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-tertiary); }
+.pm-label span { margin-left: 6px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.pm-empty { grid-column: 1 / -1; font-size: 12px; color: var(--ink-tertiary); }
+.pm-band {
+  --s: var(--hairline-strong);
+  min-width: 0; border: 1px solid var(--hairline); border-left: 2px solid var(--s);
+  border-radius: var(--radius-sm); background: var(--surface-1); overflow: hidden;
+}
+.pm-band.s-failed { --s: var(--danger); }
+.pm-band.s-paused, .pm-band.s-half { --s: var(--warning); }
+.pm-band.s-running, .pm-band.s-merged { --s: var(--success); }
+.pm-band.s-agent { --s: var(--agent); }
+.pm-band.s-working { --s: var(--human); }
+.pm-band.s-merged { opacity: .7; }
+.pm-band-head { width: 100%; height: 30px; padding: 0 10px; border: 0; background: transparent; font-size: 12px; }
+.pm-band-head:hover, .pm-half:hover { background: var(--surface-2); }
+.pm-band-head strong { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-status { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--s); white-space: nowrap; }
+.pm-band.s-idle .pm-status { color: var(--ink-tertiary); }
+.pm-status .icon { color: inherit !important; width: 11px !important; height: 11px !important; }
+.pm-band-head .pm-sub + .pm-sub { margin-left: 8px; }
+.pm-halves { display: grid; border-top: 1px solid var(--hairline); }
+.pm-half { height: 28px; padding: 0 10px; border: 0; border-left: 1px dashed var(--hairline); background: transparent; font-size: 11px; }
+.pm-halves > :first-child { border-left: 0; }
+.pm-half.selected { background: var(--primary-bg); }
+.pm-half.none {
+  color: var(--ink-tertiary); font-style: italic;
+  background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--hairline) 35%, transparent) 6px 7px);
+}
+.pm-dot { flex: none; width: 6px; height: 6px; border-radius: 2px; background: var(--c); }
+.pm-note { margin-left: auto; color: var(--ink-tertiary); white-space: nowrap; }
+.pm-note.running, .pm-note.starting { color: var(--success); }
+.pm-note.failed { color: var(--danger); }

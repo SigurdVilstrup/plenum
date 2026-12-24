@@ -1,0 +1,59 @@
+import { laneRunState } from './protected-row.js';
+
+const base = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+
+// Lower sorts first: what needs you, then what runs, then what is quiet.
+const RANK = { failed: 0, paused: 1, half: 2, running: 3, agent: 4, working: 5, idle: 6, merged: 7 };
+
+/** One lane across repos: the worst state of its halves, with "half" when only some are merged. */
+function laneStatus(halves) {
+  const runs = halves.map((h) => laneRunState(h.lane));
+  if (runs.includes('failed')) return 'failed';
+  if (halves.some((h) => h.lane.operation)) return 'paused';
+  const merged = halves.filter((h) => h.lane.readiness === 'safe').length;
+  if (merged && merged < halves.length) return 'half';
+  if (runs.includes('running') || runs.includes('starting')) return 'running';
+  if (merged === halves.length) return 'merged';
+  if (halves.some((h) => h.lane.authorship === 'agent')) return 'agent';
+  if (halves.some((h) => h.lane.dirty || h.lane.ahead)) return 'working';
+  return 'idle';
+}
+
+/** Main's own commits, newest first: its first-parent chain within the loaded history. */
+function mainLine(commits, head, max = 12) {
+  const byId = new Map(commits.map((c) => [c.id, c]));
+  const out = [];
+  for (let c = byId.get(head); c && out.length < max; c = byId.get(c.parents?.[0])) out.push(c);
+  return out;
+}
+
+/**
+ * Map of a project: one column per repo, and each lane once, spanning the columns of the
+ * repos that hold its worktree folder. `boards` maps repo path → board (missing = not loaded).
+ */
+export function projectMapModel(repos, boards) {
+  const cols = repos.map((path) => {
+    const b = boards[path] || null;
+    const main = b?.lanes?.[0] || null;
+    const history = mainLine(b?.commits || [], main?.head);
+    return { path, name: base(path), board: b, main, history, last: history[0] || null };
+  });
+  const byFolder = new Map();
+  cols.forEach((c, col) => {
+    for (const lane of c.board?.lanes?.slice(1) || []) {
+      const key = base(lane.path);
+      if (!byFolder.has(key)) byFolder.set(key, []);
+      byFolder.get(key).push({ col, repo: c.path, lane });
+    }
+  });
+  const lanes = [...byFolder].map(([folder, halves]) => ({
+    folder,
+    name: halves[0].lane.branch || halves[0].lane.name,
+    halves,
+    from: halves[0].col,
+    to: halves[halves.length - 1].col,
+    status: laneStatus(halves),
+  }));
+  lanes.sort((a, b) => RANK[a.status] - RANK[b.status] || b.halves.length - a.halves.length || a.name.localeCompare(b.name));
+  return { cols, lanes };
+}
