@@ -3575,30 +3575,13 @@ function projectRepoStatus(tab, r) {
   return { text: '' };
 }
 
-/** Project tab: one button names the repo shown; click it to switch repos. */
-function projectReposHTML() {
-  const tab = activeTab();
-  if (tab?.kind !== 'project') return '';
-  const bad = tab.repos.filter((r) => projectRepoStatus(tab, r).bad).length;
-  return `<div class="section project-picker-wrap">
-    <button class="project-picker" type="button" data-project-picker aria-haspopup="menu" aria-expanded="false" title="${esc(tab.path)}">
-      <span class="project-picker-text">
-        <span class="name">${esc(baseName(tab.path))}${tab.path === tab.root ? ' <span class="pill bare">root</span>' : ''}</span>
-        <span class="sub">${esc(tab.title)} · ${tab.repos.length} repos${bad ? ` · <span class="bad">${bad} need${bad === 1 ? 's' : ''} a look</span>` : ''}</span>
-      </span>
-      ${iconHTML('caret-down', 'sm')}
-    </button>
-  </div>`;
-}
 
 function openProjectRepoMenu(anchor) {
   const tab = activeTab();
   if (tab?.kind !== 'project') return;
   const r0 = anchor.getBoundingClientRect();
-  // The button spans the panel; keep the menu inside it with the same inset as the Filter box.
-  const { menu, add, addSep } = ctxMenuAt(r0.left + 8, r0.bottom + 2);
+  const { menu, add, addSep } = ctxMenuAt(r0.left, r0.bottom + 4);
   menu.classList.add('project-menu');
-  menu.style.minWidth = menu.style.maxWidth = `${Math.round(r0.width - 16)}px`;
   const head = document.createElement('div');
   head.className = 'ctx-menu-head';
   head.textContent = `${tab.title} · ${tab.repos.length} repos`;
@@ -3629,12 +3612,7 @@ function openProjectRepoMenu(anchor) {
   addSep();
   add('Fetch all repos', () => fetchProjectRepos({ force: true }), { icon: 'arrows-clockwise' });
   attachCtxMenu(menu);
-  // Caret flips while the menu is open.
-  anchor.setAttribute('aria-expanded', 'true');
-  const done = new MutationObserver(() => {
-    if (!menu.isConnected) { anchor.setAttribute('aria-expanded', 'false'); done.disconnect(); }
-  });
-  done.observe(document.body, { childList: true });
+  trackMenuOpen(anchor, menu);
 }
 
 const projectFetch = new Map(); // member repo → { busy, at, error }
@@ -3728,7 +3706,7 @@ function paintPanel() {
   const lanesOpen = state.lanesOpen || !!q;
   const worktreesOpen = state.worktreesOpen || !!q;
   // #185: Filter first; Protected lives under Lanes for one “what’s open” map.
-  let html = projectReposHTML() + `<div class="section branch-search">
+  let html = `<div class="section branch-search">
     <label class="branch-search-box">${iconHTML('magnifying-glass', 'sm')}<input type="search" data-branch-filter value="${esc(state.branchFilter)}" placeholder="Filter" aria-label="Filter lanes, worktrees, and branches" spellcheck="false" autocomplete="off" /></label>
   </div>`;
 
@@ -4008,18 +3986,6 @@ function paintPanel() {
     state.lanesOpen = !state.lanesOpen;
     paint();
   });
-  const picker = el.panel.querySelector('[data-project-picker]');
-  if (picker) {
-    // A click on the button while its menu is open closes it (the menu's outside-click
-    // handler already removed it on mousedown), instead of opening it again.
-    let wasOpen = false;
-    picker.addEventListener('mousedown', () => { wasOpen = picker.getAttribute('aria-expanded') === 'true'; });
-    picker.addEventListener('click', (e) => {
-      if (e.detail === 0) wasOpen = picker.getAttribute('aria-expanded') === 'true'; // keyboard
-      if (wasOpen) { wasOpen = false; dismissCtxMenus(); picker.setAttribute('aria-expanded', 'false'); return; }
-      openProjectRepoMenu(e.currentTarget);
-    });
-  }
   el.panel.querySelector('[data-worktrees]')?.addEventListener('click', () => {
     state.worktreesOpen = !state.worktreesOpen;
     paint();
@@ -4870,6 +4836,86 @@ function laneRunHTML(l) {
   </div>`;
 }
 
+/**
+ * Header title. In a project tab it reads `repo ⌄ / lane ⌄`: both are menus, one
+ * for the repos of the project, one for the lanes of this repo. The project name
+ * is left out; the tab already shows it.
+ */
+function headTitleHTML(l, inner, tip) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project') return `<div class="title" title="${esc(tip)}">${inner}</div>`;
+  const bad = tab.repos.filter((r) => projectRepoStatus(tab, r).bad).length;
+  const caret = iconHTML('caret-down', 'sm');
+  return `<div class="title crumbs">
+    <button class="head-crumb repo-crumb" type="button" data-repo-crumb aria-haspopup="menu" aria-expanded="false" title="${esc(tab.path)}${bad ? `\n${bad} repo${bad === 1 ? '' : 's'} need${bad === 1 ? 's' : ''} a look` : ''}">
+      <span class="crumb-name">${esc(baseName(tab.path))}</span>${bad ? '<i class="crumb-alert" aria-label="A repo needs a look"></i>' : ''}${caret}
+    </button>
+    <span class="crumb-sep" aria-hidden="true">/</span>
+    <button class="head-crumb lane-crumb" type="button" data-lane-crumb aria-haspopup="menu" aria-expanded="false" title="${esc(tip)}">${inner}${caret}</button>
+  </div>`;
+}
+
+/**
+ * Open a menu from `btn`; a second click (or Enter) on `btn` while it is open closes it.
+ * The menu's outside-click handler has already removed it on mousedown by then.
+ */
+function bindMenuToggle(btn, open) {
+  let wasOpen = false;
+  btn.addEventListener('mousedown', () => { wasOpen = btn.getAttribute('aria-expanded') === 'true'; });
+  btn.addEventListener('click', (e) => {
+    if (e.detail === 0) wasOpen = btn.getAttribute('aria-expanded') === 'true';
+    if (wasOpen) { wasOpen = false; dismissCtxMenus(); btn.setAttribute('aria-expanded', 'false'); return; }
+    open(btn);
+  });
+}
+
+/** Flip the anchor's caret while its menu is open. */
+function trackMenuOpen(anchor, menu) {
+  anchor.setAttribute('aria-expanded', 'true');
+  const done = new MutationObserver(() => {
+    if (!menu.isConnected) { anchor.setAttribute('aria-expanded', 'false'); done.disconnect(); }
+  });
+  done.observe(document.body, { childList: true });
+}
+
+/** Lanes of the repo shown: Protected, lanes, then plain worktrees. */
+function openLaneSwitchMenu(anchor) {
+  const b = state.board;
+  if (!b) return;
+  const r0 = anchor.getBoundingClientRect();
+  const { menu, add, addSep } = ctxMenuAt(r0.left, r0.bottom + 4);
+  menu.classList.add('project-menu');
+  const row = (l, iconName) => {
+    const current = l.index === state.selectedLane;
+    add(l.name, () => { if (!current) setSelectedLane(l.index, { reveal: true }); }, { icon: iconName });
+    const btn = menu.lastElementChild;
+    if (current) {
+      btn.classList.add('current');
+      const check = icon('check');
+      check.classList.add('ctx-check');
+      btn.appendChild(check);
+    }
+    const sub = projectLaneSub(l);
+    if (sub) {
+      const hint = document.createElement('span');
+      hint.className = 'ctx-hint';
+      hint.textContent = `+${sub.split(',').length}`;
+      btn.title = sub;
+      btn.insertBefore(hint, btn.querySelector('.ctx-check'));
+    }
+  };
+  row(b.lanes[0], 'shield-check');
+  const rest = b.lanes.slice(1);
+  const lanes = b.hasManifest ? rest.filter((l) => l.prepared) : [];
+  const trees = b.hasManifest ? rest.filter((l) => !l.prepared) : rest;
+  if (lanes.length) { addSep(); lanes.forEach((l) => row(l, 'stack')); }
+  if (trees.length) { addSep(); trees.forEach((l) => row(l, 'git-branch')); }
+  addSep();
+  add('New lane…', () => openCreateLane(), { icon: 'plus' });
+  attachCtxMenu(menu);
+  trackMenuOpen(anchor, menu);
+}
+
 function paintHeader() {
   const b = state.board;
   const l = laneByIndex(state.selectedLane) || b.lanes[0];
@@ -4881,10 +4927,7 @@ function paintHeader() {
     // #138 Push-adjacent ahead/behind vs upstream remote tip, not teamRef.
     // #153 dirty pull auto-stashes — no longer block the fact row.
     html = `<div class="head-row">
-      <div class="title" title="Primary checkout · ${esc(l.displayPath || l.path)}">
-        ${iconHTML('shield-check')}
-        <h1 title="${esc(l.name)}">${esc(l.name)}</h1>
-      </div>
+      ${headTitleHTML(l, `${iconHTML('shield-check')}<h1 title="${esc(l.name)}">${esc(l.name)}</h1>`, `Primary checkout · ${l.displayPath || l.path}`)}
       <div class="facts">
         ${boardBisecting() ? `<span class="fact warn">${iconHTML('magnifying-glass', 'sm')}<strong>bisecting</strong></span>` : ''}
         ${!boardBisecting() && laneDetached(l) ? `<span class="fact warn">${iconHTML('git-branch', 'sm')}<strong>detached</strong> HEAD</span>` : ''}
@@ -4940,10 +4983,8 @@ function paintHeader() {
         : `<button class="btn" type="button" data-act="doctor">${iconHTML('gear-six', 'sm')}Lane setup</button>`)
       : '';
     html = `<div class="head-row">
-      <div class="title">
-        ${iconHTML('tree-structure')}
-        <div><h1 title="${esc(l.name)}">${esc(l.name)}</h1><div class="path" title="${esc(l.folder || l.displayPath || l.path)}">${esc(l.folder || l.displayPath || l.path)}</div></div>
-      </div>
+      ${headTitleHTML(l, `${iconHTML('tree-structure')}
+        <div><h1 title="${esc(l.name)}">${esc(l.name)}</h1>${activeTab()?.kind === 'project' ? '' : `<div class="path" title="${esc(l.folder || l.displayPath || l.path)}">${esc(l.folder || l.displayPath || l.path)}</div>`}</div>`, l.folder || l.displayPath || l.path)}
       <div class="facts">${bisectFact}${detachedFact}${merged}${subFact}${pill}</div>
       <div class="actions">
         ${openAsLane}${remove}${gitActionsHTML(l)}
@@ -4954,6 +4995,10 @@ function paintHeader() {
     </div>`;
   }
   el.laneHead.innerHTML = html;
+  const repoCrumb = el.laneHead.querySelector('[data-repo-crumb]');
+  if (repoCrumb) bindMenuToggle(repoCrumb, openProjectRepoMenu);
+  const laneCrumb = el.laneHead.querySelector('[data-lane-crumb]');
+  if (laneCrumb) bindMenuToggle(laneCrumb, openLaneSwitchMenu);
   el.laneHead.querySelector('.title')?.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     openLaneCtxMenu(e.clientX, e.clientY, l);
