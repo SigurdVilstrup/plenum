@@ -444,8 +444,9 @@ function laneGraphCommits(commits, lane) {
   if (tab?.kind !== 'project' || !lane) return commits;
   const folder = lane.isPrimary ? null : baseName(lane.path);
   const parts = [{ commits, tag: { name: baseName(tab.path), color: `var(--pm-c${tab.repos.indexOf(tab.path) % 6})` } }];
+  const shown = shownRepos(tab);
   tab.repos.forEach((r, i) => {
-    const b = r !== tab.path && projectBoards.get(r);
+    const b = r !== tab.path && shown.includes(r) && projectBoards.get(r);
     const half = b && (folder ? b.lanes.find((l) => !l.isPrimary && baseName(l.path) === folder) : b.lanes[0]);
     if (half) parts.push({ commits: b.commits || [], tag: { name: baseName(r), path: r, lanePath: half.path, color: `var(--pm-c${i % 6})` } });
   });
@@ -3623,11 +3624,24 @@ function openProjectRepoMenu(anchor) {
       hint.textContent = st.text || 'root';
       btn.appendChild(hint);
     }
-    if (current) {
-      const check = icon('check');
-      check.classList.add('ctx-check');
-      btn.appendChild(check);
-    }
+    const on = r === tab.path || projectShown.get(tab.id)?.has(r);
+    const box = document.createElement('span');
+    box.className = `ctx-show${on ? ' on' : ''}${current ? ' locked' : ''}`;
+    box.setAttribute('role', 'checkbox');
+    box.setAttribute('aria-checked', String(Boolean(on)));
+    box.title = current ? 'Open repo, always in the graph' : (on ? 'Hide from the graph' : 'Show in the graph');
+    if (on) box.appendChild(icon('check'));
+    box.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (current || btn.disabled) return;
+      toggleShownRepo(r);
+      const now = projectShown.get(tab.id)?.has(r);
+      box.classList.toggle('on', now);
+      box.setAttribute('aria-checked', String(now));
+      box.title = now ? 'Hide from the graph' : 'Show in the graph';
+      box.replaceChildren(...(now ? [icon('check')] : []));
+    });
+    btn.appendChild(box);
   }
   addSep();
   add('Fetch all repos', () => fetchProjectRepos({ force: true }), { icon: 'arrows-clockwise' });
@@ -3677,6 +3691,22 @@ async function fetchProjectRepos({ force = false } = {}) {
 }
 
 const projectMapOn = new Set(); // project tab ids showing the map instead of the graph
+const projectShown = new Map(); // project tab id → repos picked for the graph, besides the open one
+
+/** Repos the graph shows: the open one plus any picked in the repo menu, in project order. */
+function shownRepos(tab) {
+  const picked = projectShown.get(tab.id) || new Set();
+  return tab.repos.filter((r) => r === tab.path || picked.has(r));
+}
+
+function toggleShownRepo(r) {
+  const tab = activeTab();
+  if (tab?.kind !== 'project' || r === tab.path) return;
+  const picked = new Set(projectShown.get(tab.id));
+  if (picked.has(r)) picked.delete(r); else picked.add(r);
+  projectShown.set(tab.id, picked);
+  paint();
+}
 const projectBoards = new Map(); // member repo → board, for repos the tab is not showing
 
 function setProjectMap(on) {
@@ -5053,7 +5083,7 @@ function headTitleHTML(l, iconName, inner, tip) {
   return `<div class="title crumbs">
     <div class="file-pane-modes pm-toggle" role="group" aria-label="Project view">${[['graph', 'Graph'], ['map', 'Map']].map(([k, label]) => `<button type="button" class="file-mode-btn${(k === 'map') === mapOn ? ' on' : ''}" data-pm-view="${k}" aria-pressed="${(k === 'map') === mapOn}">${label}</button>`).join('')}</div>
     <button class="head-crumb repo-crumb" type="button" data-repo-crumb aria-haspopup="menu" aria-expanded="false" title="${esc(tab.path)}${bad ? `\n${bad} repo${bad === 1 ? '' : 's'} need${bad === 1 ? 's' : ''} a look` : ''}">
-      ${iconHTML('folder-simple', 'sm')}<span class="crumb-name">${esc(baseName(tab.path))}</span>${bad ? '<i class="crumb-alert" aria-label="A repo needs a look"></i>' : ''}${caret}
+      ${iconHTML('folder-simple', 'sm')}<span class="crumb-name">${esc(baseName(tab.path))}</span>${shownRepos(tab).length > 1 ? `<span class="crumb-more" title="${esc(shownRepos(tab).filter((r) => r !== tab.path).map(baseName).join(', '))} also in the graph">+${shownRepos(tab).length - 1}</span>` : ''}${bad ? '<i class="crumb-alert" aria-label="A repo needs a look"></i>' : ''}${caret}
     </button>
     <span class="crumb-sep" aria-hidden="true">/</span>
     <div class="lane-title" title="${esc(tip)}">${inner}</div>
@@ -5078,7 +5108,11 @@ function bindMenuToggle(btn, open) {
 function trackMenuOpen(anchor, menu) {
   anchor.setAttribute('aria-expanded', 'true');
   const done = new MutationObserver(() => {
-    if (!menu.isConnected) { anchor.setAttribute('aria-expanded', 'false'); done.disconnect(); }
+    if (!menu.isConnected) {
+      anchor.setAttribute('aria-expanded', 'false');
+      if (anchor.matches('[data-repo-crumb]')) el.laneHead.querySelector('[data-repo-crumb]')?.setAttribute('aria-expanded', 'false');
+      done.disconnect();
+    }
   });
   done.observe(document.body, { childList: true });
 }
@@ -5162,6 +5196,8 @@ function paintHeader() {
   el.laneHead.innerHTML = html;
   const repoCrumb = el.laneHead.querySelector('[data-repo-crumb]');
   if (repoCrumb) bindMenuToggle(repoCrumb, openProjectRepoMenu);
+  // Ticking a repo in the open menu repaints the header; keep the new crumb marked open.
+  if (repoCrumb && document.querySelector('.ctx-menu.project-menu')) repoCrumb.setAttribute('aria-expanded', 'true');
   el.laneHead.querySelectorAll('[data-pm-view]').forEach((btn) => btn.addEventListener('click', () => setProjectMap(btn.dataset.pmView === 'map')));
   el.laneHead.querySelector('.title')?.addEventListener('contextmenu', (e) => {
     e.preventDefault();
