@@ -3677,7 +3677,7 @@ async function loadProjectBoards() {
   if (!api || tab?.kind !== 'project') return;
   const missing = new Set(tab.missing || []);
   await Promise.all(tab.repos.filter((r) => r !== tab.path && !missing.has(r)).map(async (r) => {
-    try { projectBoards.set(r, await api.invoke('board.get', r, { historyLimit: 12, tier: 'local' })); } catch { /* card says not loaded */ }
+    try { projectBoards.set(r, await api.invoke('board.get', r, { historyLimit: 40, tier: 'local' })); } catch { /* card says not loaded */ }
   }));
   if (activeTab()?.id === tab.id) paint();
 }
@@ -3696,19 +3696,61 @@ function pmCountsHTML(l) {
   return bits.length ? bits.join('') : '<span class="muted">clean</span>';
 }
 
+/** A lane's tone on the map: what it is doing right now. */
+function pmTone(l) {
+  const rs = laneRunState(l);
+  if (rs === 'failed') return 'failed';
+  if (l.operation) return 'paused';
+  if (rs === 'running' || rs === 'starting') return 'running';
+  if (l.readiness === 'safe') return 'merged';
+  if (l.authorship === 'agent') return 'agent';
+  return 'working';
+}
+
+/**
+ * Small git graph for a repo card: main along the bottom, oldest on the left, and each lane
+ * branching up from the commit it forked from, ending at its tip on the right.
+ */
+function pmGraphSVG(c) {
+  const W = 280; const G = 11; const PAD = 6;
+  const main = c.history.slice().reverse(); // oldest first
+  const forks = c.forks.slice(0, 4);
+  const H = 10 + (forks.length + 1) * G;
+  const y0 = H - 6;
+  const n = Math.max(main.length, 2);
+  const x = (i) => PAD + (i * (W - PAD * 2 - 64)) / (n - 1); // leave room for lane commits and tips at the right
+  const tipX = W - PAD;
+  let out = `<line class="pm-g-main" x1="${PAD}" y1="${y0}" x2="${x(main.length - 1)}" y2="${y0}"/>`;
+  forks.forEach((f, k) => {
+    const y = y0 - (k + 1) * G;
+    const fx = f.at < 0 ? PAD : x(main.length - 1 - f.at);
+    const tone = pmTone(f.lane);
+    const sx = fx + 10;
+    const own = Math.min(f.own, 4);
+    let dots = '';
+    for (let j = 1; j < own; j++) dots += `<circle class="pm-g-c" cx="${sx + ((tipX - sx) * j) / own}" cy="${y}" r="2.2"/>`;
+    out += `<g class="pm-g-lane t-${tone}"><title>${esc(f.lane.name)}${f.own ? ` · ${f.own} commit${f.own === 1 ? '' : 's'}` : ''}${f.lane.dirty ? ` · ${f.lane.dirty} uncommitted` : ''}</title>
+      <path d="M${fx} ${y0} C${fx} ${y} ${fx} ${y} ${sx} ${y} L${tipX} ${y}"/>${dots}
+      <circle class="pm-g-tip${f.lane.dirty ? ' dirty' : ''}" cx="${tipX}" cy="${y}" r="3.4"/></g>`;
+  });
+  main.forEach((m, i) => {
+    out += `<circle class="pm-g-c${i === main.length - 1 ? ' head' : ''} k-${esc(m.kind || 'human')}" cx="${x(i)}" cy="${y0}" r="${i === main.length - 1 ? 3.4 : 2.6}"><title>${esc(m.id.slice(0, 7))} ${esc(m.subject)}</title></circle>`;
+  });
+  const more = c.forks.length - forks.length;
+  return `<span class="pm-graph"><svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(c.name)}: main and ${c.forks.length} lane${c.forks.length === 1 ? '' : 's'}">${out}</svg>${more > 0 ? `<span class="pm-sub">+${more} more</span>` : ''}</span>`;
+}
+
 function pmCardHTML(c, tab, i) {
   const st = projectRepoStatus(tab, c.path);
   const b = c.board;
   const current = c.path === tab.path;
   const lanes = (b?.lanes?.length || 1) - 1;
   const infra = b?.shared?.configured ? infraRunState(b.shared) : null;
-  const dots = c.history.slice().reverse()
-    .map((x) => `<i class="${esc(x.kind || 'human')}" title="${esc(x.subject)}"></i>`).join('');
   const main = c.main;
   return `<button class="pm-card${current ? ' current' : ''}${st.bad ? ' bad' : ''}" type="button" data-pm-repo="${esc(c.path)}" title="${esc(c.path)}">
     <span class="pm-card-head"><i class="pm-dot" style="--c:var(--pm-c${i % 6})"></i><strong>${esc(c.name)}</strong>${c.path === tab.root ? '<span class="pm-tag">root</span>' : ''}${current ? '<span class="pm-tag on">open</span>' : ''}${st.text ? `<span class="pm-st${st.bad ? ' bad' : ''}" title="${esc(st.detail || st.text)}">${esc(st.text)}</span>` : ''}</span>
     ${b ? `<span class="pm-row">${iconHTML('shield-check', 'sm')}<span class="mono">${esc(main?.branch || main?.name || 'main')}</span><span class="pm-counts mono">${pmCountsHTML(main || {})}</span><span class="pm-sub">${lanes} lane${lanes === 1 ? '' : 's'}</span></span>
-    <span class="pm-dots" aria-hidden="true">${dots}</span>
+    ${pmGraphSVG(c)}
     ${c.last ? `<span class="pm-last"><span class="mono">${esc(c.last.id.slice(0, 7))}</span><span class="pm-subj">${esc(c.last.subject)}</span><span class="pm-sub">${esc(c.last.when || '')}</span></span>` : ''}
     ${infra ? `<span class="pm-row pm-infra ${infra}">${iconHTML('database', 'sm')}Infrastructure ${esc(RUN_STATE_LABEL[infra].toLowerCase())}</span>` : ''}`
     : `<span class="pm-row pm-sub">${(tab.missing || []).includes(c.path) ? 'Folder not found' : 'Loading…'}</span>`}

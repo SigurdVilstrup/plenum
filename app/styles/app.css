@@ -4239,12 +4239,24 @@ body.is-row-resizing * {
 .pm-counts .warn { color: var(--warning); }
 .pm-counts .muted, .pm-sub { color: var(--ink-tertiary); }
 .pm-sub { margin-left: auto; font-size: 11px; white-space: nowrap; }
-.pm-dots { position: relative; display: flex; justify-content: space-between; align-items: center; height: 10px; }
-.pm-dots::before { content: ''; position: absolute; inset: 50% 0 auto; height: 1px; background: var(--hairline-strong); }
-.pm-dots i { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--canvas); border: 1.5px solid var(--human); }
-.pm-dots i.agent { border-color: var(--agent); }
-.pm-dots i.assisted { border-color: var(--assisted); }
-.pm-dots i:last-child { background: var(--human); }
+.pm-graph { display: flex; flex-direction: column; gap: 2px; }
+.pm-graph svg { display: block; overflow: visible; }
+.pm-graph .pm-sub { margin-left: 0; align-self: flex-end; }
+.pm-g-main { stroke: var(--human); stroke-width: 1.5; }
+.pm-g-c { fill: var(--surface-1); stroke: var(--human); stroke-width: 1.5; }
+.pm-g-c.k-agent { stroke: var(--agent); }
+.pm-g-c.k-assisted { stroke: var(--assisted); }
+.pm-g-c.head { fill: var(--human); }
+.pm-g-lane { --t: var(--primary-hover); }
+.pm-g-lane.t-running, .pm-g-lane.t-merged { --t: var(--success); }
+.pm-g-lane.t-failed { --t: var(--danger); }
+.pm-g-lane.t-paused { --t: var(--warning); }
+.pm-g-lane.t-agent { --t: var(--agent); }
+.pm-g-lane.t-merged { opacity: .55; }
+.pm-g-lane path { fill: none; stroke: var(--t); stroke-width: 1.5; }
+.pm-g-lane .pm-g-c { stroke: var(--t); }
+.pm-g-tip { fill: var(--t); }
+.pm-g-tip.dirty { fill: var(--surface-1); stroke: var(--t); stroke-width: 1.5; stroke-dasharray: 2 1.5; }
 .pm-last { font-size: 11px; color: var(--ink-tertiary); }
 .pm-last .mono { flex: none; }
 .pm-subj { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-muted); }

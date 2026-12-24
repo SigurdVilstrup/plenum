@@ -28,6 +28,22 @@ function mainLine(commits, head, max = 12) {
 }
 
 /**
+ * Where each lane leaves main, for the card's small graph: `at` is the index in `history`
+ * (newest first) of the commit it forked from, -1 when that is older than the loaded history;
+ * `own` is how many of the lane's commits sit on top of it.
+ */
+function laneForks(b, history) {
+  const onMain = new Map(history.map((c, i) => [c.id, i]));
+  const byId = new Map((b?.commits || []).map((c) => [c.id, c]));
+  return (b?.lanes?.slice(1) || []).map((lane) => {
+    let own = 0;
+    let c = byId.get(lane.head);
+    while (c && !onMain.has(c.id)) { own++; c = byId.get(c.parents?.[0]); }
+    return { lane, at: c ? onMain.get(c.id) : -1, own: c ? own : Math.max(own, lane.ahead || 0) };
+  });
+}
+
+/**
  * Map of a project: one column per repo, and each lane once, spanning the columns of the
  * repos that hold its worktree folder. `boards` maps repo path → board (missing = not loaded).
  */
@@ -36,7 +52,7 @@ export function projectMapModel(repos, boards) {
     const b = boards[path] || null;
     const main = b?.lanes?.[0] || null;
     const history = mainLine(b?.commits || [], main?.head);
-    return { path, name: base(path), board: b, main, history, last: history[0] || null };
+    return { path, name: base(path), board: b, main, history, last: history[0] || null, forks: laneForks(b, history) };
   });
   const byFolder = new Map();
   cols.forEach((c, col) => {

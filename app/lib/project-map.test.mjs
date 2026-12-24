@@ -5,7 +5,7 @@ import { projectMapModel } from './project-map.js';
 const lane = (path, extra = {}) => ({ path, name: extra.branch || path, branch: extra.branch, readiness: 'unmerged', ...extra });
 const board = (root, lanes) => ({
   lanes: [lane(root, { readiness: 'protected', head: 'abc' }), ...lanes],
-  commits: [{ id: 'wip', isWIP: true }, { id: 'lane1', parents: ['abc'] }, { id: 'abc', parents: ['old'] }, { id: 'old', parents: [] }],
+  commits: [{ id: 'wip', isWIP: true }, { id: 'lane1', parents: ['abc'] }, { id: 'abc', parents: ['old'] }, { id: 'old', parents: [] }, { id: 'side', parents: ['old'] }],
 });
 
 test('a lane spans the repos that hold its worktree folder, sorted by what needs you', () => {
@@ -22,6 +22,9 @@ test('a lane spans the repos that hold its worktree folder, sorted by what needs
   assert.equal(cols[0].last.id, 'abc');
   assert.deepEqual(cols[0].history.map((c) => c.id), ['abc', 'old']);
   assert.equal(cols[1].board, null);
+  // tidy has no commits of its own (head unknown here); give one a real fork point.
+  const forks = projectMapModel(['/p/x'], { '/p/x': board('/p/x', [lane('/p/x/.worktrees/a', { head: 'lane1' }), lane('/p/x/.worktrees/b', { head: 'side' })]) }).cols[0].forks;
+  assert.deepEqual(forks.map((f) => [f.at, f.own]), [[0, 1], [1, 1]]);
   assert.deepEqual(lanes.map((l) => [l.folder, l.status, l.from, l.to]), [
     ['boom', 'failed', 2, 2],
     ['invites', 'half', 0, 2],
