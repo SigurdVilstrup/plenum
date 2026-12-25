@@ -4167,7 +4167,7 @@ body.is-row-resizing * {
 .modal.team-signin > p.team-signin-links { margin: 16px 0 0; font-size: 12px; color: var(--ink-tertiary); }
 
 /* Project tab: the header reads `Graph|Map  lane  [repo chips]`; a chip picks the repo the lane's actions use. */
-.lane-head .title.crumbs { gap: 12px; max-width: min(70%, 640px); overflow: visible; }
+.lane-head .title.crumbs { gap: 12px; max-width: min(70%, 640px); overflow: visible; margin: 0; }
 .lane-head .lane-title { color: var(--ink); display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; flex: 0 1 auto; }
 .lane-head .lane-title > div { min-width: 0; overflow: hidden; }
 .half-chips { display: flex; gap: 4px; flex: none; }
