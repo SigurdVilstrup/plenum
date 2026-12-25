@@ -3843,7 +3843,11 @@ async function selectProjectRepo(repoPath, { lanePath = null, sha = null } = {})
   if (state.cleanup.open) closeCleanup({ repaint: false });
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
   dropWarm(id);
+  // The repo being left stays loaded, so switching back is instant too.
+  if (state.board?.root === tab.path) projectBoards.set(tab.path, state.board);
+  const cached = projectBoards.get(repoPath);
   resetViewChrome({ preserveDom: true });
+  if (cached) return showProjectRepo(id, seq, tab.path, repoPath, cached, { lanePath, sha });
   setLoading(true, 'Opening repository…', repoPath, { soft: true });
   try {
     const [res, board] = await Promise.all([
@@ -3869,6 +3873,43 @@ async function selectProjectRepo(repoPath, { lanePath = null, sha = null } = {})
     setLoading(false);
     paint();
   }
+}
+
+/**
+ * Switch a project tab to a member repo it already loaded in the background: paint that board at
+ * once instead of a loading screen, then load the full history over it.
+ */
+async function showProjectRepo(id, seq, fromPath, repoPath, cached, { lanePath, sha }) {
+  const setPath = (p) => { state.store = { ...state.store, tabs: state.store.tabs.map((t) => (t.id === id ? { ...t, path: p } : t)) }; };
+  setPath(repoPath);
+  const limit = state.historyLimit || 120; // read before the cached board's shorter limit replaces it
+  const want = lanePath && (cached.lanes.find((l) => l.path === lanePath) || (lanePath === repoPath ? cached.lanes[0] : null));
+  applyBoard(cached, { selectLane: want ? want.index : (cached.lanes[1]?.index ?? 0), tabSwitch: true });
+  if (sha) {
+    state.changes = { kind: 'commit', sha };
+    state.changesPaintKey = '';
+    state.changesTreePaintKey = '';
+    applyGraphCommitSelection(sha);
+    paint();
+  }
+  const full = invoke('board.get', repoPath, { historyLimit: limit, tier: 'local' }).catch(() => null);
+  try {
+    const res = await invoke('tabs.selectRepo', id, repoPath);
+    if (seq !== state.switchSeq || state.store.activeId !== id) return;
+    applyStore(res.store);
+  } catch {
+    // The switch didn't take: go back to the repo the tab really is on.
+    if (seq !== state.switchSeq || state.store.activeId !== id) return;
+    setPath(fromPath);
+    const back = projectBoards.get(fromPath);
+    if (back) applyBoard(back, { tabSwitch: true });
+    return;
+  }
+  loadProjectBoards();
+  const board = await full;
+  if (seq !== state.switchSeq || state.store.activeId !== id) return;
+  settleBoard(id, repoPath, board, { forcePaint: true });
+  triggerBackgroundFetch(id, repoPath, nonWipSeqByTab.get(id) || 0, { checkOrigin: true, force: true });
 }
 
 /** A lane row for a repo the tab is not showing; clicking it opens that repo on the lane. */
