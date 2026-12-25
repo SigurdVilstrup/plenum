@@ -32,13 +32,13 @@ function write(data) {
 /** Attach a displayable favicon URL (data: or file:) without persisting file URLs. */
 function hydrateTab(tab) {
   // A project lists member repos whose folder is gone, so the sidebar can say so.
-  if (isProject(tab)) return { ...tab, missing: tab.repos.filter((r) => !fs.existsSync(r)) };
-  if (tab.favicon && String(tab.favicon).startsWith('data:')) return tab;
+  const out = isProject(tab) ? { ...tab, missing: tab.repos.filter((r) => !fs.existsSync(r)) } : tab;
+  if (tab.favicon && String(tab.favicon).startsWith('data:')) return out;
   if (tab.faviconRel) {
-    const fileUrl = repoImageFileUrl(tab.path, tab.faviconRel);
-    if (fileUrl) return { ...tab, favicon: fileUrl };
+    const fileUrl = repoImageFileUrl(tabHome(tab), tab.faviconRel);
+    if (fileUrl) return { ...out, favicon: fileUrl };
   }
-  return tab;
+  return out;
 }
 
 function hydrate(data) {
@@ -68,6 +68,11 @@ export function openRoots() {
     for (const r of t.repos || []) out.add(r);
   }
   return [...out];
+}
+
+/** Folders a tab may show images from: every open repo plus each project's own folder. */
+export function imageRoots() {
+  return [...new Set([...openRoots(), ...read().tabs.map(tabHome)])];
 }
 
 /** Recent repos and projects that still exist on disk and are not open in a tab. */
@@ -223,7 +228,7 @@ export function listTabImages(id) {
   const data = read();
   const tab = data.tabs.find((t) => t.id === id);
   if (!tab) throw new Error('Tab not found.');
-  return listRepoImages(tab.path);
+  return listRepoImages(tabHome(tab));
 }
 
 /** Set a custom image (repo-relative path) as the tab glyph. */
@@ -231,7 +236,7 @@ export function setTabImage(id, relPath) {
   const data = read();
   const tab = data.tabs.find((t) => t.id === id);
   if (!tab) throw new Error('Tab not found.');
-  const fileUrl = repoImageFileUrl(tab.path, relPath);
+  const fileUrl = repoImageFileUrl(tabHome(tab), relPath);
   if (!fileUrl) throw new Error('No image found (PNG, JPEG, or SVG under the repo).');
   tab.iconManual = true;
   tab.favicon = null;
@@ -313,7 +318,7 @@ export function restoreTab(snap, index) {
   if (i >= 0 ? data.tabs[i].path !== tab.path : !fs.existsSync(path.join(tab.path, '.git'))) throw new Error('Tab can’t be restored.');
   if (tab.faviconRel) {
     tab.faviconRel = String(tab.faviconRel).replace(/\\/g, '/').replace(/^[/\\]+/, '');
-    if (!repoImageFileUrl(tab.path, tab.faviconRel)) tab.faviconRel = null;
+    if (!repoImageFileUrl(tabHome(tab), tab.faviconRel)) tab.faviconRel = null;
   }
   if (i >= 0) data.tabs[i] = tab;
   else if (data.tabs.some((t) => tabHome(t) === tabHome(tab) && isProject(t) === isProject(tab))) throw new Error('That repository is already open.');

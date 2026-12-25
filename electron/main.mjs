@@ -230,7 +230,7 @@ app.whenReady().then(async () => {
     try {
       const abs = new URL(request.url).searchParams.get('p');
       if (!abs || !path.isAbsolute(abs)) return new Response('Bad path', { status: 400 });
-      const roots = tabs.openRoots();
+      const roots = tabs.imageRoots();
       if (!isPathUnderRepos(abs, roots)) return new Response('Forbidden', { status: 403 });
       return net.fetch(pathToFileURL(abs).href);
     } catch {
