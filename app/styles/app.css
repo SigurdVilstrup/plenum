@@ -4158,6 +4158,16 @@ body.is-row-resizing * {
 .settings-body .team-foot { color: var(--ink-muted); margin: 10px 0 0; }
 .settings-body .team-foot { color: var(--ink-tertiary); font-size: 12px; margin-top: 16px; }
 .settings-body .team-panel { margin-top: 4px; }
+.settings-body .team-panel[data-team-section="vault"] > .skills { display: none; }
+.settings-body .team-panel[data-team-section="skills"] { margin-top: 0; }
+.settings-body .team-panel[data-team-section="skills"] > .skills { margin: 0; }
+.settings-body .team-panel[data-team-section="skills"] > :not(.skills):not(dialog) { display: none; }
+.settings-body .team-panel[data-team-section="skills"] .skills-title {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
 
 /* Plenum Team sign-in: a centred card over the window, opened from the account button. */
 .sheet-layer.open:has(.team-signin) { align-items: center; padding-bottom: 80px; }

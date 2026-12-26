@@ -100,8 +100,8 @@ Icons a lane resource can pick in `lane.yaml` (`RESOURCE_ICONS`). Fact marks, no
 | `package` | Packaged workloads |
 | `queue` | Queues, brokers |
 | `lightning` | Caches, event streams |
-| `lock-key` | Secrets, vaults (also used for Settings → Secrets nav) |
-| `users-three` | Vault & skills (Settings → Personal) |
+| `lock-key` | Secrets, vaults (also used for Settings → Secrets and Settings → Vault) |
+| `users-three` | Shared / team features |
 
 All icons added for resources and usage were vendored from `@phosphor-icons/core` 2.1.1 Regular (`assets/regular/<name>.svg`), paths unchanged; no substitutions. Each is added to both `app/icons.svg` and the inline copy in `app/lib/icons.js` that the renderer actually injects (`app/lib/icons.test.mjs` checks both).
 
@@ -170,7 +170,7 @@ All icons added for resources and usage were vendored from `@phosphor-icons/core
 | Meaning | Icon |
 | --- | --- |
 | Agent / tool fallback | `robot` |
-| Hall of fame / sparkle awards | `sparkle` (and award-specific marks in stats) |
+| Hall of fame / sparkle awards, Skills (Settings → Personal) | `sparkle` (and award-specific marks in stats) |
 
 ## Do not
 

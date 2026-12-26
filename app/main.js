@@ -210,7 +210,7 @@ const state = {
   identity: null,
   accounts: null,
   secrets: { root: null, loading: false, data: null, error: null, editingKey: null },
-  /** Plenum account: sign-in form + loaded Vault & skills module status. */
+  /** Plenum account: sign-in form + loaded Vault and Skills module status. */
   team: { status: null, email: '', code: '', codeSent: false, busy: false, error: '', resendAt: 0 },
   repoBoards: new Map(),
   repoBoardErrors: new Map(),
@@ -10411,10 +10411,14 @@ const SETTINGS_GROUPS = [
     ['resources', 'gauge', 'Resources'],
     ['statistics', 'git-commit', 'Statistics'],
   ] },
-  // Shown only once Vault & skills has loaded for the signed-in account.
-  { id: 'personal', label: 'Personal', items: [['team', 'users-three', 'Vault &amp; skills']] },
+  // Shown only once Vault and Skills have loaded for the signed-in account.
+  { id: 'personal', label: 'Personal', items: [
+    ['vault', 'lock-key', 'Vault'],
+    ['skills', 'sparkle', 'Skills'],
+  ] },
 ];
 const PROJECT_PAGES = new Set(['repositories', 'lane', 'secrets', 'resources', 'statistics', 'setup']);
+const TEAM_PAGES = new Set(['vault', 'skills']);
 
 const optionGroup = (key, options, cur, { num = false, label = key } = {}) =>
   `<div class="option-row" role="group" aria-label="${esc(label)}" data-pref="${key}"${num ? ' data-num' : ''}>${options.map(([v, text]) =>
@@ -10727,7 +10731,8 @@ const SETTINGS_PAGES = {
   lane: () => lanePageHTML(),
   secrets: () => secretsPageHTML(),
   account: () => accountPageHTML(),
-  team: () => teamPageHTML(),
+  vault: () => vaultPageHTML(),
+  skills: () => skillsPageHTML(),
   resources: () => resourcesPageHTML(),
   setup: () => setupWizardHTML(),
   statistics: () => statsPageHTML(),
@@ -13149,7 +13154,7 @@ async function loadTeam() {
   const { page } = state.settings;
   // Account pages show the status itself; elsewhere only the sidebar changes, so typing isn't interrupted.
   if (teamNavSig(state.team.status) === before) return;
-  if (page === 'team' || page === 'account') renderSettings();
+  if (TEAM_PAGES.has(page) || page === 'account') renderSettings();
   else renderSettingsNav();
 }
 
@@ -13180,21 +13185,32 @@ function accountPageHTML() {
     const msg = st.error?.message || note || 'Vault & skills aren’t available for this account yet.';
     return `${head}<div class="list">${who}${settingsRow('warning-circle', 'Not loaded', '', esc(msg), '<button class="btn" type="button" data-team-retry>Retry</button>')}</div>`;
   }
-  return `${head}<div class="list">${who}${settingsRow('users-three', 'Vault &amp; skills', '', 'Secrets and skills on every Mac, end-to-end encrypted.', '<button class="btn" type="button" data-page-link="team">Open</button>')}</div>
+  return `${head}<div class="list">${who}${settingsRow('lock-key', 'Vault', '', 'Secrets on every Mac, end-to-end encrypted.', '<button class="btn" type="button" data-page-link="vault">Open</button>')}${settingsRow('sparkle', 'Skills', '', 'Your agent skills on every Mac.', '<button class="btn" type="button" data-page-link="skills">Open</button>')}</div>
     ${note ? `<p class="team-note">${esc(note)}</p>` : ''}
     <p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>`;
 }
 
-/** Settings → Vault & skills: the signed, downloaded module's panel. Falls back to Account when not loaded. */
-function teamPageHTML() {
+/** Settings → Vault / Skills: the signed, downloaded module's panels. Fall back to Account when not loaded. */
+function vaultPageHTML() {
   if (!teamLoaded()) return accountPageHTML();
   const st = state.team.status;
   const note = st.offline
     ? (st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : '')
     : '';
-  return `<h1>Vault &amp; skills</h1><p class="lede">Your secrets and skills on every Mac, end-to-end encrypted.</p>
+  return `<h1>Vault</h1><p class="lede">Your secrets on every Mac, end-to-end encrypted.</p>
     ${note || st.error ? `<p class="team-note">${esc(st.error?.message || note)}</p>` : ''}
-    <div class="team-panel" data-team-panel></div>
+    <div class="team-panel" data-team-panel="vault"></div>
+    <p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>`;
+}
+
+function skillsPageHTML() {
+  if (!teamLoaded()) return accountPageHTML();
+  const st = state.team.status;
+  const note = st.offline
+    ? (st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : '')
+    : '';
+  return `<div class="team-panel" data-team-panel="skills"></div>
+    ${note || st.error ? `<p class="team-note">${esc(st.error?.message || note)}</p>` : ''}
     <p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>`;
 }
 
@@ -13346,14 +13362,17 @@ function bindTeam(root) {
   });
   const slot = root.querySelector('[data-team-panel]');
   if (slot) {
+    const section = slot.dataset.teamPanel || 'vault';
     const key = `${t.status?.userId || t.status?.email || ''}:${t.status?.version || ''}`;
     if (teamPanelEl && teamMountedKey === key) {
+      teamPanelEl.dataset.teamSection = section;
       slot.replaceWith(teamPanelEl);
     } else {
       if (teamMountedKey && teamMountedKey !== key) teamRendererMod = null;
       const panel = document.createElement('div');
       panel.className = 'team-panel';
-      panel.dataset.teamPanel = '';
+      panel.dataset.teamPanel = section;
+      panel.dataset.teamSection = section;
       slot.replaceWith(panel);
       teamPanelEl = panel;
       teamMountedKey = key;
@@ -13381,6 +13400,7 @@ async function mountTeamPanel(panel, version) {
     const url = `plenum-mod://module/renderer.js${q}`;
     teamRendererMod ??= await import(/* @vite-ignore */ url);
     await teamRendererMod.mount(panel, {
+      get section() { return panel.dataset.teamSection || null; },
       call: (method, args) => invoke('team.call', { method, args }),
       iconHTML, esc, toast, confirmSheet,
       saveFile: (name, text) => {
@@ -13395,7 +13415,9 @@ async function mountTeamPanel(panel, version) {
   } catch (err) {
     console.error('Plenum Team panel:', err);
     if (teamPanelEl === panel) { teamPanelEl = null; teamMountedKey = null; }
-    panel.innerHTML = `<div class="list">${settingsRow('warning-circle', 'Panel failed to open', '', 'Vault & skills is loaded but its settings couldn’t be shown.', '')}</div>`;
+    const isSkills = panel.dataset.teamSection === 'skills';
+    const label = isSkills ? 'Skills' : 'Vault';
+    panel.innerHTML = `${isSkills ? '<h1>Skills</h1>' : ''}<div class="list">${settingsRow('warning-circle', 'Panel failed to open', '', `${label} is loaded but its settings couldn’t be shown.`, '')}</div>`;
   }
 }
 
@@ -13463,7 +13485,7 @@ function secretsPageHTML() {
   const b = state.repoBoards.get(t.path);
   const s = state.secrets;
   const activeRoot = activeLaneRoot();
-  const head = `<h1>Secrets</h1><p class="lede">Env values for this project’s lanes, injected when a lane Starts, Tests or runs a command for an agent. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — ${(s.data?.syncedKeys || []).length ? 'values stay encrypted on this Mac and in your vault' : 'values stay encrypted on this machine'}.${teamLoaded() ? ' Your other Macs get them through <button class="linkbtn" type="button" data-page-link="team">Vault &amp; skills</button>.' : ''} Agents use them by name and see <span class="mono">[secret:NAME]</span> in what Plenum returns.</p>`;
+  const head = `<h1>Secrets</h1><p class="lede">Env values for this project’s lanes, injected when a lane Starts, Tests or runs a command for an agent. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — ${(s.data?.syncedKeys || []).length ? 'values stay encrypted on this Mac and in your vault' : 'values stay encrypted on this machine'}.${teamLoaded() ? ' Your other Macs get them through <button class="linkbtn" type="button" data-page-link="vault">Vault</button>.' : ''} Agents use them by name and see <span class="mono">[secret:NAME]</span> in what Plenum returns.</p>`;
   const repoHead = (summary = '') =>
     `<div class="group-head lane-env-head"><div>${esc(t.title)}<small class="mono">${esc(b?.displayRoot || activeRoot || t.path)}</small></div>${summary}</div>`;
   if ((s.loading && !s.data) || (activeRoot && s.root !== activeRoot)) {
@@ -14639,9 +14661,10 @@ async function applyCleanupSelection(selected) {
 }
 
 function openSettings(page = state.settings.page, opts = {}) {
-  // Graph columns live on Appearance now; keep the old id working for the palette.
+  // Graph columns live on Appearance now; keep old ids working for links and the palette.
   const scrollTo = page === 'graph' ? '[data-graph-columns]' : null;
   if (page === 'graph') page = 'appearance';
+  if (page === 'team') page = 'vault';
   activeTabEditCancel?.();
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
   if (state.cleanup.open) closeCleanup({ repaint: false });
@@ -14779,8 +14802,8 @@ function renderSettingsNav() {
 }
 
 function renderSettings() {
-  // Vault & skills is only in the sidebar while loaded; after sign-out, land on Account instead.
-  if (state.settings.page === 'team' && state.team.status && !teamLoaded()) state.settings.page = 'account';
+  // Vault and Skills are only in the sidebar while loaded; after sign-out, land on Account instead.
+  if (TEAM_PAGES.has(state.settings.page) && state.team.status && !teamLoaded()) state.settings.page = 'account';
   const { page } = state.settings;
   closeSelectMenus();
   el.settingsBody.className = `settings-body${page === 'setup' ? ' setup' : page === 'lane' ? ' setup lane' : page === 'resources' ? ' resources' : ''}`;
@@ -14793,7 +14816,7 @@ function renderSettings() {
   }
   if (page === 'accounts') { bindIdentity(el.settingsBody); bindAccounts(el.settingsBody); }
   if (page === 'secrets') bindSecrets(el.settingsBody);
-  if (page === 'team' || page === 'account') bindTeam(el.settingsBody);
+  if (TEAM_PAGES.has(page) || page === 'account') bindTeam(el.settingsBody);
   if (page === 'repositories') bindRepos(el.settingsBody);
   if (page === 'lane') bindLane(el.settingsBody);
   if (page === 'resources') bindResources(el.settingsBody);
@@ -14879,6 +14902,8 @@ function paletteCommands() {
     { id: 'resources', label: 'Resources: memory, CPU, uptime', run: () => openSettings('resources'), when: !!state.board, match: ['usage', 'memory', 'cpu', 'uptime', 'budget'] },
     { id: 'graph-cols', label: 'Graph columns…', run: () => openSettings('graph'), match: ['columns', 'sha', 'author', 'hide', 'reorder'] },
     { id: 'account', label: state.team.status?.signedIn ? 'Account…' : 'Sign in…', run: openTeam, match: ['account', 'login', 'sign in', 'sign out', 'vault', 'skills'] },
+    { id: 'vault', label: 'Vault…', run: () => openSettings('vault'), when: teamLoaded(), match: ['vault', 'synced secrets', 'recovery key'] },
+    { id: 'skills', label: 'Skills…', run: () => openSettings('skills'), when: teamLoaded(), match: ['skills', 'agent skills'] },
     { id: 'privacy', label: 'Privacy…', run: () => openSettings('privacy'), match: ['gravatar', 'feedback', 'avatars'] },
     { id: 'stats', label: 'Statistics: commits, authors, agents', run: () => openSettings('statistics'), when: !!state.board, match: ['stats', 'insights', 'contributors', 'activity'] },
     {
@@ -16399,7 +16424,7 @@ async function boot() {
       if (payload?.event === 'code') { fillTeamCode(payload.code); return; }
       if (!state.settings.open) return;
       if (payload?.event === 'team') loadTeam();
-      if (state.settings.page === 'team' && payload?.event === 'team-panel') teamPanelListener?.(payload.event);
+      if (TEAM_PAGES.has(state.settings.page) && payload?.event === 'team-panel') teamPanelListener?.(payload.event);
       if (state.settings.page === 'secrets' && payload?.event === 'secrets') loadSecrets();
     });
   }
