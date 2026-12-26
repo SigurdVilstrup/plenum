@@ -30,9 +30,24 @@ export function closeSelectMenus() {
   }
 }
 
+/** Optional leading icon per option: set `select.plGlyph = (option) => Node | null` before enhancing. */
+function glyphFor(select, opt) {
+  const node = opt && typeof select.plGlyph === 'function' ? select.plGlyph(opt) : null;
+  if (!node) return null;
+  const span = document.createElement('span');
+  span.className = 'pl-select-glyph';
+  span.setAttribute('aria-hidden', 'true');
+  span.appendChild(node);
+  return span;
+}
+
 function syncTrigger(wrap, select) {
   const valueEl = wrap.querySelector('.pl-select-value');
-  if (valueEl) valueEl.textContent = selectLabel(select) || '\u00a0';
+  if (valueEl) {
+    valueEl.textContent = selectLabel(select) || '\u00a0';
+    const glyph = glyphFor(select, select.options[select.selectedIndex]);
+    if (glyph) valueEl.prepend(glyph);
+  }
   wrap.classList.toggle('is-disabled', select.disabled);
   wrap.classList.toggle('is-empty', !select.value);
   const trigger = wrap.querySelector('.pl-select-trigger');
@@ -104,6 +119,7 @@ function openMenu(wrap, select, trigger) {
   const menu = document.createElement('div');
   menu.className = 'pl-select-menu';
   menu.setAttribute('role', 'listbox');
+  if (select.dataset.menuClass) menu.classList.add(select.dataset.menuClass);
   if (select.getAttribute('aria-label')) {
     menu.setAttribute('aria-label', select.getAttribute('aria-label'));
   }
@@ -128,6 +144,17 @@ function openMenu(wrap, select, trigger) {
     if (select.classList.contains('mono') || opt.classList.contains('mono')) btn.classList.add('mono');
     btn.innerHTML = `<span class="pl-select-check" aria-hidden="true">${opt.selected ? '✓' : ''}</span><span class="pl-select-option-label"></span>`;
     btn.querySelector('.pl-select-option-label').textContent = (opt.textContent || '').trim();
+    const glyph = glyphFor(select, opt);
+    if (glyph) btn.querySelector('.pl-select-option-label').before(glyph);
+    // Optional right-side note: set `select.plHint = (option) => ({ text, tone }) | null`.
+    const hint = typeof select.plHint === 'function' ? select.plHint(opt) : null;
+    if (hint?.text) {
+      const h = document.createElement('span');
+      h.className = `pl-select-hint${hint.tone ? ` ${hint.tone}` : ''}`;
+      h.textContent = hint.text;
+      btn.appendChild(h);
+    }
+    if (opt.dataset.sep === 'after') btn.classList.add('sep-after');
     btn.addEventListener('mouseenter', () => { active = i; paintActive(); });
     btn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -235,6 +262,8 @@ function enhanceSelect(select) {
   const valueEl = document.createElement('span');
   valueEl.className = 'pl-select-value';
   valueEl.textContent = selectLabel(select) || '\u00a0';
+  const glyph = glyphFor(select, select.options[select.selectedIndex]);
+  if (glyph) valueEl.prepend(glyph);
 
   trigger.innerHTML = CARET;
   trigger.insertBefore(valueEl, trigger.firstChild);

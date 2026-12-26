@@ -210,7 +210,7 @@ const state = {
   identity: null,
   accounts: null,
   secrets: { root: null, loading: false, data: null, error: null, editingKey: null },
-  /** Settings → Plenum Team: sign-in form + loaded module status. */
+  /** Plenum account: sign-in form + loaded Vault & skills module status. */
   team: { status: null, email: '', code: '', codeSent: false, busy: false, error: '', resendAt: 0 },
   repoBoards: new Map(),
   repoBoardErrors: new Map(),
@@ -4544,7 +4544,7 @@ function branchVsSelectHTML(board) {
   const opt = (value, label) => `<option value="${esc(value)}"${value === cur ? ' selected' : ''}>${esc(label)}</option>`;
   // #79/#80 clear label + body face; baselines also listed under Settings (#101)
   // #107 icon button over a native select: compact header, still keyboard/VoiceOver friendly.
-  return `<label class="branch-vs-wrap${cur ? ' is-set' : ''}" title="↓↑ compare against: ${esc(cur || 'upstream')}. Add baselines in Settings → Repository.">
+  return `<label class="branch-vs-wrap${cur ? ' is-set' : ''}" title="↓↑ compare against: ${esc(cur || 'upstream')}. Add baselines in Settings → Branches &amp; folders.">
     ${iconHTML('arrows-left-right', 'sm')}${cur ? `<span class="branch-vs-label">${esc(cur)}</span>` : ''}
     <select class="branch-vs" data-branch-vs aria-label="Count branches ahead and behind against">
       ${opt('', 'upstream')}${opt(board.teamBranch, board.teamBranch)}${board.baselines.map((x) => opt(x.name, x.name)).join('')}
@@ -5105,7 +5105,7 @@ function laneNoticeHTML(l) {
         ${iconHTML('warning-circle', 'sm')}
         <span class="lane-notice-title" title="${esc(n.full)}">${esc(n.headline)}</span>
         ${n.code === 'resources-invalid'
-          ? `<button class="lane-notice-btn" type="button" data-act="noticeFix" title="Open Settings → Lane to fix the resources">Fix</button>`
+          ? `<button class="lane-notice-btn" type="button" data-act="noticeFix" title="Open Settings → Lane recipe to fix the resources">Fix</button>`
           : ''}
         ${n.tail || n.kind === 'bad'
           ? `<button class="lane-notice-btn" type="button" data-act="noticeDetails" data-notice-idx="${idx}" title="Show full details and log tail">Details</button>`
@@ -6647,7 +6647,7 @@ function startFeedbackPick() {
 }
 
 /** Footer shared by the board sidebar and the Settings sidebar so both look identical. */
-function panelFootHTML(active = '') {
+function panelFootHTML(active = '', { account = true } = {}) {
   const settingsActive = active === 'settings';
   const accountActive = active === 'account';
   const u = state.update;
@@ -6669,7 +6669,7 @@ function panelFootHTML(active = '') {
   return `<div class="panel-foot">
     <div class="foot-start">
       <button class="iconbtn${settingsActive ? ' active' : ''}" type="button" data-settings title="Settings ${MOD}," aria-label="Settings"${settingsActive ? ' aria-pressed="true"' : ''}>${iconHTML('gear-six')}</button>
-      <button class="iconbtn${accountActive ? ' active' : ''}" type="button" data-account title="Account" aria-label="Account"${accountActive ? ' aria-pressed="true"' : ''}>${iconHTML('user')}</button>
+      ${account ? `<button class="iconbtn${accountActive ? ' active' : ''}" type="button" data-account title="Account" aria-label="Account"${accountActive ? ' aria-pressed="true"' : ''}>${iconHTML('user')}</button>` : ''}
       ${updateBtn}
     </div>
     <button class="foot-link" type="button" data-feedback title="Feedback" aria-label="Feedback">${iconHTML('pencil-simple')}<span>Feedback</span></button>
@@ -10395,18 +10395,26 @@ async function openConflictSheet(lane, snapshot) {
 }
 
 /* Settings: a page in the same window, not a sheet */
-const SETTINGS_NAV = [
-  ['general', 'list', 'General'],
-  ['appearance', 'sun', 'Appearance'],
-  ['graph', 'tree-structure', 'Graph'],
-  ['accounts', 'key', 'Accounts'],
-  ['secrets', 'lock-key', 'Secrets'],
-  ['repositories', 'folder-simple', 'Repository'],
-  ['lane', 'stack', 'Lane'],
-  ['resources', 'gauge', 'Resources'],
-  ['agents', 'robot', 'Agents'],
-  ['statistics', 'git-commit', 'Statistics'],
+/** Settings sidebar, grouped by what a setting belongs to: this app, the open project, your account. */
+const SETTINGS_GROUPS = [
+  { id: 'preferences', label: 'Preferences', items: [
+    ['general', 'list', 'General'],
+    ['appearance', 'sun', 'Appearance'],
+    ['accounts', 'key', 'Git &amp; hosts'],
+    ['agents', 'robot', 'Agents'],
+    ['privacy', 'shield-check', 'Privacy'],
+  ] },
+  { id: 'project', label: 'Project', items: [
+    ['repositories', 'folder-simple', 'Branches &amp; folders'],
+    ['lane', 'stack', 'Lane recipe'],
+    ['secrets', 'lock-key', 'Secrets'],
+    ['resources', 'gauge', 'Resources'],
+    ['statistics', 'git-commit', 'Statistics'],
+  ] },
+  // Shown only once Vault & skills has loaded for the signed-in account.
+  { id: 'personal', label: 'Personal', items: [['team', 'users-three', 'Vault &amp; skills']] },
 ];
+const PROJECT_PAGES = new Set(['repositories', 'lane', 'secrets', 'resources', 'statistics', 'setup']);
 
 const optionGroup = (key, options, cur, { num = false, label = key } = {}) =>
   `<div class="option-row" role="group" aria-label="${esc(label)}" data-pref="${key}"${num ? ' data-num' : ''}>${options.map(([v, text]) =>
@@ -10455,6 +10463,70 @@ const PREVIEW_HUNKS = [{
     { type: 'ctx', text: '  return row;' },
   ],
 }];
+
+/** Graph columns and Branch / Tag priority, shown on Appearance next to the preview. */
+function graphSettingsHTML() {
+    const cols = graphColumnPrefs();
+    const onCount = cols.filter((c) => c.on).length;
+    const labels = {
+      labels: 'Branch / Tag',
+      graph: 'Graph',
+      author: 'Author',
+      commit: 'Commit',
+      sha: 'SHA',
+      when: 'When',
+    };
+    const tips = {
+      labels: 'Ref pills for the tip commit.',
+      graph: 'Lane edges and nodes.',
+      author: 'Avatar (Gravatar is under Privacy).',
+      commit: 'Subject line.',
+      sha: 'Short hash.',
+      when: 'Relative time.',
+    };
+    const rows = cols.map((c, i) => {
+      const name = labels[c.id] || GRAPH_COLUMN_META[c.id]?.label || c.id;
+      const up = i === 0 ? ' disabled' : '';
+      const down = i === cols.length - 1 ? ' disabled' : '';
+      const move = `<span class="col-order" role="group" aria-label="Order for ${esc(name)}">
+          <button class="iconbtn" type="button" data-col-move="${c.id}" data-dir="-1" title="Move up" aria-label="Move ${esc(name)} up"${up}>${iconHTML('arrow-up', 'sm')}</button>
+          <button class="iconbtn" type="button" data-col-move="${c.id}" data-dir="1" title="Move down" aria-label="Move ${esc(name)} down"${down}>${iconHTML('caret-down', 'sm')}</button>
+        </span>`;
+      const sole = c.on && onCount === 1;
+      // Switches use data-graph-col (not data-pref) so we keep order + ≥1-on rules.
+      const sw = `<button class="switch${c.on ? ' on' : ''}" type="button" role="switch" aria-checked="${c.on}" aria-label="Show ${esc(name)}" data-graph-col="${c.id}"${sole ? ' aria-disabled="true" title="Keep at least one column on"' : ''}></button>`;
+      return settingsRow('list', name, '', `${i + 1} of ${cols.length}`, `${move}${sw}`, tips[c.id] || '');
+    }).join('');
+    const pri = normalizeGraphRefPriority(state.prefs.graphRefPriority);
+    const priTips = {
+      tag: 'Release tags on the tip.',
+      current: 'Always kept visible — checked out here.',
+      driftedRemote: 'Tracking remote on its own tip when ahead or behind. Hidden when tips match.',
+      primary: 'Protected or team primary tip.',
+      worktree: 'Other prepared lane tips.',
+      local: 'Sibling local branches.',
+      remote: 'Other remotes (not the tracking tip).',
+    };
+    const priRows = pri.map((id, i) => {
+      const name = GRAPH_REF_PRIORITY_LABELS[id] || id;
+      const up = i === 0 ? ' disabled' : '';
+      const down = i === pri.length - 1 ? ' disabled' : '';
+      const move = `<span class="col-order" role="group" aria-label="Order for ${esc(name)}">
+          <button class="iconbtn" type="button" data-ref-pri-move="${id}" data-dir="-1" title="Move up" aria-label="Move ${esc(name)} up"${up}>${iconHTML('arrow-up', 'sm')}</button>
+          <button class="iconbtn" type="button" data-ref-pri-move="${id}" data-dir="1" title="Move down" aria-label="Move ${esc(name)} down"${down}>${iconHTML('caret-down', 'sm')}</button>
+        </span>`;
+      return settingsRow('git-branch', name, '', `${i + 1} of ${pri.length}`, move, priTips[id] || '');
+    }).join('');
+    return `<div class="group-head" data-graph-columns>Graph columns<small>At least one stays on. Hidden columns keep their place when you show them again.</small></div>
+      <div class="list col-pref-list">${rows}</div>
+      <div class="group-head">Branch / Tag priority<small>How many names fit the column width. Current always stays visible. Tracking remote only when ahead or behind.</small></div>
+      <div class="list col-pref-list">${priRows}</div>
+      <div class="group-head">Reset graph</div>
+      <div class="list">
+        ${settingsRow('arrow-counter-clockwise', 'Default columns', '', 'Branch / Tag, Graph, Author, Commit, When — SHA off', '<button class="btn" type="button" data-graph-cols-reset>Reset</button>', 'Restores the shipping column order and visibility.')}
+        ${settingsRow('arrow-counter-clockwise', 'Default Branch / Tag priority', '', 'Current, protected, lane tips, drifted remote, then the rest', '<button class="btn" type="button" data-graph-ref-pri-reset>Reset</button>', 'Restores the shipping pill priority. Current still force-pins.')}
+      </div>`;
+}
 
 const SETTINGS_PAGES = {
   general: () => {
@@ -10522,7 +10594,7 @@ const SETTINGS_PAGES = {
       <div class="group-head">Folders</div>
       <div class="list">
         ${settingsRow('folder-simple', 'Clone path', 'Open Repository starts here', '', custom('cloneDefaultPath', '~/Dev'), 'Folder the Open Repository picker jumps to first. ~/… or an absolute path.')}
-        ${settingsRow('tree-structure', 'Lanes folder', 'Default for new repos', 'Override per repo under Repository', custom('defaultLanesFolder', '.worktrees'), 'Where Create lane puts worktrees when a repo has no override. Relative paths sit inside the checkout; use an external folder (e.g. ../myrepo-lanes) if monorepo globs scan subfolders.')}
+        ${settingsRow('tree-structure', 'Lanes folder', 'Default for new repos', 'Override per project under Branches &amp; folders', custom('defaultLanesFolder', '.worktrees'), 'Where Create lane puts worktrees when a repo has no override. Relative paths sit inside the checkout; use an external folder (e.g. ../myrepo-lanes) if monorepo globs scan subfolders.')}
       </div>
       <div class="group-head">Git</div>
       <div class="list">
@@ -10545,103 +10617,32 @@ const SETTINGS_PAGES = {
         ${settingsRow('globe-simple', 'Repo favicons', '', 'Auto-detect, or right-click a tab → Set Icon…', switchHTML('tabFavicons', p.tabFavicons !== false, 'Repo favicons'), 'Looks for root favicons or square logo, icon, glyph, and brand images in the repo. Double-click a tab to rename, or right-click to edit name or icon. Off always uses the presets.')}
         ${settingsRow('clock', 'Tab warm time', '', 'How long a left tab stays hot', optionGroup('warmTabTtlMs', WARM_PRESETS.map(([ms, t]) => [ms, t.replace('seconds', 's').replace('minutes', 'min')]), p.warmTabTtlMs, { num: true, label: 'Tab warm time' }), 'Inside this window, switching back paints the last board instantly while git refreshes. After it freezes you still get one instant paint, then a full reload.')}
       </div>
-      <div class="group-head">Feedback</div>
-      <div class="list">
-        ${settingsRow('pencil-simple', 'Feedback prompts', '', 'A rare check-in, and Report on errors', switchHTML('feedbackPrompts', p.feedbackPrompts !== false, 'Feedback prompts'), 'After about a week, then roughly monthly, a sticky notification asks how Plenum is going when you have been idle. After an update it waits about half an hour, then asks on your next click or key — not out of the blue. Your answer is not sent anywhere. Good may ask for a GitHub star once. Not great opens Feedback, which becomes a GitHub issue only if you file it. Stays until you answer or dismiss. Off also hides the Report link on errors. Feedback in the palette always works.')}
-      </div>
 `;
   },
   appearance: () => {
     const p = state.prefs;
     const chroma = p.chroma || 'muted';
-    return `<h1>Appearance</h1><p class="lede">Theme, surfaces, size, type. Stays on ${MACHINE}.</p>
+    return `<h1>Appearance</h1><p class="lede">Theme, surfaces, size, type and graph columns. Stays on ${MACHINE}.</p>
       <div class="group-head">Theme</div>
       <div class="list">
         ${settingsRow('sun', 'Mode', '', isMac ? 'System follows macOS' : 'System follows OS theme', optionGroup('theme', [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], p.theme, { label: 'Mode' }), isMac ? 'System tracks light/dark from macOS. Light and Dark stay put.' : 'System tracks light/dark from the OS. Light and Dark stay put.')}
       </div>
       <div class="group-head">Look<small>Every look has a light and a dark side; Mode picks which.</small></div>
       ${themeGridHTML(chroma)}
-      <div class="group-head">Preview<small>Sample data. Theme and look only — column layout is under Graph.</small></div>
+      <div class="group-head">Preview<small>Sample data. Follows theme, look and the columns below.</small></div>
       <div class="theme-preview" inert aria-hidden="true">
         <div class="graph"><div class="graph-cols" aria-hidden="true"></div><div class="rows"></div></div>
         <div class="file-pane-diff">${renderDiffBody(PREVIEW_HUNKS)}</div>
       </div>
+      ${graphSettingsHTML()}
       <div class="group-head">Display</div>
       <div class="list">
         ${settingsRow('magnifying-glass', 'Zoom', '', '', optionGroup('zoom', [[0.8, '80%'], [0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%']], p.zoom, { num: true, label: 'Zoom' }), 'Scales the whole window. 100% is the design size.')}
         ${settingsRow('list', 'Font', '', 'Bundled packs; System is SF / UI fonts', optionGroup('fontPack', [['system', 'System'], ['inter-jetbrains', 'Inter + JetBrains Mono'], ['ibm-plex', 'IBM Plex']], p.fontPack, { label: 'Font' }), 'UI text and mono (SHAs, paths). Inter / Plex ship inside Plenum. Switch and it should change right away.')}
-        ${settingsRow('user', 'Gravatar avatars', '', 'From commit email', switchHTML('gravatar', p.gravatar !== false, 'Gravatar avatars'), 'Face from a hash of the commit email. No account. Off keeps letter marks only.')}
       </div>
       <div class="group-head">Authorship<small>Read from the commit: Co-authored-by, Made-with, Generated-with, Assisted-by.</small></div>
       <p class="lede ab-lede">When a trailer names a known tool, the graph avatar gets a corner mark. Humans stay plain. The lane tip pill uses the same mark.</p>
       ${authorshipBadgeLegendHTML(iconHTML)}`;
-  },
-  graph: () => {
-    const cols = graphColumnPrefs();
-    const onCount = cols.filter((c) => c.on).length;
-    const labels = {
-      labels: 'Branch / Tag',
-      graph: 'Graph',
-      author: 'Author',
-      commit: 'Commit',
-      sha: 'SHA',
-      when: 'When',
-    };
-    const tips = {
-      labels: 'Ref pills for the tip commit.',
-      graph: 'Lane edges and nodes.',
-      author: 'Avatar (Gravatar still under Appearance).',
-      commit: 'Subject line.',
-      sha: 'Short hash.',
-      when: 'Relative time.',
-    };
-    const rows = cols.map((c, i) => {
-      const name = labels[c.id] || GRAPH_COLUMN_META[c.id]?.label || c.id;
-      const up = i === 0 ? ' disabled' : '';
-      const down = i === cols.length - 1 ? ' disabled' : '';
-      const move = `<span class="col-order" role="group" aria-label="Order for ${esc(name)}">
-          <button class="iconbtn" type="button" data-col-move="${c.id}" data-dir="-1" title="Move up" aria-label="Move ${esc(name)} up"${up}>${iconHTML('arrow-up', 'sm')}</button>
-          <button class="iconbtn" type="button" data-col-move="${c.id}" data-dir="1" title="Move down" aria-label="Move ${esc(name)} down"${down}>${iconHTML('caret-down', 'sm')}</button>
-        </span>`;
-      const sole = c.on && onCount === 1;
-      // Switches use data-graph-col (not data-pref) so we keep order + ≥1-on rules.
-      const sw = `<button class="switch${c.on ? ' on' : ''}" type="button" role="switch" aria-checked="${c.on}" aria-label="Show ${esc(name)}" data-graph-col="${c.id}"${sole ? ' aria-disabled="true" title="Keep at least one column on"' : ''}></button>`;
-      return settingsRow('list', name, '', `${i + 1} of ${cols.length}`, `${move}${sw}`, tips[c.id] || '');
-    }).join('');
-    const pri = normalizeGraphRefPriority(state.prefs.graphRefPriority);
-    const priTips = {
-      tag: 'Release tags on the tip.',
-      current: 'Always kept visible — checked out here.',
-      driftedRemote: 'Tracking remote on its own tip when ahead or behind. Hidden when tips match.',
-      primary: 'Protected or team primary tip.',
-      worktree: 'Other prepared lane tips.',
-      local: 'Sibling local branches.',
-      remote: 'Other remotes (not the tracking tip).',
-    };
-    const priRows = pri.map((id, i) => {
-      const name = GRAPH_REF_PRIORITY_LABELS[id] || id;
-      const up = i === 0 ? ' disabled' : '';
-      const down = i === pri.length - 1 ? ' disabled' : '';
-      const move = `<span class="col-order" role="group" aria-label="Order for ${esc(name)}">
-          <button class="iconbtn" type="button" data-ref-pri-move="${id}" data-dir="-1" title="Move up" aria-label="Move ${esc(name)} up"${up}>${iconHTML('arrow-up', 'sm')}</button>
-          <button class="iconbtn" type="button" data-ref-pri-move="${id}" data-dir="1" title="Move down" aria-label="Move ${esc(name)} down"${down}>${iconHTML('caret-down', 'sm')}</button>
-        </span>`;
-      return settingsRow('git-branch', name, '', `${i + 1} of ${pri.length}`, move, priTips[id] || '');
-    }).join('');
-    return `<h1>Graph</h1><p class="lede">Show, hide, and reorder columns on the commit table. Stays on ${MACHINE}.</p>
-      <div class="group-head">Columns<small>At least one stays on. Hidden columns keep their place when you show them again.</small></div>
-      <div class="list col-pref-list">${rows}</div>
-      <div class="group-head">Branch / Tag priority<small>How many names fit the column width. Current always stays visible. Tracking remote only when ahead or behind.</small></div>
-      <div class="list col-pref-list">${priRows}</div>
-      <div class="group-head">Preview<small>Sample data — same layout as the board when you go back.</small></div>
-      <div class="theme-preview graph-col-preview" inert aria-hidden="true">
-        <div class="graph"><div class="graph-cols" aria-hidden="true"></div><div class="rows"></div></div>
-      </div>
-      <div class="group-head">Reset</div>
-      <div class="list">
-        ${settingsRow('arrow-counter-clockwise', 'Default columns', '', 'Branch / Tag, Graph, Author, Commit, When — SHA off', '<button class="btn" type="button" data-graph-cols-reset>Reset</button>', 'Restores the shipping column order and visibility.')}
-        ${settingsRow('arrow-counter-clockwise', 'Default Branch / Tag priority', '', 'Current, protected, lane tips, drifted remote, then the rest', '<button class="btn" type="button" data-graph-ref-pri-reset>Reset</button>', 'Restores the shipping pill priority. Current still force-pins.')}
-      </div>`;
   },
   accounts: () => {
     const a = state.accounts;
@@ -10669,7 +10670,7 @@ const SETTINGS_PAGES = {
     const scopeDetail = state.board
       ? (tab ? esc(tab.title) : '')
       : 'Open a repo to set a local identity';
-    return `<h1>Accounts</h1><p class="lede">Commit author, and how https remotes log in. Tokens go to git’s helper${where ? ` (${where})` : ''}. Plenum only remembers host + username.</p>
+    return `<h1>Git &amp; hosts</h1><p class="lede">Commit author, and how https remotes log in. Tokens go to git’s helper${where ? ` (${where})` : ''}. Plenum only remembers host + username.</p>
       <div class="group-head">Git identity<small>Writes user.name / user.email in git config, not app prefs.</small></div>
       <div class="list">
         ${settingsRow('user', 'Applies to', '', scopeDetail, optionGroup('identityScope', [['global', 'All repositories'], ...(state.board ? [['local', 'Current repository']] : [])], state.identityScope, { label: 'Identity scope' }), 'All repositories → ~/.gitconfig. Current repository → only the open tab’s local config.')}
@@ -10690,10 +10691,10 @@ const SETTINGS_PAGES = {
   repositories: () => {
     const tabs = state.store.tabs;
     if (!tabs.length) {
-      return `<h1>Repository</h1><p class="lede">Team branch and lanes folder for the open tab.</p>
+      return `<h1>Branches &amp; folders</h1><p class="lede">Team branch and lanes folder for the open project.</p>
       <div class="list">${settingsRow('folder-simple', 'No repository open', '', 'Open one from the empty screen or ⌘P.', '', 'These settings follow the open tab.')}</div>`;
     }
-    const head = `<h1>Repository</h1><p class="lede">Team branch and lanes folder for the tab you’re on. Switch tabs to configure another checkout. Start / Test commands live under Lane.</p>`;
+    const head = `<h1>Branches &amp; folders</h1><p class="lede">Team branch and lanes folder for this project. Pick another project at the top of the sidebar. Start / Test commands live under Lane recipe.</p>`;
     const t = tabs.find((x) => x.id === state.store.activeId) || tabs[0];
     const b = state.repoBoards.get(t.path);
     const bErr = !b ? state.repoBoardErrors.get(t.path) : '';
@@ -10712,11 +10713,20 @@ const SETTINGS_PAGES = {
         ${settingsRow('shield-check', 'Team tip', b?.teamBranchSource === 'override' ? 'Override (local git config)' : 'Behind counts against this', b ? `<span class="mono">${esc(b.teamRef)}</span>` : loadingBadge, b ? teamBranchControlHTML(b, root, t.title) : '', 'Integration tip Protected and lanes count ↓↑ against. Not a lock — Protected is the main checkout. Auto re-reads origin/HEAD. Stored as local git config plenum.teamBranch.')}
         ${settingsRow('git-fork', 'Comparison baselines', 'Extra tips to count ↓↑ against', b ? baselinesControlHTML(b, root, t.title) : loadingBadge, '', 'Long-lived tips like demo or staging. Comparison only: they are not protected. Pick one in the Local header. Stored as local git config plenum.baseline.')}
         ${settingsRow('tree-structure', 'Lanes folder', 'Where Create lane puts worktrees', `Blank → <span class="mono">${esc(state.prefs.defaultLanesFolder || '.worktrees')}</span> from General`, `<input class="input" data-lanes-root="${esc(root)}" value="${esc(folder)}" placeholder="${esc(state.prefs.defaultLanesFolder || '.worktrees')}" aria-label="Lanes folder for ${esc(t.title)}" />`, 'This repo only. Relative paths sit under the checkout; absolute paths are fine.')}
-        ${settingsRow('stack', 'Lane recipe', 'Start, Test, ports, services', laneDetail, '<button class="btn" type="button" data-open-lane>Open Lane</button>', 'Opens Settings → Lane to edit .plenum/lane.yaml as a form, or run Lane setup when the file is missing.')}
+        ${settingsRow('stack', 'Lane recipe', 'Start, Test, ports, services', laneDetail, '<button class="btn" type="button" data-open-lane>Open Lane recipe</button>', 'Opens Settings → Lane recipe to edit .plenum/lane.yaml as a form, or run Lane setup when the file is missing.')}
+      </div>`;
+  },
+  privacy: () => {
+    const p = state.prefs;
+    return `<h1>Privacy</h1><p class="lede">What Plenum asks you, and what it looks up outside ${MACHINE}.</p>
+      <div class="list">
+        ${settingsRow('pencil-simple', 'Feedback prompts', '', 'A rare check-in, and Report on errors', switchHTML('feedbackPrompts', p.feedbackPrompts !== false, 'Feedback prompts'), 'After about a week, then roughly monthly, a sticky notification asks how Plenum is going when you have been idle. After an update it waits about half an hour, then asks on your next click or key — not out of the blue. Your answer is not sent anywhere. Good may ask for a GitHub star once. Not great opens Feedback, which becomes a GitHub issue only if you file it. Stays until you answer or dismiss. Off also hides the Report link on errors. Feedback in the palette always works.')}
+        ${settingsRow('user', 'Gravatar avatars', '', 'From commit email', switchHTML('gravatar', p.gravatar !== false, 'Gravatar avatars'), 'Face from a hash of the commit email. No account. Off keeps letter marks only.')}
       </div>`;
   },
   lane: () => lanePageHTML(),
   secrets: () => secretsPageHTML(),
+  account: () => accountPageHTML(),
   team: () => teamPageHTML(),
   resources: () => resourcesPageHTML(),
   setup: () => setupWizardHTML(),
@@ -13132,45 +13142,66 @@ function stopTeamResendTimer() {
 }
 
 async function loadTeam() {
+  const before = teamNavSig(state.team.status);
   try { state.team.status = await invoke('team.status'); } catch { return; }
-  if (!state.team.status?.signedIn || state.team.status.phase !== 'loaded') clearTeamPanelState();
-  if (state.settings.open && state.settings.page === 'team') renderSettings();
+  if (!teamLoaded()) clearTeamPanelState();
+  if (!state.settings.open) return;
+  const { page } = state.settings;
+  // Account pages show the status itself; elsewhere only the sidebar changes, so typing isn't interrupted.
+  if (teamNavSig(state.team.status) === before) return;
+  if (page === 'team' || page === 'account') renderSettings();
+  else renderSettingsNav();
 }
 
-function teamPageHTML() {
-  const t = state.team;
-  const st = t.status;
-  const signedIn = !!st?.signedIn;
-  const head = `<h1>Plenum Team</h1><p class="lede">Your secrets and skills on every Mac, end-to-end encrypted.${signedIn ? '' : ' Sign in with your email.'}</p>`;
-  if (!st) return `${head}<div class="list">${settingsRow('users-three', 'Plenum Team', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking…</span>')}</div>`;
+const teamLoaded = () => Boolean(state.team.status?.signedIn && state.team.status.phase === 'loaded');
+/** What the sidebar's account row needs; the nav redraws only when this changes. */
+const teamNavSig = (st) => `${!!st?.signedIn}|${st?.phase || ''}|${st?.email || ''}|${!!st?.offline}`;
+
+/** Settings → Account: who is signed in and what the account has. */
+function accountPageHTML() {
+  const st = state.team.status;
+  const head = `<h1>Account</h1><p class="lede">Your Plenum account. Your git name and email are under <button class="linkbtn" type="button" data-page-link="accounts">Git &amp; hosts</button>.</p>`;
+  if (!st) return `${head}<div class="list">${settingsRow('user', 'Account', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking…</span>')}</div>`;
   if (!st.signedIn) {
     return `${head}<div class="list">${settingsRow('user', 'Not signed in', '', 'Sign in with your email. We send a 6-digit code.', '<button class="btn primary" type="button" data-team-signin>Sign in…</button>')}</div>`;
   }
   const signOut = '<button class="btn" type="button" data-team-signout>Sign out</button>';
   const who = settingsRow('user', 'Account', '', esc(st.email || ''), `<span class="row-actions"><span class="status on"><i></i>Signed in</span>${signOut}</span>`);
   if (st.phase === 'inactive') {
-    return `${head}<div class="list">${who}${settingsRow('users-three', 'No access yet', '', 'This account doesn’t have Plenum Team yet. Access is invite-only for now.', '<button class="btn" type="button" data-team-retry>Check again</button>')}</div>`;
+    return `${head}<div class="list">${who}${settingsRow('users-three', 'No access yet', '', 'This account doesn’t have Vault &amp; skills yet. Access is invite-only for now.', '<button class="btn" type="button" data-team-retry>Check again</button>')}</div>`;
   }
   if (st.phase === 'loading') {
-    return `${head}<div class="list">${who}${settingsRow('users-three', 'Plenum Team', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Downloading and checking signature…</span>')}</div>`;
+    return `${head}<div class="list">${who}${settingsRow('users-three', 'Vault &amp; skills', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Downloading and checking signature…</span>')}</div>`;
   }
   const note = st.offline
-    ? (st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : 'Offline. Plenum Team loads when you’re back online.')
+    ? (st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : 'Offline. Vault & skills load when you’re back online.')
     : '';
   if (st.phase !== 'loaded') {
-    const msg = st.error?.message || note || 'Plenum Team isn’t available for this account yet.';
+    const msg = st.error?.message || note || 'Vault & skills aren’t available for this account yet.';
     return `${head}<div class="list">${who}${settingsRow('warning-circle', 'Not loaded', '', esc(msg), '<button class="btn" type="button" data-team-retry>Retry</button>')}</div>`;
   }
-  return `${head}<div class="list">${who}</div>
+  return `${head}<div class="list">${who}${settingsRow('users-three', 'Vault &amp; skills', '', 'Secrets and skills on every Mac, end-to-end encrypted.', '<button class="btn" type="button" data-page-link="team">Open</button>')}</div>
+    ${note ? `<p class="team-note">${esc(note)}</p>` : ''}
+    <p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>`;
+}
+
+/** Settings → Vault & skills: the signed, downloaded module's panel. Falls back to Account when not loaded. */
+function teamPageHTML() {
+  if (!teamLoaded()) return accountPageHTML();
+  const st = state.team.status;
+  const note = st.offline
+    ? (st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : '')
+    : '';
+  return `<h1>Vault &amp; skills</h1><p class="lede">Your secrets and skills on every Mac, end-to-end encrypted.</p>
     ${note || st.error ? `<p class="team-note">${esc(st.error?.message || note)}</p>` : ''}
     <div class="team-panel" data-team-panel></div>
     <p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>`;
 }
 
-/** Account button / "Plenum Team" link: sign in when signed out, otherwise the Team page. */
+/** Account button: sign in when signed out, otherwise Settings → Account. */
 async function openTeam() {
   try { state.team.status = await invoke('team.status'); } catch { /* sign-in still works */ }
-  if (state.team.status?.signedIn) openSettings('team');
+  if (state.team.status?.signedIn) openSettings('account');
   else openTeamSignIn();
 }
 
@@ -13254,7 +13285,7 @@ function renderTeamSignIn() {
       t.code = '';
       closeSheet();
       toast(`Signed in as ${t.email}`, 'ok');
-      openSettings('team');
+      openSettings('account');
     });
     codeForm.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
     input.addEventListener('input', () => {
@@ -13305,7 +13336,7 @@ function bindTeam(root) {
   root.querySelector('[data-team-retry]')?.addEventListener('click', () => run(async () => { t.status = await invoke('team.start'); }));
   root.querySelector('[data-team-signout]')?.addEventListener('click', async () => {
     const ok = await confirmSheet({
-      title: 'Sign out of Plenum Team?',
+      title: 'Sign out of Plenum?',
       body: 'Secrets already on this Mac stay. Sync and skills stop.',
       confirm: 'Sign out',
     });
@@ -13328,7 +13359,7 @@ function bindTeam(root) {
       teamMountedKey = key;
       mountTeamPanel(panel, t.status?.version);
     }
-  } else {
+  } else if (!teamLoaded()) {
     clearTeamPanelState();
   }
 }
@@ -13364,7 +13395,7 @@ async function mountTeamPanel(panel, version) {
   } catch (err) {
     console.error('Plenum Team panel:', err);
     if (teamPanelEl === panel) { teamPanelEl = null; teamMountedKey = null; }
-    panel.innerHTML = `<div class="list">${settingsRow('warning-circle', 'Panel failed to open', '', 'Plenum Team is loaded but its settings couldn’t be shown.', '')}</div>`;
+    panel.innerHTML = `<div class="list">${settingsRow('warning-circle', 'Panel failed to open', '', 'Vault & skills is loaded but its settings couldn’t be shown.', '')}</div>`;
   }
 }
 
@@ -13404,6 +13435,7 @@ async function loadSecrets({ focusMissing = false } = {}) {
     const firstMissing = (res?.envFrom || []).find((k) => !stored.has(k)) || null;
     const editingKey = focusMissing ? firstMissing : (state.secrets.editingKey ?? null);
     state.secrets = { root, loading: false, data: res, error: null, editingKey };
+    loadProjectGaps();
     if (state.settings.open && state.settings.page === 'secrets') {
       renderSettings();
       if (editingKey) el.settingsBody.querySelector('[data-secret-edit-val]')?.focus();
@@ -13431,7 +13463,7 @@ function secretsPageHTML() {
   const b = state.repoBoards.get(t.path);
   const s = state.secrets;
   const activeRoot = activeLaneRoot();
-  const head = `<h1>Secrets</h1><p class="lede">Per-repo env values injected when a lane Starts, Tests or runs a command for an agent. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — ${(s.data?.syncedKeys || []).length ? 'values stay encrypted on this Mac and in your Plenum Team vault' : 'values stay encrypted on this machine'}. Agents use them by name and see <span class="mono">[secret:NAME]</span> in what Plenum returns.</p>`;
+  const head = `<h1>Secrets</h1><p class="lede">Env values for this project’s lanes, injected when a lane Starts, Tests or runs a command for an agent. <span class="mono">.plenum/lane.yaml</span> lists names only under <span class="mono">env.from</span> — ${(s.data?.syncedKeys || []).length ? 'values stay encrypted on this Mac and in your vault' : 'values stay encrypted on this machine'}.${teamLoaded() ? ' Your other Macs get them through <button class="linkbtn" type="button" data-page-link="team">Vault &amp; skills</button>.' : ''} Agents use them by name and see <span class="mono">[secret:NAME]</span> in what Plenum returns.</p>`;
   const repoHead = (summary = '') =>
     `<div class="group-head lane-env-head"><div>${esc(t.title)}<small class="mono">${esc(b?.displayRoot || activeRoot || t.path)}</small></div>${summary}</div>`;
   if ((s.loading && !s.data) || (activeRoot && s.root !== activeRoot)) {
@@ -13689,7 +13721,7 @@ function bindSecrets(root) {
     const key = b.dataset.secretRemove;
     const repoRoot = activeLaneRoot();
     if (!repoRoot) return;
-    if ((state.secrets.data?.syncedKeys || []).includes(key) && !(await confirmSheet({ title: `Remove ${key} from all Macs?`, body: 'It’s synced to your Plenum Team vault. Removing it here removes it on every Mac that syncs this repo.', confirm: 'Remove from all Macs', danger: true }))) return;
+    if ((state.secrets.data?.syncedKeys || []).includes(key) && !(await confirmSheet({ title: `Remove ${key} from all Macs?`, body: 'It’s synced to your vault. Removing it here removes it on every Mac that syncs this repo.', confirm: 'Remove from all Macs', danger: true }))) return;
     b.disabled = true;
     try {
       const next = await invoke('secrets.remove', { key, root: repoRoot });
@@ -14111,9 +14143,9 @@ function paintSettingsGraphPreview(root = el.settingsBody) {
   const preview = root?.querySelector('.theme-preview');
   const graph = preview?.querySelector('.graph');
   if (!graph) return;
-  // Appearance preview stays on the shipping column layout; Graph page uses prefs.
-  const cols = state.settings.page === 'appearance' ? defaultGraphColumns() : graphColumnPrefs();
-  const gravatar = state.settings.page === 'appearance' ? false : state.prefs.gravatar !== false;
+  // Sample commits use example emails, so the preview never looks up avatars.
+  const cols = graphColumnPrefs();
+  const gravatar = false;
   applyGraphColumnLayout(graph, cols, { widths: layout.widths, measure: false, headers: true });
   const labelsCol = graph.querySelector('.graph-cols [data-col="labels"], .graph-cols .labels');
   const labelsWidth = labelsCol?.getBoundingClientRect?.().width
@@ -14163,7 +14195,7 @@ function bindGraphColumns(root) {
     lastGraphColsSig = ''; // force board header rebuild on next paint
     const top = el.settingsBody.scrollTop;
     await setPref({ graphColumns: normalized }, false);
-    if (state.settings.open && state.settings.page === 'graph') {
+    if (state.settings.open && state.settings.page === 'appearance') {
       renderSettings();
       el.settingsBody.scrollTop = top;
     }
@@ -14207,7 +14239,7 @@ function bindGraphRefPriority(root) {
     if (normalized.join(',') === normalizeGraphRefPriority(state.prefs.graphRefPriority).join(',')) return;
     const top = el.settingsBody.scrollTop;
     await setPref({ graphRefPriority: normalized }, false);
-    if (state.settings.open && state.settings.page === 'graph') {
+    if (state.settings.open && state.settings.page === 'appearance') {
       renderSettings();
       el.settingsBody.scrollTop = top;
     }
@@ -14607,6 +14639,9 @@ async function applyCleanupSelection(selected) {
 }
 
 function openSettings(page = state.settings.page, opts = {}) {
+  // Graph columns live on Appearance now; keep the old id working for the palette.
+  const scrollTo = page === 'graph' ? '[data-graph-columns]' : null;
+  if (page === 'graph') page = 'appearance';
   activeTabEditCancel?.();
   if (state.branchOverview.open) closeBranchOverview({ repaint: false });
   if (state.cleanup.open) closeCleanup({ repaint: false });
@@ -14616,9 +14651,11 @@ function openSettings(page = state.settings.page, opts = {}) {
   if (page === 'repositories' || page === 'lane' || page === 'resources' || page === 'secrets') seedActiveRepoBoard();
   paint();
   renderSettings();
+  if (scrollTo) el.settingsBody.querySelector(scrollTo)?.scrollIntoView({ block: 'start' });
+  loadTeam(); // the sidebar's account row and Personal group follow the account
+  loadProjectGaps();
   if (page === 'accounts') { loadIdentity(); loadAccounts(); }
   if (page === 'secrets') loadSecrets({ focusMissing: Boolean(opts?.focusMissing) });
-  if (page === 'team') loadTeam();
   if (page === 'repositories') loadRepos();
   if (page === 'lane') loadLane();
   if (page === 'resources') {
@@ -14656,26 +14693,107 @@ function paintOtp(input) {
   });
 }
 
-function renderSettings() {
+/** Project picker heading the Project group: the open tab first, then the rest. */
+function settingsProjectPickerHTML() {
+  const tabs = state.store.tabs;
+  if (!tabs.length) return '<div class="heading nav-group">Project</div><div class="settings-project empty">No project open</div>';
+  const cur = state.store.activeId;
+  const sorted = [...tabs].sort((a, b) => (b.id === cur) - (a.id === cur));
+  return `<div class="settings-project nav-group"><select class="select" data-settings-project data-menu-class="project-menu" aria-label="Project">${sorted.map((t, i) =>
+    `<option value="${esc(t.id)}"${t.id === cur ? ' selected' : ''}${i === 0 && sorted.length > 1 ? ' data-sep="after"' : ''}>${esc(t.title)}</option>`).join('')}</select></div>`;
+}
+
+/** What each open project still needs in its settings, shown in the project picker. */
+const projectGaps = new Map();
+function projectGapHint(tabId) {
+  const g = projectGaps.get(tabId);
+  if (!g) return null;
+  if (g.missing) return { text: `${g.missing} secret${g.missing === 1 ? '' : 's'} missing`, tone: 'bad' };
+  if (!g.hasRecipe) return { text: 'No lane recipe', tone: 'warn' };
+  return null;
+}
+async function loadProjectGaps() {
+  if (!api) return;
+  const before = state.store.tabs.map((t) => JSON.stringify(projectGapHint(t.id))).join();
+  await Promise.all(state.store.tabs.map(async (t) => {
+    try { projectGaps.set(t.id, await api.invoke('secrets.gaps', t.repos?.length ? t.repos : [t.path])); } catch { projectGaps.delete(t.id); }
+  }));
+  const after = state.store.tabs.map((t) => JSON.stringify(projectGapHint(t.id))).join();
+  // Skip while the picker is open so the menu doesn't close under the pointer.
+  if (before !== after && state.settings.open && !document.querySelector('.pl-select-menu')) renderSettingsNav();
+}
+
+/** The Plenum account, pinned under the sidebar list. */
+function settingsAccountRowHTML(page) {
+  const st = state.team.status;
+  const on = page === 'account' ? ' active' : '';
+  const cur = page === 'account' ? ' aria-current="page"' : '';
+  if (!st) return `<button class="navitem account-row${on}" type="button" data-account-row${cur}>${iconHTML('user')}<span class="account-who">Account<small>Checking…</small></span></button>`;
+  if (!st.signedIn) {
+    return `<button class="navitem account-row${on}" type="button" data-account-row${cur}>${iconHTML('user')}<span class="account-who">Sign in<small>Sync secrets and skills</small></span></button>`;
+  }
+  const sub = st.phase === 'loaded' ? (st.offline ? 'Offline' : 'Vault &amp; skills')
+    : st.phase === 'inactive' ? 'No access yet'
+      : st.phase === 'loading' ? 'Checking…'
+        : st.offline ? 'Offline' : 'Not loaded';
+  return `<button class="navitem account-row${on}" type="button" data-account-row${cur} title="${esc(st.email || '')}">${iconHTML('user')}<span class="account-who">${esc(st.email || 'Account')}<small>${sub}</small></span></button>`;
+}
+
+async function pickSettingsProject(id) {
+  if (id && id !== state.store.activeId) await selectTab(id); // selecting the active tab would close Settings
+  if (state.settings.open && !PROJECT_PAGES.has(state.settings.page)) openSettings('repositories');
+}
+
+function renderSettingsNav() {
+  closeSelectMenus();
   const { page } = state.settings;
-  const lit = page === 'setup' ? 'lane' : page; // Lane setup wizard lives under Lane
+  const lit = page === 'setup' ? 'lane' : page; // Lane setup wizard lives under Lane recipe
   const navItem = ([id, ic, label]) =>
     `<button class="navitem${id === lit ? ' active' : ''}" type="button" data-page="${id}"${id === lit ? ' aria-current="page"' : ''}>${iconHTML(ic)}${label}</button>`;
+  const groups = SETTINGS_GROUPS.filter((g) => g.id !== 'personal' || teamLoaded());
   el.settingsNav.innerHTML = `<div class="settings-nav-list"><button class="navitem back" type="button" data-board>${iconHTML('caret-right')}Board<kbd>esc</kbd></button>
-    <div class="heading">Settings</div>${SETTINGS_NAV.map(navItem).join('')}
-    <div class="heading nav-group">Account</div>${navItem(['team', 'users-three', 'Plenum Team'])}</div>${panelFootHTML(page === 'team' ? 'account' : 'settings')}`;
+    ${groups.map((g, i) => `${g.id === 'project' ? settingsProjectPickerHTML() : `<div class="heading${i ? ' nav-group' : ''}">${g.label}</div>`}${g.items.map(navItem).join('')}`).join('')}</div>
+    <div class="settings-account">${settingsAccountRowHTML(page)}</div>${panelFootHTML('settings', { account: false })}`;
+  const picker = el.settingsNav.querySelector('[data-settings-project]');
+  if (picker) {
+    // Same icon as the tab: repo favicon, or the preset picked with Set Icon…
+    picker.plGlyph = (opt) => {
+      const t = state.store.tabs.find((x) => x.id === opt.value);
+      return t ? tabGlyph(t) : null;
+    };
+    picker.plHint = (opt) => projectGapHint(opt.value);
+  }
+  enhanceSelects(el.settingsNav);
+  bindUpdateAct(el.settingsNav);
+  el.settingsNav.querySelector('[data-board]').addEventListener('click', closeSettings);
+  el.settingsNav.querySelector('[data-feedback]')?.addEventListener('click', () => openFeedbackSheet());
+  el.settingsNav.querySelector('[data-settings]')?.addEventListener('click', closeSettings);
+  el.settingsNav.querySelector('[data-account-row]')?.addEventListener('click', () => {
+    if (state.team.status?.signedIn) openSettings('account');
+    else openTeam();
+  });
+  el.settingsNav.querySelector('[data-settings-project]')?.addEventListener('change', (e) => pickSettingsProject(e.target.value));
+  el.settingsNav.querySelectorAll('[data-page]').forEach((b) =>
+    b.addEventListener('click', () => openSettings(b.dataset.page)));
+  layout.remountRails();
+}
+
+function renderSettings() {
+  // Vault & skills is only in the sidebar while loaded; after sign-out, land on Account instead.
+  if (state.settings.page === 'team' && state.team.status && !teamLoaded()) state.settings.page = 'account';
+  const { page } = state.settings;
   closeSelectMenus();
   el.settingsBody.className = `settings-body${page === 'setup' ? ' setup' : page === 'lane' ? ' setup lane' : page === 'resources' ? ' resources' : ''}`;
   el.settingsBody.innerHTML = (SETTINGS_PAGES[page] || SETTINGS_PAGES.general)();
   enhanceSelects(el.settingsBody);
-  if (page === 'appearance' || page === 'graph') paintSettingsGraphPreview(el.settingsBody);
-  if (page === 'graph') {
+  if (page === 'appearance') {
+    paintSettingsGraphPreview(el.settingsBody);
     bindGraphColumns(el.settingsBody);
     bindGraphRefPriority(el.settingsBody);
   }
   if (page === 'accounts') { bindIdentity(el.settingsBody); bindAccounts(el.settingsBody); }
   if (page === 'secrets') bindSecrets(el.settingsBody);
-  if (page === 'team') bindTeam(el.settingsBody);
+  if (page === 'team' || page === 'account') bindTeam(el.settingsBody);
   if (page === 'repositories') bindRepos(el.settingsBody);
   if (page === 'lane') bindLane(el.settingsBody);
   if (page === 'resources') bindResources(el.settingsBody);
@@ -14687,14 +14805,9 @@ function renderSettings() {
   }
   bindPrefs(el.settingsBody);
   bindUpdateAct(el.settingsBody);
-  bindUpdateAct(el.settingsNav);
-  el.settingsNav.querySelector('[data-board]').addEventListener('click', closeSettings);
-  el.settingsNav.querySelector('[data-feedback]')?.addEventListener('click', () => openFeedbackSheet());
-  el.settingsNav.querySelector('[data-settings]')?.addEventListener('click', () => (page === 'team' ? openSettings('general') : closeSettings()));
-  el.settingsNav.querySelector('[data-account]')?.addEventListener('click', () => (page === 'team' ? closeSettings() : openTeam()));
-  el.settingsNav.querySelectorAll('[data-page]').forEach((b) =>
-    b.addEventListener('click', () => openSettings(b.dataset.page)));
-  layout.remountRails();
+  el.settingsBody.querySelectorAll('[data-page-link]').forEach((b) =>
+    b.addEventListener('click', () => openSettings(b.dataset.pageLink)));
+  renderSettingsNav();
 }
 
 /**
@@ -14748,7 +14861,7 @@ function syncSettingsAfterTabSwitch({ afterSelect = true } = {}) {
     return;
   }
   if (page === 'statistics') { renderSettings(); if (afterSelect) loadStats(); return; }
-  if (page === 'setup') renderSettings();
+  renderSettings(); // other pages don't follow the tab, but the sidebar's project picker does
 }
 
 /* Palette */
@@ -14765,6 +14878,8 @@ function paletteCommands() {
     { id: 'secrets-settings', label: 'Secrets: manage repo env secrets…', run: () => openSettings('secrets'), when: !!state.board, match: ['secrets', 'env', 'env.from', 'keys', 'credentials'] },
     { id: 'resources', label: 'Resources: memory, CPU, uptime', run: () => openSettings('resources'), when: !!state.board, match: ['usage', 'memory', 'cpu', 'uptime', 'budget'] },
     { id: 'graph-cols', label: 'Graph columns…', run: () => openSettings('graph'), match: ['columns', 'sha', 'author', 'hide', 'reorder'] },
+    { id: 'account', label: state.team.status?.signedIn ? 'Account…' : 'Sign in…', run: openTeam, match: ['account', 'login', 'sign in', 'sign out', 'vault', 'skills'] },
+    { id: 'privacy', label: 'Privacy…', run: () => openSettings('privacy'), match: ['gravatar', 'feedback', 'avatars'] },
     { id: 'stats', label: 'Statistics: commits, authors, agents', run: () => openSettings('statistics'), when: !!state.board, match: ['stats', 'insights', 'contributors', 'activity'] },
     {
       id: 'overview',
@@ -16213,7 +16328,7 @@ function showFeedbackPrompt(kind) {
         ghost: true,
         run: async () => {
           await saveQuietPrefs({ feedbackPrompts: false });
-          toast('Prompts off. Settings → General turns them back on.');
+          toast('Prompts off. Settings → Privacy turns them back on.');
         },
       },
     ],
@@ -16283,7 +16398,7 @@ async function boot() {
     api.onTeam((payload) => {
       if (payload?.event === 'code') { fillTeamCode(payload.code); return; }
       if (!state.settings.open) return;
-      if (state.settings.page === 'team' && payload?.event === 'team') loadTeam();
+      if (payload?.event === 'team') loadTeam();
       if (state.settings.page === 'team' && payload?.event === 'team-panel') teamPanelListener?.(payload.event);
       if (state.settings.page === 'secrets' && payload?.event === 'secrets') loadSecrets();
     });

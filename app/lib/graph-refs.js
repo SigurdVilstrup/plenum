@@ -130,7 +130,7 @@ export function visibleRefs(refs, opts = {}) {
   });
 
   // Force current + bisect marks into the visible set (facts beat overflow),
-  // while keeping display order governed by `ranked` (Settings → Graph priority).
+  // while keeping display order governed by `ranked` (Settings → Appearance → Branch / Tag priority).
   const cur = currentBranch ? ranked.find((r) => !r.tag && !r.remote && r.name === currentBranch) : null;
   const bisects = ranked.filter((r) => r.bisect);
   const pinned = [];

@@ -987,6 +987,20 @@ ipcMain.handle('secrets.list', async (_e, rootArg) => {
   if (!root) throw new Error('No repository open.');
   return secretsState(root);
 });
+/** Setup gaps for one open tab: env.from names with no stored value, and whether a lane recipe exists. Names only, no values read. */
+ipcMain.handle('secrets.gaps', async (_e, rootsArg) => {
+  const roots = (Array.isArray(rootsArg) ? rootsArg : []).map((r) => tabRoot(r));
+  let missing = 0;
+  for (const root of roots) {
+    const m = await getManifest(root).catch(() => null);
+    const from = m?.manifest?.env?.from || [];
+    if (!from.length) continue;
+    const stored = new Set(await secrets.listKeys(root).catch(() => from));
+    missing += from.filter((k) => !stored.has(k)).length;
+  }
+  const first = roots[0] ? await getManifest(roots[0]).catch(() => null) : null;
+  return { missing, hasRecipe: Boolean(first?.hasManifest) };
+});
 ipcMain.handle('secrets.set', async (_e, payload) => {
   const root = tabRoot(payload?.root);
   if (!root) throw new Error('No repository open.');

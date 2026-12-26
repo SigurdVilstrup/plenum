@@ -1590,6 +1590,17 @@ button.env-link {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pl-select-glyph {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-right: 6px;
+  vertical-align: -2px;
+  color: var(--ink-tertiary);
+}
+.pl-select-option .pl-select-glyph {
+  margin-right: 0;
+}
 .pl-select.is-empty .pl-select-value {
   color: var(--ink-tertiary);
 }

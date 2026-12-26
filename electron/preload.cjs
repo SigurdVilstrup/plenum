@@ -31,7 +31,7 @@ const ALLOWED = new Set([
   'commit.changes', 'commit.facts', 'repo.excludePaths', 'repo.unexcludeLines', 'commit.formatPatch', 'file.workingDiff', 'file.workingShow',
   'file.diff', 'file.history', 'file.blame', 'file.show',
   'accounts.list', 'accounts.setHttps', 'accounts.removeHttps', 'accounts.ghSetup',
-  'secrets.list', 'secrets.set', 'secrets.declare', 'secrets.rename', 'secrets.remove', 'secrets.agentAccess',
+  'secrets.list', 'secrets.gaps', 'secrets.set', 'secrets.declare', 'secrets.rename', 'secrets.remove', 'secrets.agentAccess',
   'prefs.get', 'prefs.set', 'git.identity.get', 'git.identity.set',
   'feedback.capture', 'feedback.save', 'feedback.sendViaGh', 'feedback.ghStatus', 'feedback.openInBrowser',
   'github.star', 'github.hasStarred',
