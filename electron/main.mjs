@@ -416,6 +416,7 @@ function notifyOldLanes(lanes) {
       revealWindow({
         win,
         createWindow,
+        app,
         then: (w) => { try { w.webContents.send('lane.remind', { root: lanes[0].root, path: lanes[0].path }); } catch { /* window gone */ } },
       });
     } catch { /* tab or window closed meanwhile */ }

@@ -108,3 +108,9 @@ test('reminder click on a minimized window restores and sends now', () => {
   assert.deepEqual(w.calls, ['restore', 'show', 'focus']);
   assert.deepEqual(sent, [w]);
 });
+
+test('reminder click steals focus on macOS only', () => {
+  const calls = [];
+  revealWindow({ win: fakeWin(), createWindow: () => { throw new Error('no'); }, then() {}, app: { focus: (o) => calls.push(o) } });
+  assert.deepEqual(calls, process.platform === 'darwin' ? [{ steal: true }] : []);
+});

@@ -38,7 +38,9 @@ export function notificationFor(lanes, afterH) {
 
 // Brings the app window forward for a clicked reminder, opening a new one if it was closed
 // (macOS keeps the app running), then calls `then` once the window can receive messages.
-export function revealWindow({ win, createWindow, then }) {
+export function revealWindow({ win, createWindow, then, app }) {
+  // A click is user-initiated, so macOS lets the app take focus from whatever is in front.
+  if (process.platform === 'darwin') app?.focus?.({ steal: true });
   if (!win || win.isDestroyed()) {
     const w = createWindow();
     w.webContents.once('did-finish-load', () => then(w));

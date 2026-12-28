@@ -43,7 +43,7 @@ export function planReminders({ boards, state, now, afterH = REMINDER_AFTER_H })
       const { snoozedUntil, notifiedAt } = next[key] || {};
       if (snoozedUntil > now) continue;
       const item = {
-        root, path: l.path, label: l.folder || l.name || l.branch, branch: l.branch,
+        root, path: l.path, label: l.name || l.branch || l.folder, branch: l.branch,
         ageHours: l.ageHours, landed: l.readiness === 'safe', dirty: l.dirty,
         running: l.running, detached: l.detached,
       };

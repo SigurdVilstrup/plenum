@@ -15,6 +15,7 @@ test('11.9h lane is not due; 12h lane is due and notified', () => {
   assert.equal(r.notify.length, 1);
   assert.equal(r.state[reminderKey('/r', '/r/a')].notifiedAt, NOW);
   assert.equal(r.due[0].label, 'a');
+  assert.equal(plan([lane({ ageHours: 13, name: 'feat/a', folder: 'r/.worktrees/a' })]).due[0].label, 'feat/a');
 });
 
 test('afterH overrides the threshold', () => {

@@ -1796,6 +1796,11 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
   board = mergeTieredBoard(board, prev);
   if (tabId && board) board = wipQueue.projectBoard(tabId, board);
   state.board = board;
+  if (board && pendingLaneReminder?.root === board.root) {
+    const req = pendingLaneReminder;
+    pendingLaneReminder = null;
+    setTimeout(() => showLaneReminder(req).catch(() => {}), 0);
+  }
   if (board) {
     state.loading = false;
     state.loadingSoft = false;
@@ -5280,6 +5285,8 @@ function openLaneReminder(path) {
   form.querySelector('button[type=submit]').focus();
 }
 
+let pendingLaneReminder = null;
+
 /** A notification was clicked: show that repo, then the prompt for the lane. */
 async function showLaneReminder({ root, path } = {}) {
   if (!root || !path) return;
@@ -5288,7 +5295,8 @@ async function showLaneReminder({ root, path } = {}) {
     if (!tab) return;
     if (tab.id !== state.store.activeId || state.newTabActive) await selectTab(tab.id);
     if (state.board?.root !== root) await selectProjectRepo(root);
-    if (state.board?.root !== root) return;
+    // Board still loading (e.g. window just reopened): applyBoard retries once it arrives.
+    if (state.board?.root !== root) { pendingLaneReminder = { root, path }; return; }
   }
   if (state.settings.open) closeSettings();
   if (state.cleanup.open) closeCleanup();
