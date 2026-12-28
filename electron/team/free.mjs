@@ -184,7 +184,9 @@ async function sync() {
 }
 
 async function heartbeat() {
+  const uid = userId;
   const r = await rpc('account_device_heartbeat', { p_id: deviceId, p_name: deviceName(), p_running: Math.min(999, countLanes()) });
+  if (userId !== uid) return; // signed out or switched accounts meanwhile
   if (r === 'removed' && !removedFired) {
     removedFired = true;
     stop();
@@ -193,13 +195,17 @@ async function heartbeat() {
 }
 
 async function refreshDevices() {
+  const uid = userId;
   const rows = await get('/rest/v1/account_devices?select=id,name,running_lanes,last_seen_at&removed_at=is.null&order=last_seen_at.desc');
+  if (userId !== uid) return;
   devices = rows.map((r) => ({ id: r.id, name: r.name, runningLanes: r.running_lanes, lastSeenAt: r.last_seen_at }));
 }
 
 async function pullConventions() {
   if (conv.dirty) return pushConventions();
+  const uid = userId;
   const rows = await get('/rest/v1/account_conventions?select=data,version');
+  if (userId !== uid) return;
   const row = rows[0];
   if (conv.dirty) return pushConventions(); // edited while the request was out: this Mac's edit wins
   if (row && row.version !== conv.version) {
@@ -210,7 +216,9 @@ async function pullConventions() {
 
 async function pushConventions() {
   const sent = conv.data;
+  const uid = userId;
   const v = await rpc('account_conventions_put', { p_data: sent });
+  if (userId !== uid) return;
   // An edit made while this was in flight stays dirty and goes out next.
   conv = { ...conv, version: Number(v) || conv.version, dirty: conv.data !== sent };
   saveCache();
