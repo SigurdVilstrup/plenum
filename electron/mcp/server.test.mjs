@@ -4,9 +4,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { toolNames, handleMessage, callTool, compactBoardStatus, instanceSummary, instructions, INSTRUCTIONS } from './server.mjs';
+import { toolNames, handleMessage, callTool, approvalWait, compactBoardStatus, instanceSummary, instructions, INSTRUCTIONS } from './server.mjs';
 import { writeLanePolicy } from '../agents/lane-policy.mjs';
 import { setAgentSettings, defaultAgentSettings } from '../agents/settings.mjs';
+import * as approvals from '../agents/approvals.mjs';
 import * as supervisor from '../lane/supervisor.mjs';
 
 // Never read the real ~/.plenum/agents.json: whole file runs against a temp home.
@@ -952,6 +953,55 @@ test('lane.finish keeps a lane that changed after the merge and says the team br
     assert.ok(fs.existsSync(lane.path));
     assert.notEqual(sh(root, 'branch', '--list', lane.branch).trim(), '');
   } finally {
+    resetSettings();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('lane.remove force never removes an unmerged lane itself', async () => {
+  const { root, lane } = await finishFixture();
+  const prevWait = { ...approvalWait };
+  Object.assign(approvalWait, { timeoutMs: 3000, intervalMs: 10 });
+  const clear = () => fs.rmSync(path.join(HOME, 'approvals'), { recursive: true, force: true });
+  try {
+    // No app running: refused, nothing removed.
+    let res = await callMsg('lane.remove', { path: root, lane: lane.index, force: true });
+    assert.equal(res.result.isError, true);
+    assert.match(res.result.content[0].text, /Ask the user to remove this lane from the Plenum board/);
+    assert.ok(fs.existsSync(lane.path));
+
+    // App running, user dismisses: still on disk.
+    const stop = approvals.markAppRunning({ home: HOME });
+    const decider = setInterval(() => {
+      for (const r of approvals.list({ home: HOME })) {
+        if (r.status === 'pending') {
+          assert.equal(r.reason, 'merged upstream');
+          approvals.decide(r.id, 'dismissed', { home: HOME });
+        }
+      }
+    }, 10);
+    res = await callMsg('lane.remove', { path: root, lane: lane.index, force: true, reason: 'merged\nupstream' });
+    clearInterval(decider);
+    assert.equal(res.result.isError, undefined, res.result.content?.[0].text);
+    assert.match(res.result.content[0].text, /user declined/);
+    assert.ok(fs.existsSync(lane.path));
+
+    // App running, nobody answers: reports pending, lane stays.
+    approvalWait.timeoutMs = 60;
+    res = await callMsg('lane.remove', { path: root, lane: lane.index, force: true });
+    assert.match(res.result.content[0].text, /Asked the user in Plenum/);
+    assert.ok(fs.existsSync(lane.path));
+
+    // Marked removed while the lane is still there: not reported as removed.
+    const pending = approvals.list({ home: HOME }).find((r) => r.status === 'pending');
+    approvals.decide(pending.id, 'removed', { home: HOME });
+    res = await callMsg('lane.remove', { path: root, lane: lane.index, force: true });
+    assert.match(res.result.content[0].text, /Asked the user in Plenum/);
+    assert.ok(fs.existsSync(lane.path));
+    stop();
+  } finally {
+    Object.assign(approvalWait, prevWait);
+    clear();
     resetSettings();
     fs.rmSync(root, { recursive: true, force: true });
   }

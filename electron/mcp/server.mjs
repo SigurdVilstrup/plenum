@@ -40,6 +40,7 @@ import { git } from '../git/run.mjs';
 import { getAgentSettings } from '../agents/settings.mjs';
 import { lanePolicyText, readLanePolicy } from '../agents/lane-policy.mjs';
 import { refusal } from '../agents/gate.mjs';
+import { appRunning, createOrReuse, waitFor } from '../agents/approvals.mjs';
 
 const PROTOCOL = '2024-11-05';
 const SERVER_INFO = { name: 'plenum', version: '0.1.0' };
@@ -156,13 +157,14 @@ const TOOLS = [
   },
   {
     name: 'lane.remove',
-    description: 'Remove a lane worktree. Refuses when the lane is not safe to remove.',
+    description: 'Remove a lane worktree. Refuses when the lane is not safe to remove. Pass force: true (with a short reason) to ask the user to remove an unsafe lane from Plenum: they get a notification and decide; you never remove it yourself.',
     inputSchema: {
       type: 'object',
       properties: {
         lane: { type: ['integer', 'string'], description: 'Lane index' },
         path: { type: 'string', description: 'Repo root (default: cwd)' },
-        force: { type: 'boolean', description: 'Not available to agents: a forced remove is always refused. Ask the user to remove an unsafe lane from the Plenum board.' },
+        force: { type: 'boolean', description: 'Ask the user in Plenum to remove a lane that is not safe to remove (unmerged or uncommitted work). Plenum never force-removes for an agent; the user decides.' },
+        reason: { type: 'string', description: 'Why the lane can go (shown to the user as your words, up to 200 characters). Only used with force.' },
       },
       required: ['lane'],
     },
@@ -384,6 +386,27 @@ function errorResult(err) {
   };
 }
 
+/** Wait settings for lane.remove requests; tests shorten them. */
+export const approvalWait = { timeoutMs: 45_000, intervalMs: 500 };
+
+async function askUserToRemove(root, idx, reason) {
+  const board = await loadBoard(root, { tier: 'local' });
+  const lane = board.lanes.find((l) => l.index === idx);
+  if (!lane) throw new Error('Lane not found.');
+  if (lane.isPrimary) throw new Error('Can’t remove the protected checkout.');
+  const lanePath = canonicalPath(lane.path);
+  const req = createOrReuse({ root: canonicalPath(board.root), path: lanePath, branch: lane.branch, head: lane.head || '', reason });
+  const done = await waitFor(req.id, approvalWait);
+  if (done?.status === 'dismissed') {
+    return { removed: false, message: 'The user declined: the lane stays. Don\'t ask again unless they tell you to.' };
+  }
+  if (done?.status === 'removed') {
+    const after = await loadBoard(root, { tier: 'local' });
+    if (!after.lanes.some((l) => canonicalPath(l.path) === lanePath)) return after;
+  }
+  return { removed: false, requestId: req.id, message: `Asked the user in Plenum (request ${req.id}). Don't poll: tell the user it's waiting for them in Plenum and carry on; call lane.remove with force again only after they say they've handled it.` };
+}
+
 /** @param {string} name @param {Record<string, unknown>} [args] */
 export async function callTool(name, args = {}) {
   const refused = refusal(name, args, getAgentSettings());
@@ -445,12 +468,20 @@ export async function callTool(name, args = {}) {
       const compact = compactBoardStatus(board, instanceSummary(board.root, rows, board.lanes));
       return textResult(usage ? { ...compact, usage } : compact);
     }
-    case 'lane.remove':
-      return textResult(await removeLane(
-        repoPath(args.path),
-        laneIndex(args.lane),
-        args.force ? { force: true } : {},
-      ));
+    case 'lane.remove': {
+      const root = repoPath(args.path);
+      const idx = laneIndex(args.lane);
+      // The MCP process never forces a removal: only the user does, in the app.
+      try {
+        return textResult(await removeLane(root, idx));
+      } catch (err) {
+        if (!/^Not safe to remove/.test(err?.message)) throw err;
+        const base = err.message.replace(/\s*Pass force to remove anyway\.$/, '');
+        if (!appRunning()) throw new Error(`${base} Ask the user to remove this lane from the Plenum board.`);
+        if (!args.force) throw new Error(`${base} Pass force: true to ask the user in Plenum.`);
+        return textResult(await askUserToRemove(root, idx, args.reason));
+      }
+    }
     case 'lane.finish': {
       const root = repoPath(args.path);
       const idx = laneIndex(args.lane);

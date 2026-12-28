@@ -39,7 +39,7 @@ const ALLOWED = new Set([
   'app.update.install', 'app.update.act',
   'os.editors', 'os.diffMergeTools', 'os.shells',
   'team.status', 'team.start', 'team.sendCode', 'team.verifyCode', 'team.signOut', 'team.call', 'team.devices', 'team.removeDevice', 'team.setConventions', 'lane.checkCommit',
-  'agents.get', 'agents.setSettings', 'agents.preview', 'agents.add', 'agents.remove', 'agents.linkOnPath',
+  'agents.get', 'agents.setSettings', 'agents.preview', 'agents.add', 'agents.remove', 'agents.linkOnPath', 'agents.requests', 'agents.decide',
 ]);
 
 contextBridge.exposeInMainWorld('plenum', {
@@ -60,6 +60,11 @@ contextBridge.exposeInMainWorld('plenum', {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('lane.remind', handler);
     return () => ipcRenderer.removeListener('lane.remind', handler);
+  },
+  onRemoveRequest: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('agents.removeRequest', handler);
+    return () => ipcRenderer.removeListener('agents.removeRequest', handler);
   },
   onRepoChanged: (cb) => {
     const handler = (_e, payload) => cb(payload);

@@ -235,7 +235,11 @@ function runSetup(command, cwd, env, label = 'setup') {
   });
 }
 
-export async function removeLane(root, laneIndex, { force = false, skipLoadBoard = false } = {}) {
+/**
+ * `expectPath`: refuse unless the lane at `laneIndex` is still that folder.
+ * `cleanOnly`: let git refuse when the folder has any changes or untracked files.
+ */
+export async function removeLane(root, laneIndex, { force = false, skipLoadBoard = false, expectPath = null, cleanOnly = false } = {}) {
   // Mutate gate must evaluate real `isPatchMerged` readiness (`local` or `full`).
   const ctx = force
     ? await resolveLaneContext(root, laneIndex)
@@ -243,6 +247,7 @@ export async function removeLane(root, laneIndex, { force = false, skipLoadBoard
   const lane = force ? ctx.lane : ctx.lanes.find((l) => l.index === laneIndex);
   if (!lane) throw new Error('Lane not found.');
   if (lane.isPrimary) throw new Error('Can’t remove the protected checkout.');
+  if (expectPath && lane.path !== expectPath) throw new Error('That lane changed. Nothing was removed.');
   if (!force && lane.readiness !== 'safe') {
     const reasons = [];
     if (lane.dirty) reasons.push(`${lane.dirty} uncommitted file(s)`);
@@ -255,7 +260,7 @@ export async function removeLane(root, laneIndex, { force = false, skipLoadBoard
     await down(ctx.root, lane.path).catch(() => {});
   }
   const args = ['worktree', 'remove', lane.path];
-  if (force || lane.readiness !== 'safe') args.push('--force');
+  if (!cleanOnly && (force || lane.readiness !== 'safe')) args.push('--force');
   await git(args, ctx.root);
   await releasePortSlot(ctx.root, lane.path).catch(() => {});
   return skipLoadBoard ? null : loadBoard(root, { tier: 'local' });

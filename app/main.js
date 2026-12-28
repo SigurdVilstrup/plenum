@@ -262,6 +262,7 @@ const state = {
   laneUsageByRoot: new Map(),
   /** Lanes open past the reminder threshold, keyed by repo root (from reminders.list). */
   remindersByRoot: new Map(),
+  agentRequestsByRoot: new Map(),
   /** Bumped on every tab switch so superseded select/load work stops painting. */
   switchSeq: 0,
   pendingGraphScroll: null,
@@ -4087,6 +4088,7 @@ function paintPanel() {
     </div>
     ${reconcileHTML}
     ${laneRemindersHTML(b)}
+    ${agentRequestsHTML(b)}
     <div class="section-body" data-section="lanes"${lanesOpen ? '' : ' hidden'}>${lanesBody}</div>
     ${lanesOpen ? hintsHTML : ''}
     ${lanesOpen ? sectionResize('lanes') : ''}
@@ -4207,6 +4209,7 @@ function paintPanel() {
     });
   });
   bindLaneReminders(el.panel);
+  bindAgentRequests(el.panel);
   el.panel.querySelector('[data-infra]')?.addEventListener('click', () => targetInfra());
   el.panel.querySelector('[data-baseline]')?.addEventListener('click', () => targetBaseline());
   el.panel.querySelector('[data-baseline-act="down"]')?.addEventListener('click', (e) => {
@@ -5162,6 +5165,7 @@ function loadRemindersIfChanged(b) {
   if (reminderSigByRoot.get(b.root) === sig) return;
   reminderSigByRoot.set(b.root, sig);
   loadReminders(b.root);
+  loadAgentRequests(b.root);
 }
 
 function laneRemindersHTML(b) {
@@ -5181,6 +5185,67 @@ function laneRemindersHTML(b) {
     <div class="lane-reminders-title">${iconHTML('clock', 'sm')}Old lanes</div>
     <ul class="lane-reminders-list">${rows}</ul>
   </div>`;
+}
+
+async function loadAgentRequests(root) {
+  if (!api || !root) return;
+  try {
+    const list = await api.invoke('agents.requests', root);
+    const key = (l) => (l || []).map((r) => r.id).join(',');
+    const changed = key(state.agentRequestsByRoot.get(root)) !== key(list);
+    state.agentRequestsByRoot.set(root, list || []);
+    if (changed && state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) paintPanel();
+  } catch { /* the list just stays as it was */ }
+}
+
+/** Board-level entry for lanes an agent asked to remove, so a missed notification can still be answered. */
+function agentRequestsHTML(b) {
+  const reqs = (state.agentRequestsByRoot.get(b?.root) || []).filter((r) => b.lanes.some((l) => l.path === r.path));
+  if (!reqs.length) return '';
+  const rows = reqs.map((r) => {
+    const l = b.lanes.find((x) => x.path === r.path);
+    return `<li class="lane-reminder">
+      <span class="lane-reminder-name"><span class="name">${esc(l.name)}</span></span>
+      <button class="lane-notice-btn" type="button" data-agent-remove="${esc(r.id)}">Review</button>
+    </li>`;
+  }).join('');
+  return `<div class="lane-reminders" role="region" aria-label="Agent requests">
+    <div class="lane-reminders-title">${iconHTML('robot', 'sm')}Agent asked to remove</div>
+    <ul class="lane-reminders-list">${rows}</ul>
+  </div>`;
+}
+
+function bindAgentRequests(root) {
+  root.querySelectorAll('[data-agent-remove]').forEach((btn) => btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const r = (state.agentRequestsByRoot.get(state.board?.root) || []).find((x) => x.id === btn.getAttribute('data-agent-remove'));
+    if (r) showAgentRemoveRequest(r).catch(() => {});
+  }));
+}
+
+/** Open the Remove sheet for a lane an agent asked to remove. The lane comes from the board, not from the request. */
+async function showAgentRemoveRequest({ id, root, path: lanePath, reason } = {}) {
+  if (!id || !root || !lanePath) return;
+  if (el.sheetLayer.querySelector(`[data-rm-request="${CSS.escape(id)}"]`)) return;
+  // A sheet the user is working in stays; the board entry keeps the request reachable.
+  if (el.sheetLayer.classList.contains('open')) return;
+  if (state.board?.root !== root) {
+    const tab = state.store.tabs.find((t) => t.path === root) || state.store.tabs.find((t) => t.repos?.includes(root));
+    if (!tab) return;
+    if (tab.id !== state.store.activeId || state.newTabActive) await selectTab(tab.id);
+    if (state.board?.root !== root) await selectProjectRepo(root);
+    if (state.board?.root !== root) return;
+  }
+  if (state.settings.open) closeSettings();
+  if (state.cleanup.open) closeCleanup();
+  if (state.branchOverview.open) closeBranchOverview();
+  const lane = state.board.lanes.find((l) => l.path === lanePath);
+  if (!lane || lane.isPrimary) {
+    if (!lane) { api.invoke('agents.decide', id, 'removed').catch(() => {}); toast('That lane is already gone', 'warn'); }
+    return;
+  }
+  return openRemoveSheet(lane, { request: { id, reason: String(reason || '') } });
 }
 
 function bindLaneReminders(root) {
@@ -8215,7 +8280,7 @@ function laneRemoveRisks(lane) {
   return risks;
 }
 
-async function openRemoveSheet(lane) {
+async function openRemoveSheet(lane, { request = null } = {}) {
   // Open immediately with neutral checking state, then revalidate with Local cherry before enabling remove.
   const tabId = state.store.activeId;
   const root = state.board?.root;
@@ -8225,7 +8290,7 @@ async function openRemoveSheet(lane) {
   let checkFailed = false;
   const noun0 = removeNounFor(lane);
   openSheet(`
-    <form class="modal" role="dialog" aria-labelledby="remove-title">
+    <form class="modal" role="dialog" aria-labelledby="remove-title"${request ? ` data-rm-request="${esc(request.id)}"` : ''}>
       <div class="eyebrow" data-rm-eyebrow><span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking merge status…</span></div>
       <h1 id="remove-title">Remove ${noun0} ${esc(lane.name)}</h1>
       <p data-rm-lede>Verifying whether this branch is merged into ${esc(state.board?.teamBranch || 'main')}…</p>
@@ -8243,6 +8308,7 @@ async function openRemoveSheet(lane) {
       </div>
       <div data-rm-gate></div>
       <div class="row-end">
+        ${request ? '<button class="btn" type="button" data-rm-decline>Decline</button>' : ''}
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn danger" type="submit" data-rm-submit disabled>${iconHTML('x', 'sm')}Remove</button>
       </div>
@@ -8254,6 +8320,13 @@ async function openRemoveSheet(lane) {
   const listEl = form.querySelector('[data-rm-list]');
   const gateEl = form.querySelector('[data-rm-gate]');
   const submit = form.querySelector('[data-rm-submit]');
+  let shownName = lane.name;
+  const decide = (outcome) => { if (request) api.invoke('agents.decide', request.id, outcome).catch(() => {}); };
+  // Cancel leaves the request open on the board; only Decline answers it.
+  form.querySelector('[data-rm-decline]')?.addEventListener('click', () => {
+    decide('dismissed');
+    closeSheet();
+  });
 
   const renderVerdict = () => {
     const safe = validated && !checkFailed && fresh.readiness === 'safe';
@@ -8275,6 +8348,12 @@ async function openRemoveSheet(lane) {
       : checkFailed
         ? 'Could not verify merge status. You can still delete the worktree folder. The branch ref stays.'
         : 'Not ready yet. You can still delete the worktree folder. The branch ref stays.';
+    shownName = fresh.name;
+    const agentRow = request ? `
+      <div class="list-row compact">
+        ${iconHTML('robot')}
+        <div class="name">${request.reason ? `Agent's reason (not checked by Plenum)<small>${esc(request.reason)}</small>` : 'Requested by an agent'}</div>
+      </div>` : '';
     listEl.innerHTML = `
       <div class="list-row compact">
         ${iconHTML('folder-simple')}
@@ -8286,7 +8365,7 @@ async function openRemoveSheet(lane) {
         <div class="name">Branch<small class="mono">${esc(fresh.name)}</small></div>
         <div class="detail">Kept</div>
       </div>
-      ${riskList}`;
+      ${riskList}${agentRow}`;
     gateEl.innerHTML = safe
       ? `<div class="check">${iconHTML('shield-check')}<div>One lane at a time. Merge + clean first when you can.</div></div>`
       : `<label class="check"><input type="checkbox" name="confirm" /> I get it. Remove the folder anyway</label>`;
@@ -8306,6 +8385,16 @@ async function openRemoveSheet(lane) {
     if (!safe && !confirm?.checked) return;
     const curTabId = state.store.activeId;
     const curRoot = state.board?.root;
+    if (request) {
+      const cur = state.board?.lanes.find((l) => l.path === lane.path);
+      if (!cur || cur.isPrimary || cur.name !== shownName) {
+        closeSheet();
+        toast(cur ? 'That lane changed since the agent asked. Nothing was removed.' : 'That lane is already gone', 'warn');
+        if (!cur) decide('removed');
+        return;
+      }
+      fresh = cur;
+    }
     const force = !safe;
     submit.disabled = true;
     closeSheet();
@@ -8330,7 +8419,7 @@ async function openRemoveSheet(lane) {
       const snap = fresh.dirty ? await api.invoke('undo.snapshot', ...pin(fresh.index)).catch(() => null) : null;
       const board = await invoke(
         'lane.remove',
-        ...pin(...(force ? [fresh.index, { force: true }] : [fresh.index])),
+        ...pin(fresh.index, { ...(force ? { force: true } : {}), ...(request ? { expectPath: fresh.path } : {}) }),
       );
       const undoable = Boolean(fresh.head) && (!fresh.dirty || Boolean(snap));
       if (undoable) {
@@ -8338,6 +8427,7 @@ async function openRemoveSheet(lane) {
           path: fresh.path, sha: snap?.sha,
         })), { selectLane: fresh.index });
       }
+      decide('removed');
       if (settleBoard(curTabId, curRoot, board, { selectLane: 0 })) {
         toast(`Removed worktree for ${fresh.name}`, 'ok', { undo: undoable });
       }
@@ -8355,7 +8445,7 @@ async function openRemoveSheet(lane) {
     });
     if (mySeq !== sheetSeq || !form.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
     if (board && settleBoard(tabId, root, board, { expectedSeq })) {
-      fresh = board.lanes.find((l) => l.index === lane.index) || lane;
+      fresh = board.lanes.find((l) => (request ? l.path === lane.path : l.index === lane.index)) || lane;
     }
     validated = true;
   } catch {
@@ -17038,8 +17128,15 @@ async function boot() {
         loadReminders(payload.root);
         return;
       }
+      if (payload.reason === 'agent-requests') {
+        loadAgentRequests(payload.root);
+        return;
+      }
       refresh().catch(() => {});
     });
+  }
+  if (typeof api?.onRemoveRequest === 'function') {
+    api.onRemoveRequest((payload) => { showAgentRemoveRequest(payload).catch(() => {}); });
   }
   if (typeof api?.onLaneRemind === 'function') {
     api.onLaneRemind((payload) => { showLaneReminder(payload).catch(() => {}); });

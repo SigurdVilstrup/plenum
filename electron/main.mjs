@@ -58,6 +58,7 @@ import { env as brandEnv, runHome } from './paths.mjs';
 import { createUpdater } from './updates.mjs';
 import { ensureLauncher, ensureManPage, launcherPath, pathStatus, linkOnPath } from './agents/launcher.mjs';
 import { agentsHome, getAgentSettings, setAgentSettings } from './agents/settings.mjs';
+import * as approvals from './agents/approvals.mjs';
 import { listClients, previewAdd, addClient, removeClient } from './agents/clients.mjs';
 import { starPlenumRepo, hasStarredPlenumRepo } from './github-star.mjs';
 import {
@@ -350,6 +351,15 @@ app.whenReady().then(async () => {
   cleanupTimer = setInterval(runCleanup, cleanupIntervalMs);
   cleanupTimer.unref();
   setTimeout(() => { runReminderSweep(); setInterval(runReminderSweep, 15 * 60_000).unref(); }, 30_000).unref();
+  try {
+    unmarkAppRunning = approvals.markAppRunning();
+    approvals.prune();
+    try { fs.watch(approvals.approvalsDir(), { persistent: false }, scanRemoveRequests); } catch { /* the interval covers it */ }
+    setInterval(scanRemoveRequests, 3000).unref();
+    scanRemoveRequests();
+  } catch (err) {
+    console.error('agent requests not watched:', err);
+  }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -363,6 +373,7 @@ let quitCleanupDone = false;
 app.on('will-quit', (e) => {
   if (quitCleanupDone) return;
   quitCleanupDone = true;
+  unmarkAppRunning();
   updates?.stop();
   if (cleanupTimer) { clearInterval(cleanupTimer); cleanupTimer = null; }
   terminal.destroyAll();
@@ -549,6 +560,127 @@ ipcMain.handle('app.update.check', () => updates?.check('manual') || null);
 ipcMain.handle('app.update.download', () => updates?.download() || null);
 ipcMain.handle('app.update.install', () => updates?.install() || null);
 ipcMain.handle('app.update.act', () => updates?.act() || null);
+// Agents can ask the user to remove a lane that isn't safe to remove; the user decides in the Remove sheet.
+let unmarkAppRunning = () => {};
+const requestFirstSeen = new Map();
+const requestNotified = new Set();
+let requestSig = '';
+let scanningRequests = false;
+
+/** Pending requests that match a non-primary lane on an open board. Requests for lanes already gone are marked removed. */
+async function pendingRemoveRequests(onlyRoot) {
+  const now = Date.now();
+  const out = [];
+  const roots = new Map(tabs.openRoots().map((r) => [supervisor.canonicalPath(r), r]));
+  for (const r of approvals.list()) {
+    if (r.status !== 'pending') continue;
+    const first = requestFirstSeen.get(r.id) ?? now;
+    requestFirstSeen.set(r.id, first);
+    if (now - Math.min(first, r.createdAt) >= approvals.EXPIRY_MS) continue;
+    const root = roots.get(r.root);
+    if (!root || (onlyRoot && root !== onlyRoot)) continue;
+    const board = await loadBoard(root, { tier: 'local' }).catch(() => null);
+    if (!board) continue;
+    const lane = board.lanes.find((l) => supervisor.canonicalPath(l.path) === r.path);
+    if (!lane) { approvals.decide(r.id, 'removed'); continue; }
+    if (lane.isPrimary) continue;
+    out.push({ id: r.id, root, path: lane.path, branch: lane.branch, reason: approvals.sanitizeReason(r.reason), dirty: lane.dirty || 0, readiness: lane.readiness, running: Boolean(lane.running) });
+  }
+  return out;
+}
+
+const forRenderer = ({ id, root, path: p, branch, reason }) => ({ id, root, path: p, branch, reason });
+
+const quickRemovable = (req) => !req.dirty && !req.running;
+
+function showRemoveRequest(req) {
+  try {
+    showTabForRoot(req.root);
+    revealWindow({ win, createWindow, app, then: (w) => { try { w.webContents.send('agents.removeRequest', forRenderer(req)); } catch { /* window gone */ } } });
+  } catch { /* tab or window closed meanwhile */ }
+}
+
+/** Remove a clean, stopped lane straight from the notification, after checking it is still the lane that was shown. */
+async function removeFromNotification(req) {
+  await boardCoord.withMutation(req.root, async () => {
+    // A notification can outlive its request: act only while the request is still open.
+    const open = approvals.read(req.id);
+    if (!open || open.status !== 'pending' || Date.now() - open.createdAt >= approvals.EXPIRY_MS) return;
+    const board = await loadBoard(req.root, { tier: 'local' });
+    const lane = board.lanes.find((l) => l.path === req.path);
+    if (!lane) { approvals.decide(req.id, 'removed'); return; }
+    const same = lane.branch === req.branch && (!open.head || !lane.head || lane.head === open.head);
+    if (lane.isPrimary || !same || !quickRemovable({ dirty: lane.dirty, running: lane.running })) throw new Error('Lane changed.');
+    terminal.markStopping(req.root, lane.path);
+    await ops.removeLane(req.root, lane.index, { force: lane.readiness !== 'safe', expectPath: lane.path, cleanOnly: true });
+    approvals.decide(req.id, 'removed');
+    terminal.destroy(req.root, lane.path);
+    undo.rememberLane(req.root, lane);
+  });
+  try { win?.webContents.send('repo.changed', { root: req.root }); } catch { /* window gone */ }
+  scanRemoveRequests();
+}
+
+function notifyRemoveRequest(req) {
+  if (!Notification.isSupported()) return;
+  const files = req.dirty === 1 ? '1 uncommitted file' : req.dirty ? `${req.dirty} uncommitted files` : '';
+  const risks = [files, req.readiness === 'unmerged' ? 'not merged into the team branch' : ''].filter(Boolean).join(', ');
+  const actions = quickRemovable(req) ? [{ type: 'button', text: 'Remove' }, { type: 'button', text: 'Decline' }] : [{ type: 'button', text: 'Decline' }];
+  const n = new Notification({
+    title: `An agent asks to remove ${req.branch || 'a lane'}`,
+    body: [path.basename(req.root), risks, req.reason ? `Agent says: “${req.reason}”` : ''].filter(Boolean).join(' · '),
+    // Remove from the notification only when nothing uncommitted would go with the folder; otherwise review in the sheet.
+    actions,
+  });
+  n.on('action', (_e, index) => {
+    liveNotifications.delete(n);
+    const action = actions[index]?.text;
+    if (action === 'Decline') { approvals.decide(req.id, 'dismissed'); scanRemoveRequests(); }
+    if (action === 'Remove') removeFromNotification(req).catch(() => showRemoveRequest(req));
+  });
+  liveNotifications.add(n);
+  for (const ev of ['close', 'failed']) n.on(ev, () => liveNotifications.delete(n));
+  n.on('click', () => {
+    liveNotifications.delete(n);
+    showRemoveRequest(req);
+  });
+  n.show();
+}
+
+async function scanRemoveRequests() {
+  if (scanningRequests) return;
+  scanningRequests = true;
+  try {
+    approvals.prune();
+    const reqs = await pendingRemoveRequests();
+    for (const r of reqs) {
+      if (requestNotified.has(r.id)) continue;
+      requestNotified.add(r.id);
+      notifyRemoveRequest(r);
+    }
+    const sig = reqs.map((r) => r.id).sort().join(',');
+    if (sig !== requestSig) {
+      requestSig = sig;
+      for (const root of tabs.openRoots()) {
+        try { win?.webContents.send('repo.changed', { root, reason: 'agent-requests' }); } catch { /* window gone */ }
+      }
+    }
+  } catch { /* retried on the next tick */ } finally {
+    scanningRequests = false;
+  }
+}
+
+ipcMain.handle('agents.requests', async (_e, rootArg) => {
+  const root = tabRoot(rootArg);
+  return root ? (await pendingRemoveRequests(root)).map(forRenderer) : [];
+});
+ipcMain.handle('agents.decide', (_e, id, outcome) => {
+  if (!approvals.validId(id) || (outcome !== 'removed' && outcome !== 'dismissed')) throw new Error('Invalid request.');
+  approvals.decide(id, outcome);
+  scanRemoveRequests();
+  return true;
+});
+
 ipcMain.handle('agents.get', () => ({ settings: getAgentSettings(), launcher: { path: launcherPath(), ...pathStatus() }, clients: listClients() }));
 ipcMain.handle('agents.setSettings', (_e, partial) => setAgentSettings(partial));
 ipcMain.handle('agents.preview', (_e, id) => previewAdd(id));
