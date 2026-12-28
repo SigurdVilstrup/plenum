@@ -558,7 +558,7 @@ async function hasBranchReflogWork(branch, cwd) {
   }
 }
 
-/** ponytail: cherry misses rewritten squash; upgrade is host PR API.
+/** Squash and rebase merges are caught by isTreeLanded.
  *  Empty cherry means "no unique commits" - that is both a fresh lane and a
  *  fully-merged one. Reflog must show real work before we call it merged. */
 async function isPatchMerged(branch, teamRef, cwd, { ahead = null } = {}) {
@@ -569,6 +569,17 @@ async function isPatchMerged(branch, teamRef, cwd, { ahead = null } = {}) {
     if (!lines.every((l) => l.startsWith('-'))) return false;
     if (lines.length > 0) return true;
     return hasBranchReflogWork(branch, cwd);
+  } catch {
+    return false;
+  }
+}
+
+/** True when merging the branch into teamRef would change nothing (squash, rebase or edited merges). */
+export async function isTreeLanded(branch, teamRef, cwd) {
+  try {
+    const out = await git(['merge-tree', '--write-tree', teamRef, branch], cwd);
+    const tree = (await git(['rev-parse', `${teamRef}^{tree}`], cwd)).trim();
+    return out.split(/\n/)[0].trim() === tree;
   } catch {
     return false;
   }
@@ -1220,7 +1231,10 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       const trustedAhead = batchedAb != null ? ahead : null;
       const merged = await isPatchMerged(branch, team, tree.path, { ahead: teamRef === team ? trustedAhead : null })
         || (teamRef !== team && await isPatchMerged(branch, teamRef, tree.path, { ahead: trustedAhead }));
-      readiness = merged ? 'safe' : 'unmerged';
+      const landed = merged || (ahead > 0
+        && (await isTreeLanded(branch, team, tree.path)
+          || (teamRef !== team && await isTreeLanded(branch, teamRef, tree.path))));
+      readiness = landed ? 'safe' : 'unmerged';
       readinessCache.set(branch, readiness);
     }
     const detached = !branch;
