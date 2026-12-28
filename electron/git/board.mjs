@@ -141,6 +141,7 @@ export function resolveGitDirFs(worktreePath) {
 /** Resolve repo toplevel + porcelain worktrees (cheap allowlist for WIP file IPC). */
 export async function listWorktrees(repoPath) {
   const opened = path.resolve(repoPath);
+  if (!fs.existsSync(opened)) throw new Error(`Folder not found: ${opened}`);
   if (fs.existsSync(path.join(opened, '.git'))) {
     try {
       const realOpened = fs.realpathSync.native(opened);

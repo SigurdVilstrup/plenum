@@ -1254,20 +1254,31 @@ function cleanIpcError(e, fallback = '') {
     .replace(/^Error invoking remote method [^:]+:\s*/, '')
     .replace(/^Error:\s*/i, '')
     .trim();
+  // Node uses this when git is spawned with a missing cwd; the folder is the real problem.
+  if (/^spawn git ENOENT$/i.test(cleaned)) return 'Folder not found';
   return cleaned || fallback;
+}
+
+function isMissingFolderError(e) {
+  return /^folder not found/i.test(cleanIpcError(e));
+}
+
+function toastIpcError(e, channel, fallback = 'Request failed') {
+  const msg = cleanIpcError(e, fallback);
+  // One tap from an error to a pre-filled report. The feedback and updater channels
+  // are excluded so a failed send can't offer to report itself.
+  const reportable = state.prefs?.feedbackPrompts !== false && !/^(feedback|app\.update)\./.test(channel);
+  toast(msg, 'bad', reportable
+    ? { action: { label: 'Report', run: () => openFeedbackSheet({ comment: `${msg.split('\n')[0]}\n\nWhat I was doing: ` }) } }
+    : {});
+  return msg;
 }
 
 async function invoke(channel, ...args) {
   try {
     return await api.invoke(channel, ...args);
   } catch (e) {
-    const msg = cleanIpcError(e, 'Request failed');
-    // One tap from an error to a pre-filled report. The feedback and updater channels
-    // are excluded so a failed send can't offer to report itself.
-    const reportable = state.prefs?.feedbackPrompts !== false && !/^(feedback|app\.update)\./.test(channel);
-    toast(msg, 'bad', reportable
-      ? { action: { label: 'Report', run: () => openFeedbackSheet({ comment: `${msg.split('\n')[0]}\n\nWhat I was doing: ` }) } }
-      : {});
+    toastIpcError(e, channel);
     throw e;
   }
 }
@@ -1772,7 +1783,7 @@ async function warmRefresh(id) {
   }
   const seq = boardSeq.current(id);
   try {
-    const board = await invoke('board.get', e.path, {
+    const board = await api.invoke('board.get', e.path, {
       historyLimit: e.historyLimit || 120,
       tier: 'light',
     });
@@ -2741,7 +2752,7 @@ async function closeTab(tab) {
       paintTabs();
       if (state.settings.open) syncSettingsAfterTabSwitch({ afterSelect: false });
       try {
-        const board = await invoke('board.get', nextTab.path, { historyLimit: state.historyLimit || 120, tier: 'local' });
+        const board = await api.invoke('board.get', nextTab.path, { historyLimit: state.historyLimit || 120, tier: 'local' });
         if (seq !== state.switchSeq || state.store.activeId !== nextId) return;
         setLoading(false);
         applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0, tabSwitch: true });
@@ -16710,7 +16721,7 @@ async function selectTab(id) {
     if (!usedWarm) {
       const knownRoot = tab?.path;
       const boardPromise = knownRoot
-        ? invoke('board.get', knownRoot, { historyLimit: state.historyLimit || 120, tier: 'local' })
+        ? api.invoke('board.get', knownRoot, { historyLimit: state.historyLimit || 120, tier: 'local' })
             .then((board) => ({ board, err: null }))
             .catch((err) => ({ board: null, err }))
         : Promise.resolve(null);
@@ -16723,7 +16734,7 @@ async function selectTab(id) {
       let loadErr = boardRes?.err ?? null;
       if (!knownRoot && root) {
         try {
-          board = await invoke('board.get', root, { historyLimit: state.historyLimit || 120, tier: 'local' });
+          board = await api.invoke('board.get', root, { historyLimit: state.historyLimit || 120, tier: 'local' });
         } catch (e) { loadErr = e; }
         if (seq !== state.switchSeq || state.store.activeId !== id) return;
       }
@@ -16842,8 +16853,21 @@ async function refresh({ loud = false } = {}) {
       // Decouple remote fetch from blocking local status; loud refreshes still fetch synchronously.
       if (passLoud) lastFetchAt.set(root, Date.now());
       const tier = passLoud ? 'full' : 'local';
-      board = await invoke('board.get', root, { historyLimit: limit, fetch: passLoud, tier });
-    } catch { /* toasted */ }
+      board = await api.invoke('board.get', root, { historyLimit: limit, fetch: passLoud, tier });
+    } catch (e) {
+      if (isMissingFolderError(e)) {
+        if (state.store.activeId === tabId) {
+          state.board = null;
+          state.loadError = {
+            message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
+            path: root,
+          };
+          paint();
+        }
+      } else {
+        toastIpcError(e, 'board.get');
+      }
+    }
     finally {
       state.refreshingByTab.delete(tabId);
       state.loudRefreshByTab.delete(tabId);
@@ -17241,7 +17265,7 @@ async function boot() {
     setLoading(true, 'Opening repository…', tab?.path || '', { immediate: true });
     paintTabs();
     try {
-      const board = await invoke('board.get', tab.path, { tier: 'local' });
+      const board = await api.invoke('board.get', tab.path, { tier: 'local' });
       if (state.switchSeq !== 0 || state.store.activeId !== store.activeId) return;
       applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0 });
       if (board?.root) {

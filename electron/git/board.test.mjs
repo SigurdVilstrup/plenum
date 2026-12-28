@@ -70,6 +70,18 @@ test('parseNumstat', () => {
   assert.deepEqual(m.get('new'), { added: 1, deleted: 0 });
 });
 
+test('loadBoard missing folder is not spawn git ENOENT', async () => {
+  const missing = path.join(os.tmpdir(), `plenum-missing-board-${Date.now()}`);
+  await assert.rejects(
+    () => loadBoard(missing, { tier: 'local' }),
+    (err) => {
+      assert.match(String(err.message), /folder not found/i);
+      assert.doesNotMatch(String(err.message), /spawn git/i);
+      return true;
+    },
+  );
+});
+
 test('loadBoard: worktree ahead dirty assisted', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-'));
   const wt = path.join(os.tmpdir(), `plenum-wt-${Date.now()}`);
