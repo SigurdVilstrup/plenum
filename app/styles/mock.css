@@ -1776,8 +1776,9 @@ a.iconbtn,
   gap: 2px;
 }
 
-/* #95 keep Settings · Account · Update clustered; Feedback stays right */
-.panel-foot .foot-start {
+/* Account on the left; Update · Settings · Feedback clustered on the right */
+.panel-foot .foot-tools {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -1797,37 +1798,74 @@ a.iconbtn,
   color: var(--ink);
 }
 
-.panel-foot .iconbtn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.panel-foot .foot-link {
-  margin-left: auto;
+/* Account row: avatar and name. The signed-out × sits on the mark's corner; the needs-attention dot matches the update dot. */
+.panel-foot .foot-account {
+  --badge-ring: var(--surface-1);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  min-width: 0;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 8px 0 4px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--ink-subtle);
+  color: var(--ink-muted);
   font: inherit;
   font-size: 12px;
 }
-
-.panel-foot .foot-link .icon {
+.panel-foot .foot-account.signed-out { color: var(--ink-subtle); }
+.panel-foot .foot-account:hover,
+.panel-foot .foot-account.active { --badge-ring: var(--surface-3); background: var(--surface-3); color: var(--ink); }
+.panel-foot .foot-account-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
   color: var(--ink-tertiary);
 }
+.panel-foot .foot-account-mark > .icon { width: 18px; height: 18px; }
+.panel-foot .foot-account-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panel-foot .account-x {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--badge-ring);
+  box-shadow: 0 0 0 1px var(--badge-ring);
+  pointer-events: none;
+}
+.panel-foot .account-x .icon { width: 8px; height: 8px; color: inherit; }
 
-.panel-foot .foot-link:hover {
-  background: var(--surface-3);
-  color: var(--ink);
+.account-menu { min-width: 220px; }
+.account-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 6px;
+}
+.account-menu-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.account-menu-email {
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.panel-foot .foot-link:hover .icon {
-  color: var(--ink);
+.panel-foot .iconbtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* In-app update CTA — same chrome as the neighbouring foot iconbtns. Never disabled. */
@@ -1913,6 +1951,7 @@ a.iconbtn,
 .update-notes ul { margin: 0; padding-left: 16px; }
 
 .panel-foot .foot-update-dot,
+.panel-foot .account-dot,
 .btn.update-act .foot-update-dot {
   position: absolute;
   /* Keep the badge inside the foot chrome — old -3/-3 + 1.15 scale kissed the hairline. */

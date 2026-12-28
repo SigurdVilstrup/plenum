@@ -587,6 +587,7 @@ async function setPref(partial, render = true) {
   clearTimeout(setPref._toast);
   setPref._toast = setTimeout(() => toast('Preferences saved', 'ok', { detail: 'Applied to this Mac' }), 320);
   if ('gravatar' in partial || 'graphColumns' in partial || 'graphRefPriority' in partial || 'laneRunStrip' in partial) paint();
+  if ('gravatar' in partial) paintAccountBtn();
   // Editor chrome lives on the board / file pane — refresh even while Settings is open
   // so closing Settings (or a later paint) never keeps a stale Cursor/VS Code glyph.
   if ('editor' in partial || 'editorPath' in partial) {
@@ -4173,7 +4174,7 @@ function paintPanel() {
   el.panel.classList.toggle('is-refreshing', refreshing);
   enhanceSelects(el.panel);
   el.panel.querySelector('[data-settings]')?.addEventListener('click', () => openSettings());
-  el.panel.querySelector('[data-account]')?.addEventListener('click', openTeam);
+  bindAccountBtn(el.panel.querySelector('[data-account]'));
   el.panel.querySelector('[data-feedback]')?.addEventListener('click', () => openFeedbackSheet());
   bindUpdateAct(el.panel);
   el.panel.querySelectorAll('[data-lane]').forEach((btn) => {
@@ -6585,12 +6586,19 @@ function stopFeedbackPick() {
 }
 
 function feedbackPickLabel(node) {
+  // Never put the account's name or email into a feedback report.
+  if (node.closest('[data-account], [data-account-row], .account-menu')) return 'Account';
+  const email = state.team.status?.email || '';
+  const scrub = (t) => {
+    for (const s of [email, email.split('@')[0], email && accountDisplayName(email)]) if (s?.length > 2) t = t.split(s).join('…');
+    return t;
+  };
   const aria = node.getAttribute('aria-label')?.trim();
-  if (aria) return aria.slice(0, 40);
+  if (aria) return scrub(aria).slice(0, 40);
   const title = node.getAttribute('title')?.trim();
-  if (title) return title.slice(0, 40);
-  const text = (node.innerText || '').replace(/\s+/g, ' ').trim();
-  if (text) return text.length > 40 ? text.slice(0, 40) : text;
+  if (title) return scrub(title).slice(0, 40);
+  const text = scrub((node.innerText || '').replace(/\s+/g, ' ').trim());
+  if (text) return text.slice(0, 40);
   return node.tagName.toLowerCase();
 }
 
@@ -6649,7 +6657,6 @@ function startFeedbackPick() {
 /** Footer shared by the board sidebar and the Settings sidebar so both look identical. */
 function panelFootHTML(active = '', { account = true } = {}) {
   const settingsActive = active === 'settings';
-  const accountActive = active === 'account';
   const u = state.update;
   const showUpdate = Boolean(u?.enabled);
   const tip = updateHoverTip(u);
@@ -6667,13 +6674,160 @@ function panelFootHTML(active = '', { account = true } = {}) {
       </button>`
     : '';
   return `<div class="panel-foot">
-    <div class="foot-start">
-      <button class="iconbtn${settingsActive ? ' active' : ''}" type="button" data-settings title="Settings ${MOD}," aria-label="Settings"${settingsActive ? ' aria-pressed="true"' : ''}>${iconHTML('gear-six')}</button>
-      ${account ? `<button class="iconbtn${accountActive ? ' active' : ''}" type="button" data-account title="Account" aria-label="Account"${accountActive ? ' aria-pressed="true"' : ''}>${iconHTML('user')}</button>` : ''}
+    ${account ? accountBtnHTML() : ''}
+    <div class="foot-tools">
       ${updateBtn}
+      <button class="iconbtn${settingsActive ? ' active' : ''}" type="button" data-settings title="Settings ${MOD}," aria-label="Settings"${settingsActive ? ' aria-pressed="true"' : ''}>${iconHTML('gear-six')}</button>
+      <button class="iconbtn" type="button" data-feedback title="Feedback" aria-label="Feedback">${iconHTML('pencil-simple')}</button>
     </div>
-    <button class="foot-link" type="button" data-feedback title="Feedback" aria-label="Feedback">${iconHTML('pencil-simple')}<span>Feedback</span></button>
   </div>`;
+}
+
+/** Signed in, but Vault & skills need a retry. The footer dot and the Account page's warning row both use this. */
+const teamNeedsAttention = (st) => Boolean(st?.signedIn && st.phase !== 'loaded' && st.phase !== 'loading'
+  && (st.active === true || st.phase === 'error'));
+
+/** Footer account row: a crossed-out user and "Sign in" when signed out, the account's avatar and name when signed in. */
+function accountBtnHTML() {
+  const st = state.team.status;
+  const open = Boolean(document.querySelector('.account-menu'));
+  const cls = `foot-account${open ? ' active' : ''}`;
+  const aria = `aria-haspopup="menu" aria-expanded="${open}"`;
+  const name = (text) => `<span class="foot-account-name">${esc(text)}</span>`;
+  if (!st) return `<button class="${cls}" type="button" data-account title="Account" ${aria}><span class="foot-account-mark">${iconHTML('user')}</span>${name('Account')}</button>`;
+  if (!st.signedIn) {
+    return `<button class="${cls} signed-out" type="button" data-account title="Sign in" aria-label="Sign in"><span class="foot-account-mark">${iconHTML('user')}<span class="account-x">${iconHTML('x')}</span></span>${name('Sign in')}</button>`;
+  }
+  const email = st.email || '';
+  const dot = teamNeedsAttention(st) ? '<span class="account-dot"></span>' : '';
+  return `<button class="${cls}" type="button" data-account title="${esc(email)}" aria-label="Account, signed in" ${aria}><span class="foot-account-mark">${accountAvatarHTML(st, 20)}${dot}</span>${name(accountDisplayName(email))}</button>`;
+}
+
+/** "jane.doe@…" reads as "Jane Doe": the account stores no name, so the email's local part stands in. */
+const accountDisplayName = (email) => (email.split('@')[0] || 'Account')
+  .split(/[._-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ') || 'Account';
+
+/** Gravatar face over the email's initial; follows the Privacy → Gravatar switch. */
+function accountAvatarHTML(st, size) {
+  const email = st.email || '';
+  return whoMarkHTML({ author: email.split('@')[0] || email, email, avatarHash: st.avatarHash }, { gravatar: state.prefs.gravatar !== false, size });
+}
+
+/** Swap the footer account button when the account or the Gravatar switch changes, without repainting the board. */
+function paintAccountBtn() {
+  const btn = el.panel?.querySelector('[data-account]');
+  if (!btn) return;
+  const html = accountBtnHTML();
+  if (btn.dataset.html === html) return; // unchanged: keep the loaded avatar image
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const next = tpl.content.firstElementChild;
+  next.dataset.html = html;
+  btn.replaceWith(next);
+  bindAccountBtn(next);
+}
+
+function bindAccountBtn(btn) {
+  if (!btn) return;
+  dropBrokenAvatars(btn);
+  // Keep the outside-click handler from closing the menu, so this click can toggle it instead.
+  btn.addEventListener('mousedown', (e) => { if (document.querySelector('.account-menu')) e.stopPropagation(); });
+  btn.addEventListener('click', () => toggleAccountMenu(btn));
+}
+
+async function toggleAccountMenu(btn) {
+  const openMenu = document.querySelector('.account-menu');
+  if (openMenu) { openMenu.remove(); return; }
+  if (!state.team.status) {
+    try { state.team.status = await invoke('team.status'); } catch { return; }
+    paintAccountBtn();
+    btn = el.panel.querySelector('[data-account]') || btn;
+  }
+  if (!state.team.status?.signedIn) { openTeamSignIn(); return; }
+  openAccountMenu(btn);
+}
+
+/** Account menu above the footer button: who is signed in, account shortcuts, sign out. The board stays put. */
+function openAccountMenu(btn) {
+  const st = state.team.status;
+  const r = btn.getBoundingClientRect();
+  const { menu, add, addSep } = ctxMenuAt(r.left, r.top);
+  menu.classList.add('account-menu');
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', `Signed in as ${st.email || 'Plenum account'}`);
+  const warn = teamNeedsAttention(st);
+  const line = st.offline ? ['warn', 'Offline']
+    : st.phase === 'loading' ? ['', 'Checking…']
+      : warn ? ['warn', 'Vault & skills not loaded'] : ['on', 'Signed in'];
+  const head = document.createElement('div');
+  head.className = 'account-menu-head';
+  head.setAttribute('aria-hidden', 'true');
+  head.innerHTML = `${accountAvatarHTML(st, 32)}<span class="account-menu-who"><span class="account-menu-email">${esc(st.email || 'Plenum account')}</span><span class="status ${line[0]}"><i></i>${esc(line[1])}</span></span>`;
+  dropBrokenAvatars(head);
+  menu.appendChild(head);
+  addSep();
+  if (warn) {
+    add('Retry', () => retryTeam(), { icon: 'arrows-clockwise' });
+    addSep();
+  }
+  if (st.phase === 'loaded') {
+    add('Vault', () => openSettings('vault'), { icon: 'lock-key' });
+    add('Skills', () => openSettings('skills'), { icon: 'sparkle' });
+  }
+  if (accountConventions()) add('Conventions', () => openSettings('conventions'), { icon: 'sliders-horizontal' });
+  addSep();
+  add('Account settings…', () => openSettings('account'), { icon: 'gear-six' });
+  addSep();
+  add('Sign out…', () => signOutFromMenu());
+  const items = [...menu.querySelectorAll('button')];
+  items.forEach((b) => b.setAttribute('role', 'menuitem'));
+  // Every close path (item click, outside click, Esc, dismissCtxMenus) ends in remove(): sync the button there.
+  const remove = menu.remove.bind(menu);
+  menu.remove = () => {
+    if (!menu.isConnected) return; // a stale outside-click listener must not repaint the button mid-click
+    remove();
+    paintAccountBtn();
+  };
+  menu.addEventListener('keydown', (e) => {
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      menu.remove();
+      el.panel.querySelector('[data-account]')?.focus();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      items[(i + step + items.length) % items.length]?.focus();
+    }
+  });
+  attachCtxMenu(menu);
+  placeCtxMenu(menu, r.left, r.top - menu.offsetHeight - 6);
+  paintAccountBtn();
+  items[0]?.focus();
+}
+
+async function retryTeam() {
+  try { state.team.status = await invoke('team.start'); } catch { return; }
+  paintAccountBtn();
+}
+
+/** Ask before signing out. Settings and the account menu both go through this. */
+async function confirmTeamSignOut() {
+  const ok = await confirmSheet({
+    title: 'Sign out of Plenum?',
+    body: teamLoaded() ? 'Conventions, secrets and skills already on this Mac stay. Sync stops.' : 'Conventions stop applying on this Mac until you sign in again.',
+    confirm: 'Sign out',
+  });
+  if (ok) clearTeamPanelState();
+  return ok;
+}
+
+async function signOutFromMenu() {
+  if (!(await confirmTeamSignOut())) return;
+  try { state.team.status = await invoke('team.signOut'); } catch { return; }
+  paintAccountBtn();
+  toast('Signed out', 'ok');
 }
 
 /** Ask before quitting — lanes and their services stop when Plenum closes. */
@@ -10822,7 +10976,7 @@ const SETTINGS_PAGES = {
     return `<h1>Privacy</h1><p class="lede">What Plenum asks you, and what it looks up outside ${MACHINE}.</p>
       <div class="list">
         ${settingsRow('pencil-simple', 'Feedback prompts', '', 'A rare check-in, and Report on errors', switchHTML('feedbackPrompts', p.feedbackPrompts !== false, 'Feedback prompts'), 'After about a week, then roughly monthly, a sticky notification asks how Plenum is going when you have been idle. After an update it waits about half an hour, then asks on your next click or key — not out of the blue. Your answer is not sent anywhere. Good may ask for a GitHub star once. Not great opens Feedback, which becomes a GitHub issue only if you file it. Stays until you answer or dismiss. Off also hides the Report link on errors. Feedback in the palette always works.')}
-        ${settingsRow('user', 'Gravatar avatars', '', 'From commit email', switchHTML('gravatar', p.gravatar !== false, 'Gravatar avatars'), 'Face from a hash of the commit email. No account. Off keeps letter marks only.')}
+        ${settingsRow('user', 'Gravatar avatars', '', 'From commit and account email', switchHTML('gravatar', p.gravatar !== false, 'Gravatar avatars'), 'Face from a hash of the commit email, and of your Plenum account email in the sidebar. Off keeps letter marks only.')}
       </div>`;
   },
   lane: () => lanePageHTML(),
@@ -13248,6 +13402,7 @@ async function loadTeam() {
   const before = teamNavSig(state.team.status);
   try { state.team.status = await invoke('team.status'); } catch { return; }
   if (!teamLoaded()) clearTeamPanelState();
+  paintAccountBtn();
   if (!state.settings.open) return;
   const { page } = state.settings;
   // Account pages show the status itself; elsewhere only the sidebar changes, so typing isn't interrupted.
@@ -13268,6 +13423,7 @@ async function refreshAccountState(event) {
     return;
   }
   try { state.team.status = await api.invoke('team.status'); } catch { /* keep the last state */ }
+  paintAccountBtn();
 }
 
 const teamLoaded = () => Boolean(state.team.status?.signedIn && state.team.status.phase === 'loaded');
@@ -13329,7 +13485,7 @@ function accountPageHTML() {
     extra = settingsRow('users-three', 'Vault &amp; skills', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Downloading and checking signature…</span>');
   } else if (st.phase === 'loaded') {
     extra = `${settingsRow('lock-key', 'Vault', '', 'Secrets on every Mac, end-to-end encrypted.', '<button class="btn" type="button" data-page-link="vault">Open</button>')}${settingsRow('sparkle', 'Skills', '', 'Your agent skills on every Mac.', '<button class="btn" type="button" data-page-link="skills">Open</button>')}`;
-  } else if (st.active === true || st.phase === 'error') {
+  } else if (teamNeedsAttention(st)) {
     const msg = st.error?.message || (st.offline ? 'Vault & skills load when you’re back online.' : 'Vault & skills aren’t available right now.');
     extra = settingsRow('warning-circle', 'Vault &amp; skills not loaded', '', esc(msg), '<button class="btn" type="button" data-team-retry>Retry</button>');
   }
@@ -13494,8 +13650,9 @@ function renderTeamSignIn() {
       t.codeSent = false;
       t.code = '';
       closeSheet();
+      paintAccountBtn();
+      if (state.settings.open) loadTeam();
       toast(`Signed in as ${t.email}`, 'ok');
-      openSettings('account');
     });
     codeForm.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
     input.addEventListener('input', () => {
@@ -13558,13 +13715,7 @@ function bindTeam(root) {
     renderSettings();
   }));
   root.querySelector('[data-team-signout]')?.addEventListener('click', async () => {
-    const ok = await confirmSheet({
-      title: 'Sign out of Plenum?',
-      body: teamLoaded() ? 'Conventions, secrets and skills already on this Mac stay. Sync stops.' : 'Conventions stop applying on this Mac until you sign in again.',
-      confirm: 'Sign out',
-    });
-    if (!ok) return;
-    clearTeamPanelState();
+    if (!(await confirmTeamSignOut())) return;
     run(async () => { t.status = await invoke('team.signOut'); });
   });
   const slot = root.querySelector('[data-team-panel]');
@@ -16632,6 +16783,7 @@ async function boot() {
       refresh().catch(() => {});
     });
   }
+  refreshAccountState();
   if (typeof api?.onTeam === 'function') {
     api.onTeam((payload) => {
       if (payload?.event === 'code') { fillTeamCode(payload.code); return; }

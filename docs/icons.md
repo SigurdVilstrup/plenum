@@ -142,7 +142,8 @@ All icons added for resources and usage were vendored from `@phosphor-icons/core
 | Action | Icon | Notes |
 | --- | --- | --- |
 | Settings | `gear-six` | |
-| Account (placeholder) | `user` | |
+| Account, signed out | `user` + small `x` badge | Footer; click opens sign-in |
+| Account, signed in | Gravatar face over the email's initial (no glyph) | Footer; click opens the account menu. Red dot, like the update dot, when Vault & skills need a retry |
 | Feedback | `pencil-simple` | |
 | Star on GitHub (prompt) | `star` | Outline Star control after a Good rating on the sticky toast; accounts still use `github-logo` |
 | Filter / search | `magnifying-glass` | |

@@ -1758,7 +1758,8 @@ button.env-link {
   overflow: visible;
   flex: none;
 }
-.window.app .row .avatar {
+.window.app .row .avatar,
+.panel-foot .foot-account .avatar {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -1774,12 +1775,18 @@ button.env-link {
   background: color-mix(in srgb, hsl(var(--avatar-hue, 210) 48% 58%) 28%, var(--surface-2));
   border: 1px solid color-mix(in srgb, hsl(var(--avatar-hue, 210) 40% 50%) 35%, var(--hairline));
 }
-.window.app .row .avatar img {
+.window.app .row .avatar img,
+.panel-foot .foot-account .avatar img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.panel-foot .foot-account .avatar {
+  width: 20px;
+  height: 20px;
+  font-size: 10.5px;
 }
 /* Tool identity is the corner badge - no assisted/agent kind ring. */
 .window.app .row .ai-badge {
@@ -2078,7 +2085,10 @@ html.feedback-redact #loading-error-msg,
 html.feedback-redact .tab:not(.add),
 html.feedback-redact .settings-body .mono,
 html.feedback-redact .palette .item .label,
-html.feedback-redact .palette .item .path {
+html.feedback-redact .palette .item .path,
+html.feedback-redact .account-menu-email,
+html.feedback-redact .settings-nav .account-row .account-who,
+html.feedback-redact .panel-foot .foot-account:not(.signed-out) .foot-account-name {
   color: transparent !important;
   background: color-mix(in srgb, var(--surface-3) 88%, var(--hairline)) !important;
   border-radius: 4px;
@@ -2091,7 +2101,9 @@ html.feedback-redact .palette .item .path {
 html.feedback-redact .row .who .avatar,
 html.feedback-redact .authorship-pill .avatar,
 html.feedback-redact .lane-head .avatar,
-html.feedback-redact .changes-head .avatar {
+html.feedback-redact .changes-head .avatar,
+html.feedback-redact .panel-foot .foot-account .avatar,
+html.feedback-redact .account-menu-head .avatar {
   background: color-mix(in srgb, var(--surface-3) 88%, var(--hairline)) !important;
   border-color: transparent !important;
   color: transparent !important;
@@ -2102,6 +2114,8 @@ html.feedback-redact .row .who .avatar img,
 html.feedback-redact .authorship-pill .avatar img,
 html.feedback-redact .lane-head .avatar img,
 html.feedback-redact .changes-head .avatar img,
+html.feedback-redact .panel-foot .foot-account .avatar img,
+html.feedback-redact .account-menu-head .avatar img,
 html.feedback-redact .changes-head .ai-badge,
 html.feedback-redact .row .who .ai-badge,
 html.feedback-redact .row .who .who-mark,
@@ -4018,7 +4032,8 @@ body.is-row-resizing * {
 .changes-head.commit-head { align-items: flex-start; }
 .changes-head .commit-who { flex: none; margin-top: 1px; }
 .changes-head .who-mark { position: relative; display: inline-block; width: 32px; height: 32px; }
-.changes-head .avatar {
+.changes-head .avatar,
+.account-menu-head .avatar {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -4034,7 +4049,8 @@ body.is-row-resizing * {
   background: color-mix(in srgb, hsl(var(--avatar-hue, 210) 48% 58%) 28%, var(--surface-2));
   border: 1px solid color-mix(in srgb, hsl(var(--avatar-hue, 210) 40% 50%) 35%, var(--hairline));
 }
-.changes-head .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.changes-head .avatar img,
+.account-menu-head .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .changes-head .ai-badge {
   position: absolute;
   right: -3px;

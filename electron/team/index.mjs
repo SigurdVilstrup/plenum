@@ -7,7 +7,7 @@ import * as free from './free.mjs';
 import { createCache, download, resolveBundle, importMain } from './loader.mjs';
 import { API_MAJOR, SUPABASE_URL, SUPABASE_KEY } from './config.mjs';
 import * as secrets from '../lane/secrets.mjs';
-import { listWorktrees } from '../git/board.mjs';
+import { emailAvatarHash, listWorktrees } from '../git/board.mjs';
 import { appendLiteralExcludes } from '../git/exclude.mjs';
 import { git } from '../git/run.mjs';
 
@@ -103,6 +103,7 @@ export function status() {
     signedIn: !!acct.signedIn,
     userId: acct.userId ?? null,
     email: acct.email ?? null,
+    avatarHash: acct.signedIn ? emailAvatarHash(acct.email) : '',
     active: acct.active ?? null,
     phase,
     offline,
