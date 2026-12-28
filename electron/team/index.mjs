@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as account from './account.mjs';
 import * as free from './free.mjs';
+import { lanePolicyText } from '../agents/lane-policy.mjs';
 import { createCache, download, resolveBundle, importMain } from './loader.mjs';
 import { API_MAJOR, SUPABASE_URL, SUPABASE_KEY } from './config.mjs';
 import * as secrets from '../lane/secrets.mjs';
@@ -110,6 +111,7 @@ export function status() {
     version: bundle?.version ?? null,
     error: error ? { code: error.code ?? null, message: error.message } : null,
     conventions: free.conventions(),
+    lanePolicyText: lanePolicyText(free.conventions()),
   };
 }
 

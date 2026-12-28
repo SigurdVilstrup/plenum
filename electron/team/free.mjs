@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as account from './account.mjs';
 import * as secrets from '../lane/secrets.mjs';
+import { laneInstructionError, normalizeLanePolicy, writeLanePolicy } from '../agents/lane-policy.mjs';
 
 const DEVICE_KEY = 'FREE_DEVICE';
 const POLL_MS = 5 * 60_000;
@@ -20,6 +21,8 @@ export const DEFAULT_CONVENTIONS = Object.freeze({
   mergeMode: 'merge', // merge | squash | ff | no-commit
   pullDiverged: 'ask', // ask | rebase | merge
   trailers: '',
+  newLane: '', // '' until picked | ask | branch | task | never | auto
+  laneInstruction: '', // what agents follow on auto
 });
 const CHOICES = {
   commitStyle: ['any', 'conventional'],
@@ -47,10 +50,11 @@ export function trailersError(t) {
   return '';
 }
 
-/** Known fields only; anything invalid falls back to the default. */
+/** Known fields are checked; anything invalid falls back to the default. Fields a newer
+ * Plenum added are kept as they are, so an older Mac doesn't wipe them when it saves. */
 export function normalizeConventions(input) {
   const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const out = { ...DEFAULT_CONVENTIONS };
+  const out = { ...src, ...DEFAULT_CONVENTIONS, ...normalizeLanePolicy(src) };
   for (const [k, opts] of Object.entries(CHOICES)) if (opts.includes(src[k])) out[k] = src[k];
   if (typeof src.branchPattern === 'string' && !branchPatternError(src.branchPattern)) out.branchPattern = src.branchPattern.trim();
   if (typeof src.trailers === 'string' && !trailersError(src.trailers)) {
@@ -76,6 +80,12 @@ function saveCache() {
     fs.mkdirSync(account.teamDir(), { recursive: true });
     fs.writeFileSync(cacheFile(), JSON.stringify(conv));
   } catch (err) { console.error('conventions cache:', err); }
+  savePolicy();
+}
+
+/** The lane rule the MCP server hands agents; only while signed in. */
+function savePolicy() {
+  try { writeLanePolicy(userId ? conv.data : null, account.teamDir()); } catch (err) { console.error('lane policy:', err); }
 }
 
 function loadCache(uid) {
@@ -144,6 +154,7 @@ export async function start(uid, h) {
     devices = null;
     removedFired = false;
     conv = loadCache(uid);
+    savePolicy();
   }
   deviceId ??= await ensureDevice(uid);
   clearInterval(pollTimer);
@@ -165,6 +176,7 @@ export function stop() {
   userId = null;
   deviceId = null;
   devices = null;
+  savePolicy();
 }
 
 async function sync() {
@@ -261,6 +273,7 @@ export async function setConventions(patch) {
   const p = patch && typeof patch === 'object' ? patch : {};
   if ('branchPattern' in p && branchPatternError(p.branchPattern)) throw new Error(branchPatternError(p.branchPattern));
   if ('trailers' in p && trailersError(p.trailers)) throw new Error(trailersError(p.trailers));
+  if ('laneInstruction' in p && laneInstructionError(p.laneInstruction)) throw new Error(laneInstructionError(p.laneInstruction));
   conv = { ...conv, data: normalizeConventions({ ...conv.data, ...p }), dirty: true };
   saveCache();
   hooks.notify('free');

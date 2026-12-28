@@ -7,6 +7,7 @@ import path from 'node:path';
 import * as account from './account.mjs';
 import * as free from './free.mjs';
 import { setDefaultKeyProviderForTests } from '../lane/secrets.mjs';
+import { readLanePolicy } from '../agents/lane-policy.mjs';
 
 const prevHome = process.env.HOME;
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-free-test-'));
@@ -83,6 +84,26 @@ test('registers this Mac with a lane count, syncs conventions, survives offline 
   await free.start('user-a', {});
   assert.equal(removed, 1);
   assert.equal(free.conventions(), null, 'nothing applies once signed out');
+  assert.equal(readLanePolicy(account.teamDir()), null, 'agents stop getting the lane rule once signed out');
+});
+
+test('lane rule syncs, reaches the MCP file, and fields from newer Macs survive a save', async () => {
+  const s = server();
+  s.conv = { data: { newLane: 'branch', fromNewerMac: 'keep me' }, version: 1 };
+  free.stop();
+  await account.verifyCode('a@x.com', '123456');
+  await free.start('user-a', { countLanes: () => 0 });
+  assert.equal(free.conventions().newLane, 'branch');
+  assert.deepEqual(readLanePolicy(account.teamDir()), { newLane: 'branch', laneInstruction: '' });
+
+  await free.setConventions({ newLane: 'auto', laneInstruction: '  Lane per feature.  ' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(s.conv.data.laneInstruction, 'Lane per feature.');
+  assert.equal(s.conv.data.fromNewerMac, 'keep me', 'unknown fields are not wiped');
+  assert.equal(readLanePolicy(account.teamDir()).newLane, 'auto');
+  await assert.rejects(free.setConventions({ laneInstruction: 'x'.repeat(1001) }), /1,000/);
+  assert.equal(free.normalizeConventions({ newLane: 'nope' }).newLane, '', 'unknown choice falls back to unset');
+  free.stop();
 });
 
 test("another account's cached conventions are never applied", async () => {

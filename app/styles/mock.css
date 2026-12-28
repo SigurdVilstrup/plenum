@@ -4271,7 +4271,8 @@ a.navitem {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
 }
-.setup .setup-agent-prompt {
+.setup .setup-agent-prompt,
+.settings-body .lane-policy-text {
   margin: 0;
   padding: 12px 14px;
   border: 1px solid var(--hairline);
@@ -4723,3 +4724,8 @@ a.btn {
 
 /* Settings → Conventions: multi-line trailers field */
 textarea.input.conv-trailers { resize: vertical; min-height: 44px; line-height: 1.5; }
+
+/* Settings → Conventions → Lanes */
+.settings-body .conv-lane-instr { margin-top: 8px; }
+.settings-body .conv-lane-text { width: 100%; font-family: var(--font); }
+.settings-body [data-lane-policy-text] .team-note { margin: 12px 0 6px; }

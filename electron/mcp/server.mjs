@@ -34,6 +34,7 @@ import { laneUsageSummary, sampleUsage } from '../lane/usage.mjs';
 import { createLane, removeLane } from '../git/ops.mjs';
 import { git } from '../git/run.mjs';
 import { getAgentSettings } from '../agents/settings.mjs';
+import { lanePolicyText, readLanePolicy } from '../agents/lane-policy.mjs';
 import { refusal } from '../agents/gate.mjs';
 
 const PROTOCOL = '2024-11-05';
@@ -46,6 +47,12 @@ export const INSTRUCTIONS = [
   'Never ask the user to paste a secret into chat, never write a value into a file or commit, and don\'t read .env files or process environments to find one. If a name is missing, ask the user to add it in Plenum → Settings → Secrets.',
   'secrets.get returns raw values only when the user has turned that on for a key. It is a last resort for when a value must be typed by hand; prefer lane.exec.',
 ].join('\n\n');
+
+/** INSTRUCTIONS plus the user's synced rule for new lanes, read fresh for each client. */
+export function instructions(dir) {
+  const lanes = lanePolicyText(readLanePolicy(dir));
+  return lanes ? `${INSTRUCTIONS}\n\n${lanes}` : INSTRUCTIONS;
+}
 
 const TOOLS = [
   {
@@ -554,7 +561,7 @@ export async function handleMessage(msg) {
           protocolVersion: PROTOCOL,
           capabilities: { tools: {}, prompts: {} },
           serverInfo: SERVER_INFO,
-          instructions: INSTRUCTIONS,
+          instructions: instructions(),
         },
       };
     }

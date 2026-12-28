@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { toolNames, handleMessage, callTool, compactBoardStatus, instanceSummary } from './server.mjs';
+import { toolNames, handleMessage, callTool, compactBoardStatus, instanceSummary, instructions, INSTRUCTIONS } from './server.mjs';
+import { writeLanePolicy } from '../agents/lane-policy.mjs';
 import { setAgentSettings, defaultAgentSettings } from '../agents/settings.mjs';
 import * as supervisor from '../lane/supervisor.mjs';
 
@@ -89,6 +90,16 @@ test('initialize advertises tools capability', async () => {
   assert.ok(res.result.capabilities.tools);
   assert.match(res.result.instructions, /lane\.exec/);
   assert.match(res.result.instructions, /Never ask the user to paste a secret/);
+});
+
+test("instructions add the user's lane rule only when one is set", () => {
+  const dir = path.join(HOME, 'team');
+  assert.equal(instructions(dir), INSTRUCTIONS);
+  writeLanePolicy({ newLane: 'never' }, dir);
+  assert.match(instructions(dir), /\n\nLanes: .*Don't call lane\.create/);
+  fs.writeFileSync(path.join(dir, 'lane-policy.json'), 'not json');
+  assert.equal(instructions(dir), INSTRUCTIONS);
+  writeLanePolicy(null, dir);
 });
 
 test('lane.exec injects secrets by name and every result shows [secret:NAME]; gated by run', async () => {

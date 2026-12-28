@@ -13495,6 +13495,32 @@ function accountPageHTML() {
     ${st.phase === 'loaded' ? `<p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>` : ''}`;
 }
 
+/** When agents make a new lane: [value, label, hint]. Mirrors NEW_LANE in electron/agents/lane-policy.mjs. */
+const NEW_LANE_CHOICES = [
+  ['ask', 'Ask', 'Ask you before making a lane.'],
+  ['branch', 'Per branch', 'One lane per branch. Reuse the branch’s lane if it has one.'],
+  ['task', 'Per task', 'A fresh lane for every task.'],
+  ['never', 'Never', 'Work where they are. You make lanes.'],
+  ['auto', 'Auto', 'Follow your instruction below.'],
+];
+
+const policyTextHTML = (text) => (text ? `<p class="team-note">What agents see:</p><pre class="lane-policy-text" tabindex="0">${esc(text)}</pre>` : '');
+
+function lanePolicyHTML(c) {
+  const st = state.team.status;
+  const unset = c.newLane ? '' : ' Not set yet, so agents decide for themselves.';
+  const radios = NEW_LANE_CHOICES.map(([v, t, d]) =>
+    `<label class="list-row compact choice"><input type="radio" name="newLane" value="${v}" data-conv-lane${v === c.newLane ? ' checked' : ''} /><div class="name">${t}<small>${d}</small></div></label>`).join('');
+  const instr = c.newLane === 'auto'
+    ? `<div class="list conv-lane-instr">${settingsRow('pencil-simple', 'Instruction', 'What agents follow on Auto', `<textarea class="input conv-trailers conv-lane-text" data-conv="laneInstruction" rows="3" maxlength="1000" placeholder="New lane for features and multi-file fixes. Small fixes stay on the current lane." aria-label="Instruction for agents" spellcheck="true">${esc(c.laneInstruction)}</textarea>`, '', 'Up to 1,000 characters.')}</div>`
+    : '';
+  const text = st?.lanePolicyText || '';
+  return `<div class="group-head">Lanes<small>When agents make a new lane. Agents pick this up when they next connect. To block lanes on this Mac, turn off Create lanes in Settings → Agents.${unset}</small></div>
+    <div class="list" role="radiogroup" aria-label="When agents make a new lane">${radios}</div>
+    ${instr}
+    <div data-lane-policy-text>${policyTextHTML(text)}</div>`;
+}
+
 /** Settings → Personal → Conventions: git rules synced to the account. */
 function conventionsPageHTML() {
   const c = accountConventions();
@@ -13504,7 +13530,7 @@ function conventionsPageHTML() {
       `<option value="${esc(v)}"${v === c[key] ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   const text = (key, ph, label) => `<input class="input mono" data-conv="${key}" value="${esc(c[key])}" placeholder="${esc(ph)}" aria-label="${esc(label)}" spellcheck="false" />`;
   const offline = state.team.status?.offline ? '<p class="team-note">Offline. Edits save on this Mac and sync when you’re back online.</p>' : '';
-  return `<h1>Conventions</h1><p class="lede">How you name, commit and merge. Synced to your account and used on every Mac you sign in on.</p>${offline}
+  return `<h1>Conventions</h1><p class="lede">How you name, commit, merge and make lanes. Synced to your account and used on every Mac you sign in on.</p>${offline}
     <div class="group-head">Git</div>
     <div class="list">
       ${settingsRow('git-branch', 'Branch names', 'New lanes suggest names in this shape', '', text('branchPattern', 'feat/<topic>', 'Branch name pattern'), '<topic> becomes the lane name, e.g. feat/invoice-pdf.')}
@@ -13517,12 +13543,22 @@ function conventionsPageHTML() {
     <div class="list">
       ${settingsRow('warning-circle', 'Style mismatch', c.commitStyle === 'conventional' ? 'Message doesn’t match the commit style' : 'Set Commit style to Conventional commits first', '', sel('styleCheck', [['warn', 'Warn'], ['block', 'Block'], ['off', 'Off']], 'Commit style check', c.commitStyle !== 'conventional'))}
       ${settingsRow('lock-key', 'Secret values', 'Changes contain a value from this project’s Secrets', '', sel('secretCheck', [['block', 'Block'], ['warn', 'Warn'], ['off', 'Off']], 'Secret value check'), 'Values from Settings → Secrets, 6 characters or longer. Checked on this Mac; values never leave it.')}
-    </div>`;
+    </div>
+    ${lanePolicyHTML(c)}`;
 }
 
 async function loadDevices() {
   try { state.team.devices = await api.invoke('team.devices'); } catch { /* keep the last list */ }
   if (state.settings.open && state.settings.page === 'account') renderSettings();
+}
+
+/** The agent text comes from the main process (same words the MCP server sends). */
+async function refreshLanePolicy(redraw) {
+  try { state.team.status = await api.invoke('team.status'); } catch { /* keep the last text */ }
+  if (redraw) { renderSettings(); return; } // shows or hides the instruction row
+  const box = el.settingsBody.querySelector('[data-lane-policy-text]');
+  const text = state.team.status?.lanePolicyText || '';
+  if (box) box.innerHTML = policyTextHTML(text);
 }
 
 function bindConventions(root) {
@@ -13531,12 +13567,14 @@ function bindConventions(root) {
       const conventions = await api.invoke('team.setConventions', patch);
       if (state.team.status) state.team.status = { ...state.team.status, conventions };
       if ('commitStyle' in patch) renderSettings(); // enables the style check row
+      if ('newLane' in patch || 'laneInstruction' in patch) await refreshLanePolicy('newLane' in patch);
     } catch (err) {
       toast(cleanIpcError(err, 'Couldn’t save'), 'bad');
       if (input) input.value = accountConventions()?.[input.dataset.conv] ?? '';
     }
   };
   root.querySelectorAll('select[data-conv]').forEach((n) => n.addEventListener('change', () => save({ [n.dataset.conv]: n.value })));
+  root.querySelectorAll('input[data-conv-lane]').forEach((n) => n.addEventListener('change', () => save({ newLane: n.value })));
   root.querySelectorAll('input[data-conv], textarea[data-conv]').forEach((n) => n.addEventListener('change', () => save({ [n.dataset.conv]: n.value.trim() }, n)));
 }
 
@@ -15265,7 +15303,7 @@ function paletteCommands() {
     { id: 'resources', label: 'Resources: memory, CPU, uptime', run: () => openSettings('resources'), when: !!state.board, match: ['usage', 'memory', 'cpu', 'uptime', 'budget'] },
     { id: 'graph-cols', label: 'Graph columns…', run: () => openSettings('graph'), match: ['columns', 'sha', 'author', 'hide', 'reorder'] },
     { id: 'account', label: state.team.status?.signedIn ? 'Account…' : 'Sign in…', run: openTeam, match: ['account', 'login', 'sign in', 'sign out', 'vault', 'skills'] },
-    { id: 'conventions', label: 'Conventions…', run: () => openSettings('conventions'), when: Boolean(state.team.status?.signedIn), match: ['conventions', 'branch names', 'commit style', 'trailers', 'merge mode'] },
+    { id: 'conventions', label: 'Conventions…', run: () => openSettings('conventions'), when: Boolean(state.team.status?.signedIn), match: ['conventions', 'branch names', 'commit style', 'trailers', 'merge mode', 'new lane', 'lanes', 'worktree'] },
     { id: 'vault', label: 'Vault…', run: () => openSettings('vault'), when: teamLoaded(), match: ['vault', 'synced secrets', 'recovery key'] },
     { id: 'skills', label: 'Skills…', run: () => openSettings('skills'), when: teamLoaded(), match: ['skills', 'agent skills'] },
     { id: 'privacy', label: 'Privacy…', run: () => openSettings('privacy'), match: ['gravatar', 'feedback', 'avatars'] },
