@@ -38,6 +38,15 @@ test('classify Devin and Aider trailers', () => {
   assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Generated-with: Aider').tool, 'Aider');
 });
 
+test('classify newer agent trailers to badge labels', () => {
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: Amp <amp@ampcode.com>').tool, 'Amp');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-Authored-By: opencode <noreply@opencode.ai>').tool, 'OpenCode');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>').tool, 'Qwen Code');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: ChatGPT <noreply@openai.com>').tool, 'ChatGPT');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: coderabbitai[bot] <1+coderabbitai[bot]@users.noreply.github.com>').tool, 'CodeRabbit');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: google-labs-jules[bot] <1+google-labs-jules[bot]@users.noreply.github.com>').tool, 'Jules');
+});
+
 test('emailAvatarHash normalizes and hashes', () => {
   assert.equal(emailAvatarHash(''), '');
   assert.equal(emailAvatarHash('  Ada@Example.COM '), emailAvatarHash('ada@example.com'));

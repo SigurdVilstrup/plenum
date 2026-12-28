@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appendTrailers, checkCommit, findSecretValues, matchesCommitStyle } from './commit-check.mjs';
+import { appendTrailers, checkCommit, stripAgentTrailers, findSecretValues, matchesCommitStyle } from './commit-check.mjs';
 import { normalizeConventions } from '../team/free.mjs';
 
 function repo() {
@@ -34,6 +34,62 @@ test('trailers are added once', () => {
   assert.equal(appendTrailers(appendTrailers('feat: x', t), t), 'feat: x\n\nSigned-off-by: A <a@x>');
   assert.equal(appendTrailers('feat: x\n\nCo-Authored-By: B <b@x>', t), 'feat: x\n\nCo-Authored-By: B <b@x>\nSigned-off-by: A <a@x>');
   assert.equal(appendTrailers('feat: x', ''), 'feat: x');
+});
+
+test('agent credit lines are removed, people are kept', () => {
+  const msg = [
+    'feat: x', '', 'body', '', '🤖 Generated with [Claude Code](https://claude.com/claude-code)', '',
+    'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>',
+    'Co-authored-by: Cursor Agent <cursoragent@cursor.com>',
+    'Co-authored-by: Copilot <198982749+Copilot@users.noreply.github.com>',
+    'Co-authored-by: Devin Smith <devin@acme.com>',
+    'Signed-off-by: A <a@x>',
+  ].join('\n');
+  assert.equal(stripAgentTrailers(msg), 'feat: x\n\nbody\n\nCo-authored-by: Devin Smith <devin@acme.com>\nSigned-off-by: A <a@x>');
+  assert.equal(stripAgentTrailers('fix: y\n\nCo-Authored-By: Claude <noreply@anthropic.com>'), 'fix: y');
+  assert.equal(stripAgentTrailers('docs: how Claude Code generated with care'), 'docs: how Claude Code generated with care');
+});
+
+const agent = [
+ 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>',
+ '🤖 Generated with [Claude Code](https://claude.com/claude-code)',
+ 'Co-authored-by: Cursor Agent <cursoragent@cursor.com>',
+ 'Made-with: Cursor',
+ 'Co-authored-by: Copilot <copilot@github.com>',
+ 'Co-authored-by: Copilot <198982749+Copilot@users.noreply.github.com>',
+ 'Agent-Logs-Url: https://github.com/o/r/tasks/123',
+ 'Co-authored-by: Codex <noreply@openai.com>',
+ 'Co-authored-by: aider (gpt-4o) <noreply@aider.chat>',
+ 'Co-authored-by: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>',
+ 'Co-authored-by: Amp <amp@ampcode.com>',
+ 'Amp-Thread-ID: https://ampcode.com/threads/T-123',
+ 'Co-Authored-By: opencode <noreply@opencode.ai>',
+ 'Generated with opencode',
+ 'Co-Authored-By: Charm Crush <crush@charm.land>',
+ 'Assisted-by: GLM-5.1 via Crush <crush@charm.land>',
+ '💘 Generated with Crush',
+ 'Co-authored-by: openhands <openhands@all-hands.dev>',
+ 'Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>',
+ 'Co-authored-by: GLM-5.3 <noreply@z.ai>',
+ 'Co-authored-by: google-labs-jules[bot] <161369871+google-labs-jules[bot]@users.noreply.github.com>',
+ 'Co-authored-by: devin-ai-integration[bot] <158243242+devin-ai-integration[bot]@users.noreply.github.com>',
+ 'Co-authored-by: coderabbitai[bot] <136622811+coderabbitai[bot]@users.noreply.github.com>',
+ 'Generated with ChatGPT',
+ 'Co-authored-by: ChatGPT <noreply@openai.com>',
+ 'Generated with CodeRabbit',
+];
+const human = [
+ 'Co-authored-by: Devin Smith <devin@acme.com>',
+ 'Co-authored-by: Jane <jane@anthropic.com>',
+ 'Co-authored-by: Sam <123+devin@users.noreply.github.com>',
+ 'Co-authored-by: Ampere Lee <ampere@sample.com>',
+ 'Co-authored-by: Jules Martin <jules@example.fr>',
+ 'Signed-off-by: A <a@x>',
+ 'Co-authored-by: Ada <456+ada@users.noreply.github.com>',
+];
+test('credit lines from known agents are removed, people with similar names or employers are kept', () => {
+  for (const l of agent) assert.equal(stripAgentTrailers(`fix: y\n\n${l}`), 'fix: y', l);
+  for (const l of human) assert.equal(stripAgentTrailers(`fix: y\n\n${l}`), `fix: y\n\n${l}`, l);
 });
 
 test('finds secret values in staged, unstaged and untracked changes without returning them', async () => {
@@ -67,6 +123,8 @@ test('checkCommit applies conventions', async () => {
   fs.writeFileSync(path.join(dir, 'huge.bin'), Buffer.alloc(9 * 1024 * 1024, 1));
   const big = await checkCommit({ lanePath: dir, message: 'feat: x', paths: ['huge.bin'], conventions, secretMap: { K: SECRET } });
   assert.deepEqual(big.problems, [{ kind: 'unchecked', level: 'block', files: ['huge.bin'] }], 'too large to read is reported, not passed');
+  const strip = normalizeConventions({ agentTrailers: 'remove', trailers: 'Signed-off-by: A <a@x>', secretCheck: 'off' });
+  assert.equal((await checkCommit({ lanePath: dir, message: 'feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>', paths: [], conventions: strip })).message, 'feat: x\n\nSigned-off-by: A <a@x>');
   const off = await checkCommit({ lanePath: dir, message: 'tweak', paths: undefined, conventions: normalizeConventions({ secretCheck: 'off' }), secretMap: { K: SECRET } });
   assert.deepEqual(off.problems, []);
 });

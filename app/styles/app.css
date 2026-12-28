@@ -1813,6 +1813,9 @@ button.env-link {
   object-fit: cover;
   display: block;
 }
+.window.app .row .ai-badge.contain img {
+  object-fit: contain;
+}
 .window.app .row .ai-badge.dark img {
   width: 70%;
   height: 70%;
@@ -4117,6 +4120,7 @@ body.is-row-resizing * {
 }
 .changes-head .ai-badge.dark { background: #24292f; display: flex; align-items: center; justify-content: center; }
 .changes-head .ai-badge img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.changes-head .ai-badge.contain img { object-fit: contain; }
 .changes-head .ai-badge.dark img { width: 70%; height: 70%; object-fit: contain; }
 .changes-head.commit-head .subject {
   display: -webkit-box;

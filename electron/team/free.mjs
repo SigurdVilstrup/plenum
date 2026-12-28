@@ -21,6 +21,7 @@ export const DEFAULT_CONVENTIONS = Object.freeze({
   mergeMode: 'merge', // merge | squash | ff | no-commit
   pullDiverged: 'ask', // ask | rebase | merge
   trailers: '',
+  agentTrailers: 'keep', // keep | remove
   newLane: '', // '' until picked | ask | branch | task | never | auto
   laneInstruction: '', // what agents follow on auto
 });
@@ -30,6 +31,7 @@ const CHOICES = {
   secretCheck: ['block', 'warn', 'off'],
   mergeMode: ['merge', 'squash', 'ff', 'no-commit'],
   pullDiverged: ['ask', 'rebase', 'merge'],
+  agentTrailers: ['keep', 'remove'],
 };
 
 /** Why a branch pattern is unusable, or '' when it is fine. */

@@ -1,6 +1,6 @@
 import './lib/icons.js';
 import { renderGraph, renderLinearHistory, patchGraphLaneSelection } from './lib/graph-live.js';
-import { authorshipBadgeLegendHTML, aiToolPillIconHTML } from './lib/ai-tool-badge.js';
+import { authorshipBadgeLegendHTML, aiToolPillIconHTML, stripCreditAgentsHTML } from './lib/ai-tool-badge.js';
 import {
   shouldFreeze,
   evictOldest,
@@ -13842,6 +13842,8 @@ function conventionsPageHTML() {
       ${settingsRow('git-merge', 'Merge lanes by', 'Default in the Finish sheet', '', sel('mergeMode', Object.entries(MERGE_LABELS), 'Merge lanes by'))}
       ${settingsRow('cloud-arrow-down', 'Diverged pulls', 'Branch and remote both have new commits', '', sel('pullDiverged', [['ask', 'Ask each time'], ['rebase', 'Rebase'], ['merge', 'Merge']], 'Pull diverged branches by'))}
       ${settingsRow('list', 'Trailers', 'Added to commits when missing', '', `<textarea class="input mono conv-trailers" data-conv="trailers" rows="2" placeholder="Signed-off-by: Ada &lt;ada@example.com&gt;" aria-label="Trailers" spellcheck="false">${esc(c.trailers)}</textarea>`, 'One “Token: value” per line.')}
+      ${settingsRow('robot', 'AI co-author lines', 'Co-Authored-By, Made-with, Assisted-by, and “Generated with” lines agents add', '', sel('agentTrailers', [['keep', 'Keep'], ['remove', 'Remove']], 'AI co-author lines'), 'Remove takes them out of commits and squash merges you make in Plenum. Commits an agent already made keep theirs.')}
+      ${stripCreditAgentsHTML()}
     </div>
     <div class="group-head">Checks<small>Hold ⌥ while you commit to skip a check.</small></div>
     <div class="list">
@@ -15606,7 +15608,7 @@ function paletteCommands() {
     { id: 'resources', label: 'Resources: memory, CPU, uptime', run: () => openSettings('resources'), when: !!state.board, match: ['usage', 'memory', 'cpu', 'uptime', 'budget'] },
     { id: 'graph-cols', label: 'Graph columns…', run: () => openSettings('graph'), match: ['columns', 'sha', 'author', 'hide', 'reorder'] },
     { id: 'account', label: state.team.status?.signedIn ? 'Account…' : 'Sign in…', run: openTeam, match: ['account', 'login', 'sign in', 'sign out', 'vault', 'skills'] },
-    { id: 'conventions', label: 'Conventions…', run: () => openSettings('conventions'), when: Boolean(state.team.status?.signedIn), match: ['conventions', 'branch names', 'commit style', 'trailers', 'merge mode', 'new lane', 'lanes', 'worktree'] },
+    { id: 'conventions', label: 'Conventions…', run: () => openSettings('conventions'), when: Boolean(state.team.status?.signedIn), match: ['conventions', 'branch names', 'commit style', 'trailers', 'co-authored-by', 'ai co-author', 'merge mode', 'new lane', 'lanes', 'worktree'] },
     { id: 'vault', label: 'Vault…', run: () => openSettings('vault'), when: teamLoaded(), match: ['vault', 'synced secrets', 'recovery key'] },
     { id: 'skills', label: 'Skills…', run: () => openSettings('skills'), when: teamLoaded(), match: ['skills', 'agent skills'] },
     { id: 'privacy', label: 'Privacy…', run: () => openSettings('privacy'), match: ['gravatar', 'feedback', 'avatars'] },

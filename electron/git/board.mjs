@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { git, gitOk } from './run.mjs';
+import { toolName } from './commit-check.mjs';
 import { loadManifest, resourceSummary } from '../lane/manifest.mjs';
 import { laneStatus } from '../lane/status.mjs';
 import { baselineOwner, canonicalPath, getInstances, getProc, getLastTest, getResourceHints, getResourceNotices, getSelection, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
@@ -42,29 +43,6 @@ export function isLanePrepared(manifest, lanePath, isPrimary = false) {
     if (!fs.existsSync(dest)) return false;
   }
   return true;
-}
-
-const AGENT_TOOLS = [
-  ['claude', 'Claude'],
-  ['cursor', 'Cursor'],
-  ['copilot', 'Copilot'],
-  // Specific product names before vendor domains (openai.com would steal Codex).
-  ['codex', 'Codex'],
-  ['chatgpt', 'GPT'],
-  ['openai', 'OpenAI'],
-  ['anthropic', 'Anthropic'],
-  ['gemini', 'Gemini'],
-  ['muse', 'Muse'],
-  ['windsurf', 'Windsurf'],
-  ['cascade', 'Windsurf'],
-  ['devin', 'Devin'],
-  ['aider', 'Aider'],
-  ['gpt', 'GPT'],
-];
-
-function toolName(text) {
-  const hay = String(text || '').toLowerCase();
-  return AGENT_TOOLS.find(([k]) => hay.includes(k))?.[1] ?? null;
 }
 
 export function classifyAuthorship(name, email, body) {

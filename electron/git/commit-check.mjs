@@ -1,4 +1,4 @@
-// Checks before a commit, from the signed-in account's conventions: message style, trailers,
+// Checks before a commit, from the signed-in account's conventions: message style, trailers, agent credit lines,
 // and stored secret values about to be committed. Only key names and file paths leave here.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +13,75 @@ export function matchesCommitStyle(message, style) {
   if (style !== 'conventional') return true;
   const subject = String(message ?? '').trim().split('\n')[0];
   return CONVENTIONAL.test(subject) || /^Merge /.test(subject) || /^Revert "/.test(subject);
+}
+
+const AGENT_TOOLS = [
+  ['claude', 'Claude'],
+  ['cursor', 'Cursor'],
+  ['copilot', 'Copilot'],
+  // Specific product names before vendor domains (openai.com would steal Codex).
+  ['codex', 'Codex'],
+  ['chatgpt', 'ChatGPT'],
+  ['openai', 'OpenAI'],
+  ['anthropic', 'Anthropic'],
+  ['gemini', 'Gemini'],
+  ['google-labs-jules', 'Jules'],
+  ['muse', 'Muse'],
+  ['windsurf', 'Windsurf'],
+  ['cascade', 'Windsurf'],
+  ['devin', 'Devin'],
+  ['aider', 'Aider'],
+  ['amp', 'Amp'],
+  ['opencode', 'OpenCode'],
+  ['crush', 'Crush'],
+  ['openhands', 'OpenHands'],
+  ['qwen', 'Qwen Code'],
+  ['glm', 'GLM'],
+  ['coderabbitai', 'CodeRabbit'],
+  ['coderabbit', 'CodeRabbit'],
+  ['gpt', 'ChatGPT'],
+];
+// A name only counts when no letter touches it: "GPT-5" and "qwen3" match, "Ampere" and "museum" don't.
+const TOOL_RE = AGENT_TOOLS.map(([k, label]) => [new RegExp(`(?<![a-z])${k}(?![a-z])`, 'i'), label]);
+
+export function toolName(text) {
+  const hay = String(text || '');
+  return TOOL_RE.find(([re]) => re.test(hay))?.[1] ?? null;
+}
+
+// Agent vendors' mail domains. An address here is an agent's only when the name or mailbox names one too,
+// so people who work at these companies keep their credit.
+const AGENT_DOMAIN = /(^|\.)(anthropic\.com|openai\.com|cursor\.com|github\.com|google\.com|meta\.com|ampcode\.com|opencode\.ai|charm\.land|all-hands\.dev|aider\.chat|z\.ai|alibabacloud\.com|alibaba-inc\.com|codeium\.com|windsurf\.com|cognition\.ai|devin\.ai)$/i;
+const CREDIT = /^(co-authored-by|made-with|generated-with|generated-by|assisted-by):\s*(.*)$/i;
+// Trailers that only link an agent's session.
+const AGENT_ONLY = /^(amp-thread-id|agent-logs-url):/i;
+
+function isAgentCoauthor(value) {
+  const m = /^(.*?)\s*<([^<>@\s]+)@([^<>\s]+)>\s*$/.exec(value);
+  if (!m) return Boolean(toolName(value)); // "Made-with: Cursor", "Assisted-by: GLM-5.1 via Crush"
+  const [, name, local, domain] = m;
+  const named = toolName(name) || toolName(local);
+  // GitHub noreply addresses belong to people unless they are an agent's bot account (or Copilot).
+  if (/^users\.noreply\.github\.com$/i.test(domain)) {
+    const user = local.replace(/^\d+\+/, '').toLowerCase();
+    return user === 'copilot' || (user.endsWith('[bot]') && Boolean(toolName(user)));
+  }
+  return Boolean(named) && (/^no-?reply$/i.test(local) || AGENT_DOMAIN.test(domain));
+}
+
+/** Agent credit: a co-author or assisted-by trailer for an agent, an agent session link, or a "Generated with <agent>" line. */
+function isAgentCredit(line) {
+  const l = line.trim();
+  if (AGENT_ONLY.test(l)) return true;
+  const m = CREDIT.exec(l);
+  if (m) return isAgentCoauthor(m[2]);
+  return /^\W*generated (with|by)\b/i.test(l) && Boolean(toolName(l));
+}
+
+/** Removes agent credit lines (Co-Authored-By: Claude …, 🤖 Generated with …) from a commit message. */
+export function stripAgentTrailers(message) {
+  return String(message ?? '').split('\n').filter((l) => !isAgentCredit(l)).join('\n')
+    .replace(/\n{3,}/g, '\n\n').trimEnd();
 }
 
 /** Adds each configured trailer the message doesn't already have. */
@@ -106,7 +175,7 @@ export const findSecretValues = async (opts) => (await scanForSecrets(opts)).hit
  */
 export async function checkCommit({ lanePath, message, paths, against, tip, conventions, secretMap }) {
   const c = conventions;
-  const msg = appendTrailers(message, c.trailers);
+  const msg = appendTrailers(c.agentTrailers === 'remove' ? stripAgentTrailers(message) : message, c.trailers);
   const problems = [];
   if (c.commitStyle === 'conventional' && c.styleCheck !== 'off' && !matchesCommitStyle(msg, 'conventional')) {
     problems.push({ kind: 'style', level: c.styleCheck });
