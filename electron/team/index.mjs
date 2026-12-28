@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as account from './account.mjs';
+import * as free from './free.mjs';
 import { createCache, download, resolveBundle, importMain } from './loader.mjs';
 import { API_MAJOR, SUPABASE_URL, SUPABASE_KEY } from './config.mjs';
 import * as secrets from '../lane/secrets.mjs';
@@ -14,7 +15,7 @@ const HOOK_TIMEOUT_MS = 15_000;
 const MODULE_STORE_KEYS = ['TEAM_DEVICE', 'TEAM_USER_KEY', 'TEAM_RECOVERY_PENDING', 'TEAM_SYNC_BASE', 'TEAM_SKILLS', 'TEAM_ACCOUNT_USER'];
 const ACCOUNT_USER_KEY = 'TEAM_ACCOUNT_USER';
 
-let host = { listRoots: () => [], notify: () => {} };
+let host = { listRoots: () => [], notify: () => {}, countLanes: () => 0 };
 let acct = { signedIn: false };
 let phase = 'signed-out'; // signed-out | inactive | loading | loaded | none | error
 let error = null;
@@ -107,7 +108,21 @@ export function status() {
     offline,
     version: bundle?.version ?? null,
     error: error ? { code: error.code ?? null, message: error.message } : null,
+    conventions: free.conventions(),
   };
+}
+
+/** Free account features run for every signed-in account, active or not. */
+function startFree() {
+  if (!acct.signedIn || !acct.userId) { free.stop(); return; }
+  free.start(acct.userId, {
+    countLanes: () => host.countLanes(),
+    notify: (event) => host.notify(event),
+    onRemoved: async () => {
+      await signOut();
+      host.notify('removed');
+    },
+  }).catch((err) => console.error('account sync:', err));
 }
 
 async function doStart(seq) {
@@ -116,6 +131,7 @@ async function doStart(seq) {
   acct = nextAcct;
   error = null;
   offline = !!acct.offline;
+  startFree();
   if (!acct.signedIn) { await unload(); phase = 'signed-out'; return status(); }
   if (acct.active === false) { await unload(); phase = 'inactive'; return status(); }
 
@@ -173,12 +189,16 @@ export async function verifyCode(email, code) {
   lifecycleSeq += 1;
   starting = null;
   await account.verifyCode(email, code);
+  free.stop();
+  await free.forgetDevice(); // a fresh sign-in is a fresh device, even on a Mac removed earlier
   return start();
 }
 export async function signOut() {
   lifecycleSeq += 1;
   starting = null;
   await unload();
+  await free.removeSelf();
+  free.stop();
   // Keep the module's keys: they're tagged with the user id, and a different user signing in
   // purges them (start()). Deleting them here could lose a vault whose recovery key isn't saved.
   await account.signOut();
@@ -236,3 +256,9 @@ export function lanesMaybeChanged(root) {
   preparedSeen.set(key, mtime);
   prepare(root);
 }
+
+export const devices = () => free.listDevices({ refresh: true });
+export const removeDevice = (id) => free.removeDevice(String(id ?? ''));
+export const conventions = () => free.conventions();
+export const setConventions = (patch) => free.setConventions(patch);
+export const noteLaneActivity = () => free.noteLaneActivity();

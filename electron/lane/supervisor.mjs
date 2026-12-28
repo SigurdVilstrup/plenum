@@ -541,6 +541,23 @@ function laneLive(data, lane) {
   return midStart(data.active[lane]) || ownedEntries(data, lane).some(([, r]) => r.external || alive(r.pid));
 }
 
+/** How many lanes run on this Mac right now, across every repo. A count only, no names. */
+export function countRunningLanes() {
+  let files = [];
+  try { files = fs.readdirSync(RUN_DIR).filter((f) => /^[0-9a-f]{16}\.json$/.test(f)); } catch { return 0; }
+  let n = 0;
+  for (const f of files) {
+    let root;
+    try { root = JSON.parse(fs.readFileSync(path.join(RUN_DIR, f), 'utf8'))?.root; } catch { continue; }
+    if (typeof root !== 'string' || path.basename(registryPathFor(root)) !== f) continue;
+    const data = readReg(root);
+    const live = new Set(Object.entries(data.lanes).filter(([, e]) => alive(e?.pid)).map(([p]) => p));
+    for (const p of Object.keys(data.active)) if (laneLive(data, p)) live.add(p);
+    n += live.size;
+  }
+  return n;
+}
+
 /** Drop `active` for lanes that are no longer live (caller holds the lock and writes). */
 function pruneStaleActive(data) {
   for (const p of Object.keys(data.active || {})) if (!laneLive(data, p)) delete data.active[p];

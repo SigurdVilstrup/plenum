@@ -4171,6 +4171,8 @@ body.is-row-resizing * {
 
 /* Plenum Team sign-in: a centred card over the window, opened from the account button. */
 .sheet-layer.open:has(.team-signin) { align-items: center; padding-bottom: 80px; }
+/* Commit checks open while the commit is in progress: stay above its progress strip. */
+.sheet-layer.open:has(.commit-check) { z-index: 30; }
 .modal.team-signin {
   position: relative; width: 380px; padding: 32px 28px 22px; text-align: center;
   border-top: 1px solid var(--hairline-strong); border-radius: var(--radius-lg);

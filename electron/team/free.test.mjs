@@ -1,0 +1,95 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as account from './account.mjs';
+import * as free from './free.mjs';
+import { setDefaultKeyProviderForTests } from '../lane/secrets.mjs';
+
+const prevHome = process.env.HOME;
+const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-free-test-'));
+
+before(() => {
+  process.env.HOME = tmpHome;
+  let key = null;
+  setDefaultKeyProviderForTests({ readMasterKey: async () => key, createMasterKey: async (k) => { key = k; return { created: true }; } });
+});
+after(() => {
+  free.stop();
+  setDefaultKeyProviderForTests(null);
+  process.env.HOME = prevHome;
+  fs.rmSync(tmpHome, { recursive: true, force: true });
+});
+
+const res = (status, obj) => ({ ok: status < 300, status, json: async () => obj });
+
+/** A fake server: one account, its devices and conventions row. */
+function server() {
+  const s = { online: true, removed: new Set(), devices: new Map(), conv: null, puts: 0 };
+  account._setFetch(async (url, init = {}) => {
+    if (url.endsWith('/auth/v1/verify')) {
+      return res(200, { access_token: 't', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'user-a', email: 'a@x.com' } });
+    }
+    if (!s.online) throw new Error('ENOTFOUND');
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (url.includes('/rpc/account_device_heartbeat')) {
+      if (s.removed.has(body.p_id)) return res(200, 'removed');
+      s.devices.set(body.p_id, { id: body.p_id, name: body.p_name, running_lanes: body.p_running, last_seen_at: new Date().toISOString() });
+      return res(200, 'ok');
+    }
+    if (url.includes('/rpc/account_device_remove')) { s.removed.add(body.p_id); s.devices.delete(body.p_id); return res(200, null); }
+    if (url.includes('/rpc/account_conventions_put')) { s.puts += 1; s.conv = { data: body.p_data, version: (s.conv?.version || 0) + 1 }; return res(200, s.conv.version); }
+    if (url.includes('/rest/v1/account_devices')) return res(200, [...s.devices.values()]);
+    if (url.includes('/rest/v1/account_conventions')) return res(200, s.conv ? [s.conv] : []);
+    throw new Error(`unexpected ${url}`);
+  });
+  return s;
+}
+
+test('registers this Mac with a lane count, syncs conventions, survives offline edits', async () => {
+  const s = server();
+  s.conv = { data: { branchPattern: 'sv/<topic>', mergeMode: 'squash' }, version: 3 };
+  await account.verifyCode('a@x.com', '123456');
+  let removed = 0;
+  await free.start('user-a', { countLanes: () => 2, notify: () => {}, onRemoved: () => { removed += 1; } });
+
+  const list = await free.listDevices();
+  assert.equal(list.devices[0].current, true);
+  assert.equal(list.devices[0].runningLanes, 2);
+  assert.equal([...s.devices.values()][0].running_lanes, 2);
+  assert.equal(free.conventions().branchPattern, 'sv/<topic>', 'pulled from the account');
+  assert.equal(free.conventions().secretCheck, 'block', 'defaults fill the rest');
+
+  s.online = false;
+  await free.setConventions({ commitStyle: 'conventional' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(free.conventions().commitStyle, 'conventional', 'saved on this Mac while offline');
+  await assert.rejects(free.setConventions({ branchPattern: 'nope' }), /<topic>/);
+
+  s.online = true;
+  s.devices.set('other', { id: 'other', name: 'Home Mac', running_lanes: 0, last_seen_at: new Date().toISOString() });
+  await free.start('user-a', {});
+  assert.equal(s.conv.data.commitStyle, 'conventional', 'offline edit pushed on reconnect');
+  assert.equal(s.conv.version, 4);
+
+  await free.removeDevice('other');
+  assert.equal((await free.listDevices()).devices.length, 1);
+  await assert.rejects(free.removeDevice((await free.listDevices()).devices[0].id), /Sign out/);
+
+  // Another Mac removes this one: the next check-in signs out.
+  for (const id of s.devices.keys()) s.removed.add(id);
+  await free.start('user-a', {});
+  assert.equal(removed, 1);
+  assert.equal(free.conventions(), null, 'nothing applies once signed out');
+});
+
+test("another account's cached conventions are never applied", async () => {
+  const s = server();
+  s.conv = null;
+  free.stop();
+  await free.start('user-b', { countLanes: () => 0 });
+  assert.equal(free.conventions().branchPattern, 'feat/<topic>');
+  assert.equal(s.puts, 0);
+});

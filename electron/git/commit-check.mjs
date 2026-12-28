@@ -1,0 +1,111 @@
+// Checks before a commit, from the signed-in account's conventions: message style, trailers,
+// and stored secret values about to be committed. Only key names and file paths leave here.
+import fs from 'node:fs';
+import path from 'node:path';
+import { git } from './run.mjs';
+
+const CONVENTIONAL = /^(feat|fix|perf|refactor|docs|test|chore|style|build|ci|revert)(\([^)\r\n]+\))?!?: \S/;
+const TRAILER = /^[A-Za-z][A-Za-z0-9-]*: \S/;
+const MIN_SECRET = 6; // shorter values match too much ordinary text
+const MAX_FILE = 8 * 1024 * 1024; // larger new files are reported as not checked
+
+export function matchesCommitStyle(message, style) {
+  if (style !== 'conventional') return true;
+  const subject = String(message ?? '').trim().split('\n')[0];
+  return CONVENTIONAL.test(subject) || /^Merge /.test(subject) || /^Revert "/.test(subject);
+}
+
+/** Adds each configured trailer the message doesn't already have. */
+export function appendTrailers(message, trailers) {
+  const msg = String(message ?? '').trimEnd();
+  const have = new Set(msg.split('\n').map((l) => l.trim()));
+  const missing = String(trailers ?? '').split('\n').map((l) => l.trim()).filter((l) => l && !have.has(l));
+  if (!missing.length) return msg;
+  const lines = msg.split('\n');
+  // Join an existing trailer block at the end of a multi-paragraph message.
+  const endsInTrailers = msg.includes('\n\n') && TRAILER.test(lines[lines.length - 1]);
+  return `${msg}${endsInTrailers ? '\n' : '\n\n'}${missing.join('\n')}`;
+}
+
+/**
+ * Added text per file for what this commit will contain, and new files too large to read.
+ * paths: undefined = everything, [] = staged, list = those files.
+ */
+async function addedText(lanePath, paths) {
+  const out = new Map();
+  const unscanned = [];
+  const add = (file, text) => out.set(file, (out.get(file) || '') + text);
+  // --text: a secret inside a "binary" file is still a secret; --no-textconv: what git stores, not a filter's view.
+  const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--text', '-U0'];
+  let diff = '';
+  if (Array.isArray(paths) && !paths.length) diff = await git([...diffArgs, '--cached'], lanePath);
+  else {
+    const scope = Array.isArray(paths) ? ['--', ...paths] : [];
+    diff = await git([...diffArgs, 'HEAD', ...scope], lanePath)
+      // No commits yet: staged plus unstaged.
+      .catch(async () => (await git([...diffArgs, '--cached', ...scope], lanePath)) + (await git([...diffArgs, ...scope], lanePath)));
+  }
+  let file = null;
+  let header = false; // between "diff --git" and the first hunk, where "+++ b/path" names the file
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) { header = true; file = null; }
+    else if (line.startsWith('@@')) header = false;
+    else if (header && line.startsWith('+++ ')) file = line === '+++ /dev/null' ? null : line.slice(4).replace(/^b\//, '').replace(/\t$/, '');
+    else if (!header && file && line.startsWith('+')) add(file, `${line.slice(1)}\n`);
+  }
+  if (!(Array.isArray(paths) && !paths.length)) {
+    const scope = Array.isArray(paths) ? ['--', ...paths] : [];
+    const untracked = (await git(['ls-files', '--others', '--exclude-standard', '-z', ...scope], lanePath)).split('\0').filter(Boolean);
+    for (const rel of untracked) {
+      const abs = path.join(lanePath, rel);
+      let st;
+      try { st = fs.lstatSync(abs); } catch { continue; } // gone since the listing
+      // git commits a symlink as its target path, never the file it points to.
+      if (st.isSymbolicLink()) { add(rel, fs.readlinkSync(abs)); continue; }
+      if (!st.isFile()) continue;
+      const fd = fs.openSync(abs, 'r');
+      try {
+        const buf = Buffer.alloc(MAX_FILE + 1);
+        const n = fs.readSync(fd, buf, 0, buf.length, 0);
+        if (n > MAX_FILE) unscanned.push(rel);
+        // Invalid UTF-8 becomes U+FFFD without eating the ASCII after it, so values in binary files still match.
+        add(rel, buf.subarray(0, Math.min(n, MAX_FILE)).toString('utf8'));
+      } finally { fs.closeSync(fd); }
+    }
+  }
+  return { texts: out, unscanned };
+}
+
+/** { hits: [{ key, where }], unscanned: [file] } for stored secret values in the message or the changes. */
+export async function scanForSecrets({ lanePath, message, paths, secretMap }) {
+  const values = Object.entries(secretMap || {}).filter(([, v]) => typeof v === 'string' && v.length >= MIN_SECRET);
+  if (!values.length) return { hits: [], unscanned: [] };
+  const hits = [];
+  for (const [key, v] of values) if (String(message ?? '').includes(v)) hits.push({ key, where: 'message' });
+  const { texts, unscanned } = await addedText(lanePath, paths);
+  for (const [file, text] of texts) {
+    for (const [key, v] of values) if (text.includes(v)) hits.push({ key, where: file });
+  }
+  return { hits, unscanned };
+}
+
+export const findSecretValues = async (opts) => (await scanForSecrets(opts)).hits;
+
+/**
+ * Everything the renderer needs to decide: the message to commit (with trailers) and problems,
+ * each { kind, level: 'block' | 'warn', ... }. Values never appear in the result.
+ */
+export async function checkCommit({ lanePath, message, paths, conventions, secretMap }) {
+  const c = conventions;
+  const msg = appendTrailers(message, c.trailers);
+  const problems = [];
+  if (c.commitStyle === 'conventional' && c.styleCheck !== 'off' && !matchesCommitStyle(msg, 'conventional')) {
+    problems.push({ kind: 'style', level: c.styleCheck });
+  }
+  if (c.secretCheck !== 'off') {
+    const { hits, unscanned } = await scanForSecrets({ lanePath, message: msg, paths, secretMap });
+    if (hits.length) problems.push({ kind: 'secret', level: c.secretCheck, hits });
+    if (unscanned.length) problems.push({ kind: 'unchecked', level: c.secretCheck, files: unscanned });
+  }
+  return { message: msg, problems };
+}

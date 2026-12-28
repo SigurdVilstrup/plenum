@@ -38,7 +38,7 @@ const ALLOWED = new Set([
   'app.version', 'app.update.state', 'app.update.check', 'app.update.download',
   'app.update.install', 'app.update.act',
   'os.editors', 'os.diffMergeTools', 'os.shells',
-  'team.status', 'team.start', 'team.sendCode', 'team.verifyCode', 'team.signOut', 'team.call',
+  'team.status', 'team.start', 'team.sendCode', 'team.verifyCode', 'team.signOut', 'team.call', 'team.devices', 'team.removeDevice', 'team.setConventions', 'lane.checkCommit',
   'agents.get', 'agents.setSettings', 'agents.preview', 'agents.add', 'agents.remove', 'agents.linkOnPath',
 ]);
 

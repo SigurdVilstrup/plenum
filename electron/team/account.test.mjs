@@ -40,14 +40,16 @@ test('status when signed out does not hit network', async () => {
   assert.equal(calls, 0);
 });
 
-test('sendCode never creates accounts and explains an unknown email', async () => {
+test('sendCode signs up new emails and explains rate limits', async () => {
   const bodies = [];
   account._setFetch(async (url, init) => {
     bodies.push(JSON.parse(init.body));
     return jsonRes(422, { code: 422, error_code: 'otp_disabled', msg: 'Signups not allowed for otp' });
   });
-  await assert.rejects(account.sendCode('new@example.com'), /invite-only/);
-  assert.equal(bodies[0].create_user, false);
+  await assert.rejects(account.sendCode('new@example.com'), /paused/);
+  assert.equal(bodies[0].create_user, true);
+  account._setFetch(async () => jsonRes(429, { error_code: 'over_email_send_rate_limit', msg: 'rate limit' }));
+  await assert.rejects(account.sendCode('new@example.com'), /Too many codes/);
 });
 
 test('verifyCode saves user_id, maps active/offline states, and signOut uses scope=local', async () => {

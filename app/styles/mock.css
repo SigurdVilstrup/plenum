@@ -4681,3 +4681,6 @@ a.btn {
   display: inline-block;
   min-width: 42px;
 }
+
+/* Settings → Conventions: multi-line trailers field */
+textarea.input.conv-trailers { resize: vertical; min-height: 44px; line-height: 1.5; }

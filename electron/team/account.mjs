@@ -89,12 +89,13 @@ export function normalizeCode(code) {
   return c;
 }
 
-// Accounts are created by invite only: never sign someone up from the app.
+// Anyone can make a free account by signing in with their email.
 export async function sendCode(email) {
   try {
-    await auth('/otp', { email: normalizeEmail(email), create_user: false });
+    await auth('/otp', { email: normalizeEmail(email), create_user: true });
   } catch (err) {
-    if (err.code === 'otp_disabled' || err.code === 'signup_disabled') throw new Error('This email doesn’t have a Plenum Team account. Access is invite-only for now.');
+    if (err.status === 429 || err.code === 'over_email_send_rate_limit') throw new Error('Too many codes sent. Wait a minute and try again.');
+    if (err.code === 'otp_disabled' || err.code === 'signup_disabled') throw new Error('Sign-up is paused right now. Try again later.');
     throw err;
   }
 }

@@ -36,6 +36,7 @@ import * as terminal from './lane/terminal.mjs';
 import { doctor, acceptManifest, writeManifest, appendEnvFromKey, renameEnvFromKey, migrateResources } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
 import * as secrets from './lane/secrets.mjs';
+import { checkCommit } from './git/commit-check.mjs';
 import * as team from './team/index.mjs';
 import { makeRedactor } from './lane/redact.mjs';
 import { getPrefs, setPrefs } from './prefs.mjs';
@@ -247,6 +248,7 @@ app.whenReady().then(async () => {
   });
   team.configure({
     listRoots: () => tabs.openRoots(),
+    countLanes: () => supervisor.countRunningLanes(),
     notify: (event) => { try { win?.webContents.send('team.changed', { event }); } catch { /* gone */ } },
   });
   team.start().then(() => win?.webContents.send('team.changed', { event: 'team' })).catch((err) => console.error('team start:', err));
@@ -1052,6 +1054,21 @@ ipcMain.handle('team.sendCode', (_e, email) => team.sendCode(email));
 ipcMain.handle('team.verifyCode', (_e, payload) => team.verifyCode(payload?.email, payload?.code));
 ipcMain.handle('team.signOut', () => team.signOut());
 ipcMain.handle('team.call', (_e, payload) => team.call(payload?.method, payload?.args));
+ipcMain.handle('team.devices', () => team.devices());
+ipcMain.handle('team.removeDevice', (_e, id) => team.removeDevice(id));
+ipcMain.handle('team.setConventions', (_e, patch) => team.setConventions(patch));
+// Secret values are read and compared here; the renderer only gets key names and file paths.
+ipcMain.handle('lane.checkCommit', (_e, ...args) => withRoot(async (root, idx, payload) => {
+  const message = String(payload?.message ?? '');
+  const conventions = team.conventions();
+  if (!conventions) return { message: message.trim(), problems: [] };
+  const { lane } = await resolveLaneContext(root, idx);
+  // A store that can't be read throws: the renderer says the check didn't run instead of passing silently.
+  const keys = conventions.secretCheck === 'off' ? [] : await secrets.listKeys(root);
+  const secretMap = keys.length ? await secrets.getMap(root, keys) : {};
+  const paths = Array.isArray(payload?.paths) ? payload.paths.map(String) : undefined;
+  return checkCommit({ lanePath: lane.path, message, paths, conventions, secretMap });
+}, ...args));
 ipcMain.handle('git.identity.get', () => getIdentity(activePath()));
 ipcMain.handle('git.identity.set', (_e, payload) => setIdentity(activePath(), payload || {}));
 ipcMain.handle('lane.remove', (_e, ...args) => withMutatedRoot(async (root, idx, opts) => {
@@ -1268,6 +1285,7 @@ terminal.setEmitter((event, payload) => {
   try { win?.webContents.send(event, payload); } catch { /* window gone */ }
 });
 supervisor.setStatusListener((changedRoot, reason) => {
+  team.noteLaneActivity();
   if (reason === 'reconcile' && !supervisor.getReconcileState(changedRoot)) {
     boardCoord.withMutation(changedRoot, () => {}, 0).catch(() => {});
   }

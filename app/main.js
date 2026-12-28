@@ -7704,6 +7704,9 @@ async function openLaneFromBranch(branch) {
   });
 }
 
+/** Branch for a new lane: the account's pattern when signed in, else feat/<name>. */
+const laneBranchFor = (slug) => (accountConventions()?.branchPattern || 'feat/<topic>').replaceAll('<topic>', slug);
+
 function openCreateLane(opts = {}) {
   const team = state.board.teamRef;
   const fromHead = String(opts.fromHead || '').trim();
@@ -7722,7 +7725,7 @@ function openCreateLane(opts = {}) {
       <h1 id="new-lane-title">${fromHead ? `From ${esc(baseLabel)}` : `From latest ${esc(state.board.teamBranch)}`}</h1>
       <p>${lede}</p>
       <label class="field">Feature name<input name="name" placeholder="invoice-pdf" required autofocus /></label>
-      <label class="field">Branch<input name="branch" placeholder="feat/invoice-pdf" /></label>
+      <label class="field">Branch<input name="branch" placeholder="${esc(laneBranchFor('invoice-pdf'))}" /></label>
       <label class="field">Base<select name="base" disabled><option>${esc(baseLabel)}</option></select></label>
       ${laneReposFieldHTML(fromHead)}
       <div class="check">
@@ -7742,7 +7745,7 @@ function openCreateLane(opts = {}) {
   nameInput.addEventListener('input', () => {
     if (!branchInput.dataset.touched) {
       const slug = nameInput.value.trim().replace(/\s+/g, '-');
-      branchInput.value = slug ? `feat/${slug}` : '';
+      branchInput.value = slug ? laneBranchFor(slug) : '';
     }
   });
   branchInput.addEventListener('input', () => { branchInput.dataset.touched = '1'; });
@@ -9145,15 +9148,101 @@ function bindWipCommitFields() {
 }
 
 /** `paths` omitted → stage-all then commit; `[]` → index only; `[…]` → path-scoped. */
-async function commitLaneMessage(lane, message, paths) {
-  const msg = String(message || '').trim();
+/** ⌥ held right now. Commits made while holding it skip the account's checks. */
+let altHeld = false;
+for (const ev of ['keydown', 'keyup', 'pointerdown']) window.addEventListener(ev, (e) => { altHeld = e.altKey; }, true);
+window.addEventListener('blur', () => { altHeld = false; });
+
+/** Message problems and secret values the account's conventions catch. Resolves true to commit anyway. */
+function commitCheckSheet(problems) {
+  const blocking = problems.some((p) => p.level === 'block');
+  const style = problems.find((p) => p.kind === 'style');
+  const secret = problems.find((p) => p.kind === 'secret');
+  const unchecked = problems.find((p) => p.kind === 'unchecked');
+  const where = (h) => (h.where === 'message' ? 'the message' : h.where);
+  const secretBody = secret ? `Changes include the value of ${secret.hits.map((h) => `${h.key} (in ${where(h)})`).join(', ')}. Remove it before committing.` : '';
+  const uncheckedBody = unchecked
+    ? (unchecked.files?.length ? `Too large to check for secret values: ${unchecked.files.join(', ')}.` : `Plenum couldn’t check this commit for secret values (${unchecked.reason || 'unknown error'}).`)
+    : '';
+  const styleBody = style ? 'Conventional commits start with a type, like feat: or fix:, before the summary.' : '';
+  const title = secret ? 'Secret value in commit' : unchecked ? 'Commit not checked for secrets' : 'Message doesn’t match Conventional commits';
+  return new Promise((resolve) => {
+    openSheet(`
+      <form class="modal confirm-sheet commit-check" role="dialog" aria-labelledby="commit-check-title">
+        <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Conventions</div>
+        <h1 id="commit-check-title">${esc(title)}</h1>
+        ${secretBody ? `<p>${esc(secretBody)}</p>` : ''}${uncheckedBody ? `<p>${esc(uncheckedBody)}</p>` : ''}${styleBody ? `<p>${esc(styleBody)}</p>` : ''}
+        <div class="row-end">
+          <button class="btn" type="button" data-cancel>${secret || unchecked ? 'Cancel' : 'Edit message'}</button>
+          <button class="btn danger" type="submit"${blocking ? ' disabled' : ''}>${blocking ? 'Hold ⌥ to commit anyway' : 'Commit anyway'}</button>
+        </div>
+      </form>`);
+    const form = el.sheetLayer.querySelector('form.commit-check');
+    const go = form.querySelector('[type=submit]');
+    const paintAlt = (e) => {
+      if (!blocking) return;
+      go.disabled = !e.altKey;
+      go.textContent = e.altKey ? 'Commit anyway' : 'Hold ⌥ to commit anyway';
+    };
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('keydown', paintAlt, true);
+      window.removeEventListener('keyup', paintAlt, true);
+      mo.disconnect();
+      closeSheet();
+      resolve(v);
+    };
+    window.addEventListener('keydown', paintAlt, true);
+    window.addEventListener('keyup', paintAlt, true);
+    form.addEventListener('submit', (e) => { e.preventDefault(); if (!go.disabled) finish(true); });
+    form.querySelector('[data-cancel]').addEventListener('click', () => finish(false));
+    const mo = new MutationObserver(() => { if (!el.sheetLayer.contains(form)) finish(false); });
+    mo.observe(el.sheetLayer, { childList: true });
+    form.querySelector('[data-cancel]').focus();
+  });
+}
+
+/** Signed in: add trailers and run the account's checks. Returns the message to commit, or null to stop. */
+async function commitPreflight(lane, msg, paths, { secretsOnly = false } = {}) {
+  const conv = accountConventions();
+  if (!conv) return msg;
+  const force = altHeld;
+  let res;
+  try { res = await api.invoke('lane.checkCommit', ...pin(lane.index, { message: msg, paths })); } catch (err) {
+    const reason = cleanIpcError(err, 'unknown error');
+    if (force || conv.secretCheck !== 'block') {
+      if (!force) toast(`Commit checks didn’t run: ${reason}`, 'warn');
+      return msg;
+    }
+    // A secret check that can't run doesn't pass: committing anyway takes ⌥, like a hit.
+    return (await commitCheckSheet([{ kind: 'unchecked', level: 'block', reason }])) ? msg : null;
+  }
+  const problems = (res?.problems || []).filter((p) => !secretsOnly || p.kind !== 'style');
+  if (force || !problems.length) return res?.message || msg;
+  return (await commitCheckSheet(problems)) ? res.message : null;
+}
+
+async function commitLaneMessage(lane, message, paths, { reopen } = {}) {
+  let msg = String(message || '').trim();
   if (!msg) {
     toast('Commit message required', 'bad');
     return false;
   }
   const tabId = state.store.activeId;
   const root = state.board?.root;
-  await drainWipBeforeOp(tabId, lane.index);
+  await drainWipBeforeOp(tabId, lane.index); // check exactly what gets committed
+  msg = await commitPreflight(lane, msg, paths);
+  if (msg == null) {
+    reopen?.();
+    return false;
+  }
+  // The check sheet waits on the user: never commit into a tab they switched to meanwhile.
+  if (state.store.activeId !== tabId || state.board?.root !== root) {
+    toast('Switched projects, so nothing was committed.', 'warn');
+    return false;
+  }
   const board = await invoke('lane.commit', ...pin(lane.index, msg, paths));
   if (state.selectedLane === lane.index) state.commitDraft = '';
   if (state.changes?.kind === 'wip' && state.changes.laneIndex === lane.index) closeChanges();
@@ -9917,13 +10006,13 @@ function prefetchNeighborCommitChanges(sha) {
   }).catch(() => {});
 }
 
-function openCommitSheet(lane) {
+function openCommitSheet(lane, draft = '') {
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="commit-title">
       <div class="eyebrow">${iconHTML('git-commit', 'sm')}Commit</div>
       <h1 id="commit-title">Commit on ${esc(lane.name)}</h1>
       <p>${lane.dirty} uncommitted file${lane.dirty === 1 ? '' : 's'} get staged and committed${lane.isPrimary ? '' : ' in this lane'}.</p>
-      <label class="field">Message<textarea name="message" rows="3" required autofocus placeholder="What changed?"></textarea></label>
+      <label class="field">Message<textarea name="message" rows="3" required autofocus placeholder="What changed?">${esc(draft)}</textarea></label>
       <div class="row-end">
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn primary" type="submit">${iconHTML('git-commit', 'sm')}Commit <kbd>${MOD}↩</kbd></button>
@@ -9938,7 +10027,8 @@ function openCommitSheet(lane) {
     if (submitBtn) { submitBtn.classList.add('busy'); submitBtn.disabled = true; }
     ta.disabled = true;
     try {
-      if (await commitLaneMessage(lane, ta.value)) closeSheet();
+      const text = ta.value;
+      if (await commitLaneMessage(lane, text, undefined, { reopen: () => openCommitSheet(lane, text) })) closeSheet();
     } catch { /* toasted */ }
     finally {
       endOp(tabId, 'commit');
@@ -10009,7 +10099,7 @@ function openFinishSheet(lane) {
       <div class="finish-target-warn" data-finish-target-warn aria-live="polite" hidden></div>
       <div class="modal-label">Merge mode</div>
       <div class="list">
-        <label class="list-row compact choice"><input type="radio" name="mode" value="merge" checked /><div class="name">Merge commit<small>Always writes a merge commit.</small></div></label>
+        <label class="list-row compact choice"><input type="radio" name="mode" value="merge" /><div class="name">Merge commit<small>Always writes a merge commit.</small></div></label>
         <label class="list-row compact choice"><input type="radio" name="mode" value="ff" /><div class="name">Fast-forward<small>Only when history is linear.</small></div></label>
         <label class="list-row compact choice"><input type="radio" name="mode" value="squash" /><div class="name">Squash<small>Stages a single commit on the target; you commit next.</small></div></label>
         <label class="list-row compact choice"><input type="radio" name="mode" value="no-commit" /><div class="name">Merge, no commit<small>Leaves the merge staged for review.</small></div></label>
@@ -10026,6 +10116,8 @@ function openFinishSheet(lane) {
       </div>
     </form>`);
   const form = el.sheetLayer.querySelector('form');
+  const defaultMode = accountConventions()?.mergeMode || 'merge';
+  (form.querySelector(`[name=mode][value="${defaultMode}"]`) || form.querySelector('[name=mode][value=merge]')).checked = true;
   const intoSelect = form.querySelector('[name=into]');
   const targetWarn = form.querySelector('[data-finish-target-warn]');
   const submitBtn = form.querySelector('[type=submit]');
@@ -10415,8 +10507,9 @@ const SETTINGS_GROUPS = [
     ['resources', 'gauge', 'Resources'],
     ['statistics', 'git-commit', 'Statistics'],
   ] },
-  // Shown only once Vault and Skills have loaded for the signed-in account.
+  // Shown once signed in; Vault and Skills only once they have loaded for the account.
   { id: 'personal', label: 'Personal', items: [
+    ['conventions', 'sliders-horizontal', 'Conventions'],
     ['vault', 'lock-key', 'Vault'],
     ['skills', 'sparkle', 'Skills'],
   ] },
@@ -10735,6 +10828,7 @@ const SETTINGS_PAGES = {
   lane: () => lanePageHTML(),
   secrets: () => secretsPageHTML(),
   account: () => accountPageHTML(),
+  conventions: () => conventionsPageHTML(),
   vault: () => vaultPageHTML(),
   skills: () => skillsPageHTML(),
   resources: () => resourcesPageHTML(),
@@ -13162,36 +13256,132 @@ async function loadTeam() {
   else renderSettingsNav();
 }
 
+/** Conventions apply outside Settings too, so the account state stays current everywhere. */
+async function refreshAccountState(event) {
+  if (state.settings.open) {
+    await loadTeam();
+    if (event !== 'free') return;
+    const { page } = state.settings;
+    if (page === 'account') loadDevices();
+    // Don't redraw under someone typing a pattern.
+    else if (page === 'conventions' && !el.settingsBody.contains(document.activeElement)) renderSettings();
+    return;
+  }
+  try { state.team.status = await api.invoke('team.status'); } catch { /* keep the last state */ }
+}
+
 const teamLoaded = () => Boolean(state.team.status?.signedIn && state.team.status.phase === 'loaded');
 /** What the sidebar's account row needs; the nav redraws only when this changes. */
 const teamNavSig = (st) => `${!!st?.signedIn}|${st?.phase || ''}|${st?.email || ''}|${!!st?.offline}`;
 
-/** Settings → Account: who is signed in and what the account has. */
+/** The signed-in account's git conventions, or null when signed out (Plenum then uses its defaults). */
+const accountConventions = () => (state.team.status?.signedIn ? state.team.status.conventions || null : null);
+
+const seenAgo = (iso) => {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (!Number.isFinite(s) || s < 90) return 'now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+};
+const lanesRunning = (n) => `${n} lane${n === 1 ? '' : 's'} running`;
+
+function devicesHTML() {
+  const d = state.team.devices;
+  const head = '<div class="group-head">Devices<small>Running lane counts only. Repo and branch names stay on each Mac.</small></div>';
+  if (!d) return `${head}<div class="list">${settingsRow('desktop', 'This Mac', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking…</span>')}</div>`;
+  const fresh = (x) => x.current || Date.now() - Date.parse(x.lastSeenAt) < 15 * 60_000;
+  const order = [...d.devices].sort((a, b) => (b.current - a.current)
+    || ((fresh(b) && b.runningLanes > 0) - (fresh(a) && a.runningLanes > 0))
+    || (Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt)));
+  const rows = order.map((x) => {
+    const running = x.runningLanes > 0 && fresh(x);
+    const detail = running
+      ? `<span class="status on"><i></i>${lanesRunning(x.runningLanes)}</span>`
+      : `<span class="status"><i></i>Idle · ${x.current ? 'now' : `seen ${seenAgo(x.lastSeenAt)}`}</span>`;
+    const name = `${esc(x.name)}${x.current ? ' <span class="pill">This Mac</span>' : ''}`;
+    const act = x.current ? '' : `<button class="btn" type="button" data-device-remove="${esc(x.id)}" data-device-name="${esc(x.name)}">Remove</button>`;
+    return settingsRow('desktop', name, '', detail, act);
+  }).join('');
+  const note = d.offline ? `<p class="team-note">Offline. ${d.loaded ? 'Showing your Macs as last seen.' : 'Other Macs show when you’re back online.'}</p>` : '';
+  return `${head}<div class="list">${rows}</div>${note}`;
+}
+
+const MERGE_LABELS = { merge: 'Merge commit', squash: 'Squash', ff: 'Fast-forward', 'no-commit': 'Merge, no commit' };
+const conventionsSummary = (c) => [c.branchPattern, c.commitStyle === 'conventional' ? 'Conventional commits' : 'Any message', MERGE_LABELS[c.mergeMode]].map(esc).join(' · ');
+
+/** Settings → Account: who is signed in, their Macs, and what the account has. */
 function accountPageHTML() {
   const st = state.team.status;
   const head = `<h1>Account</h1><p class="lede">Your Plenum account. Your git name and email are under <button class="linkbtn" type="button" data-page-link="accounts">Git &amp; hosts</button>.</p>`;
   if (!st) return `${head}<div class="list">${settingsRow('user', 'Account', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking…</span>')}</div>`;
   if (!st.signedIn) {
-    return `${head}<div class="list">${settingsRow('user', 'Not signed in', '', 'Sign in with your email. We send a 6-digit code.', '<button class="btn primary" type="button" data-team-signin>Sign in…</button>')}</div>`;
+    return `${head}<div class="list">${settingsRow('user', 'Not signed in', '', 'Sign in to see your Macs and keep your git conventions in sync. We email you a 6-digit code.', '<button class="btn primary" type="button" data-team-signin>Sign in…</button>')}</div>`;
   }
   const signOut = '<button class="btn" type="button" data-team-signout>Sign out</button>';
-  const who = settingsRow('user', 'Account', '', esc(st.email || ''), `<span class="row-actions"><span class="status on"><i></i>Signed in</span>${signOut}</span>`);
-  if (st.phase === 'inactive') {
-    return `${head}<div class="list">${who}${settingsRow('users-three', 'No access yet', '', 'This account doesn’t have Vault &amp; skills yet. Access is invite-only for now.', '<button class="btn" type="button" data-team-retry>Check again</button>')}</div>`;
-  }
+  const badge = st.offline ? '<span class="status warn"><i></i>Offline</span>' : '<span class="status on"><i></i>Signed in</span>';
+  const who = settingsRow('user', 'Account', '', esc(st.email || ''), `<span class="row-actions">${badge}${signOut}</span>`);
+  const c = accountConventions();
+  const convRow = c ? settingsRow('sliders-horizontal', 'Conventions', '', conventionsSummary(c), '<button class="btn" type="button" data-page-link="conventions">Open</button>') : '';
+  const note = st.offline && st.phase === 'loaded' && st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : '';
+  let extra = '';
   if (st.phase === 'loading') {
-    return `${head}<div class="list">${who}${settingsRow('users-three', 'Vault &amp; skills', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Downloading and checking signature…</span>')}</div>`;
+    extra = settingsRow('users-three', 'Vault &amp; skills', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Downloading and checking signature…</span>');
+  } else if (st.phase === 'loaded') {
+    extra = `${settingsRow('lock-key', 'Vault', '', 'Secrets on every Mac, end-to-end encrypted.', '<button class="btn" type="button" data-page-link="vault">Open</button>')}${settingsRow('sparkle', 'Skills', '', 'Your agent skills on every Mac.', '<button class="btn" type="button" data-page-link="skills">Open</button>')}`;
+  } else if (st.active === true || st.phase === 'error') {
+    const msg = st.error?.message || (st.offline ? 'Vault & skills load when you’re back online.' : 'Vault & skills aren’t available right now.');
+    extra = settingsRow('warning-circle', 'Vault &amp; skills not loaded', '', esc(msg), '<button class="btn" type="button" data-team-retry>Retry</button>');
   }
-  const note = st.offline
-    ? (st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : 'Offline. Vault & skills load when you’re back online.')
-    : '';
-  if (st.phase !== 'loaded') {
-    const msg = st.error?.message || note || 'Vault & skills aren’t available for this account yet.';
-    return `${head}<div class="list">${who}${settingsRow('warning-circle', 'Not loaded', '', esc(msg), '<button class="btn" type="button" data-team-retry>Retry</button>')}</div>`;
-  }
-  return `${head}<div class="list">${who}${settingsRow('lock-key', 'Vault', '', 'Secrets on every Mac, end-to-end encrypted.', '<button class="btn" type="button" data-page-link="vault">Open</button>')}${settingsRow('sparkle', 'Skills', '', 'Your agent skills on every Mac.', '<button class="btn" type="button" data-page-link="skills">Open</button>')}</div>
+  return `${head}<div class="list">${who}${convRow}${extra}</div>
     ${note ? `<p class="team-note">${esc(note)}</p>` : ''}
-    <p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>`;
+    ${devicesHTML()}
+    ${st.phase === 'loaded' ? `<p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>` : ''}`;
+}
+
+/** Settings → Personal → Conventions: git rules synced to the account. */
+function conventionsPageHTML() {
+  const c = accountConventions();
+  if (!c) return accountPageHTML();
+  const sel = (key, opts, label, disabled = false) =>
+    `<select class="select" data-conv="${key}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}>${opts.map(([v, t]) =>
+      `<option value="${esc(v)}"${v === c[key] ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  const text = (key, ph, label) => `<input class="input mono" data-conv="${key}" value="${esc(c[key])}" placeholder="${esc(ph)}" aria-label="${esc(label)}" spellcheck="false" />`;
+  const offline = state.team.status?.offline ? '<p class="team-note">Offline. Edits save on this Mac and sync when you’re back online.</p>' : '';
+  return `<h1>Conventions</h1><p class="lede">How you name, commit and merge. Synced to your account and used on every Mac you sign in on.</p>${offline}
+    <div class="group-head">Git</div>
+    <div class="list">
+      ${settingsRow('git-branch', 'Branch names', 'New lanes suggest names in this shape', '', text('branchPattern', 'feat/<topic>', 'Branch name pattern'), '<topic> becomes the lane name, e.g. feat/invoice-pdf.')}
+      ${settingsRow('git-commit', 'Commit style', 'Checked when you commit', '', sel('commitStyle', [['any', 'Any message'], ['conventional', 'Conventional commits']], 'Commit style'), 'Conventional commits start with a type, like feat: or fix:.')}
+      ${settingsRow('git-merge', 'Merge lanes by', 'Default in the Finish sheet', '', sel('mergeMode', Object.entries(MERGE_LABELS), 'Merge lanes by'))}
+      ${settingsRow('cloud-arrow-down', 'Diverged pulls', 'Branch and remote both have new commits', '', sel('pullDiverged', [['ask', 'Ask each time'], ['rebase', 'Rebase'], ['merge', 'Merge']], 'Pull diverged branches by'))}
+      ${settingsRow('list', 'Trailers', 'Added to commits when missing', '', `<textarea class="input mono conv-trailers" data-conv="trailers" rows="2" placeholder="Signed-off-by: Ada &lt;ada@example.com&gt;" aria-label="Trailers" spellcheck="false">${esc(c.trailers)}</textarea>`, 'One “Token: value” per line.')}
+    </div>
+    <div class="group-head">Checks<small>Hold ⌥ while you commit to skip a check.</small></div>
+    <div class="list">
+      ${settingsRow('warning-circle', 'Style mismatch', c.commitStyle === 'conventional' ? 'Message doesn’t match the commit style' : 'Set Commit style to Conventional commits first', '', sel('styleCheck', [['warn', 'Warn'], ['block', 'Block'], ['off', 'Off']], 'Commit style check', c.commitStyle !== 'conventional'))}
+      ${settingsRow('lock-key', 'Secret values', 'Changes contain a value from this project’s Secrets', '', sel('secretCheck', [['block', 'Block'], ['warn', 'Warn'], ['off', 'Off']], 'Secret value check'), 'Values from Settings → Secrets, 6 characters or longer. Checked on this Mac; values never leave it.')}
+    </div>`;
+}
+
+async function loadDevices() {
+  try { state.team.devices = await api.invoke('team.devices'); } catch { /* keep the last list */ }
+  if (state.settings.open && state.settings.page === 'account') renderSettings();
+}
+
+function bindConventions(root) {
+  const save = async (patch, input) => {
+    try {
+      const conventions = await api.invoke('team.setConventions', patch);
+      if (state.team.status) state.team.status = { ...state.team.status, conventions };
+      if ('commitStyle' in patch) renderSettings(); // enables the style check row
+    } catch (err) {
+      toast(cleanIpcError(err, 'Couldn’t save'), 'bad');
+      if (input) input.value = accountConventions()?.[input.dataset.conv] ?? '';
+    }
+  };
+  root.querySelectorAll('select[data-conv]').forEach((n) => n.addEventListener('change', () => save({ [n.dataset.conv]: n.value })));
+  root.querySelectorAll('input[data-conv], textarea[data-conv]').forEach((n) => n.addEventListener('change', () => save({ [n.dataset.conv]: n.value.trim() }, n)));
 }
 
 /** Settings → Vault / Skills: the signed, downloaded module's panels. Fall back to Account when not loaded. */
@@ -13233,7 +13423,7 @@ function teamSignInBodyHTML() {
   if (!t.codeSent) {
     return `${top}
       <h1 id="team-signin-title">Sign in to Plenum</h1>
-      <p>Secrets and skills on every Mac, end-to-end encrypted. We email you a 6-digit code.</p>
+      <p>See your Macs and keep your git conventions in sync. We email you a 6-digit code.</p>
       <form data-team-email>
         <input class="input" name="email" type="email" value="${esc(t.email)}" placeholder="you@example.com" aria-label="Email" autocomplete="email" required />
         <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Sending…' : 'Send code'}</button>
@@ -13354,10 +13544,23 @@ function bindTeam(root) {
   };
   root.querySelector('[data-team-signin]')?.addEventListener('click', openTeamSignIn);
   root.querySelector('[data-team-retry]')?.addEventListener('click', () => run(async () => { t.status = await invoke('team.start'); }));
+  root.querySelectorAll('[data-device-remove]').forEach((b) => b.addEventListener('click', async () => {
+    const name = b.dataset.deviceName || 'this Mac';
+    const ok = await confirmSheet({
+      title: `Remove ${name}?`,
+      body: 'Signs that Mac out the next time it connects. Nothing on its disk is deleted.',
+      confirm: 'Remove',
+      danger: true,
+    });
+    if (!ok) return;
+    try { t.devices = await invoke('team.removeDevice', b.dataset.deviceRemove); } catch { return; }
+    toast(`Removed ${name}`, 'ok');
+    renderSettings();
+  }));
   root.querySelector('[data-team-signout]')?.addEventListener('click', async () => {
     const ok = await confirmSheet({
       title: 'Sign out of Plenum?',
-      body: 'Secrets already on this Mac stay. Sync and skills stop.',
+      body: teamLoaded() ? 'Conventions, secrets and skills already on this Mac stay. Sync stops.' : 'Conventions stop applying on this Mac until you sign in again.',
       confirm: 'Sign out',
     });
     if (!ok) return;
@@ -14682,6 +14885,7 @@ function openSettings(page = state.settings.page, opts = {}) {
   loadTeam(); // the sidebar's account row and Personal group follow the account
   loadProjectGaps();
   if (page === 'accounts') { loadIdentity(); loadAccounts(); }
+  if (page === 'account') loadDevices();
   if (page === 'secrets') loadSecrets({ focusMissing: Boolean(opts?.focusMissing) });
   if (page === 'repositories') loadRepos();
   if (page === 'lane') loadLane();
@@ -14757,12 +14961,12 @@ function settingsAccountRowHTML(page) {
   const cur = page === 'account' ? ' aria-current="page"' : '';
   if (!st) return `<button class="navitem account-row${on}" type="button" data-account-row${cur}>${iconHTML('user')}<span class="account-who">Account<small>Checking…</small></span></button>`;
   if (!st.signedIn) {
-    return `<button class="navitem account-row${on}" type="button" data-account-row${cur}>${iconHTML('user')}<span class="account-who">Sign in<small>Sync secrets and skills</small></span></button>`;
+    return `<button class="navitem account-row${on}" type="button" data-account-row${cur}>${iconHTML('user')}<span class="account-who">Sign in<small>Your Macs and git conventions</small></span></button>`;
   }
-  const sub = st.phase === 'loaded' ? (st.offline ? 'Offline' : 'Vault &amp; skills')
-    : st.phase === 'inactive' ? 'No access yet'
+  const sub = st.offline ? 'Offline'
+    : st.phase === 'loaded' ? 'Conventions, vault &amp; skills'
       : st.phase === 'loading' ? 'Checking…'
-        : st.offline ? 'Offline' : 'Not loaded';
+        : 'Signed in';
   return `<button class="navitem account-row${on}" type="button" data-account-row${cur} title="${esc(st.email || '')}">${iconHTML('user')}<span class="account-who">${esc(st.email || 'Account')}<small>${sub}</small></span></button>`;
 }
 
@@ -14777,7 +14981,9 @@ function renderSettingsNav() {
   const lit = page === 'setup' ? 'lane' : page; // Lane setup wizard lives under Lane recipe
   const navItem = ([id, ic, label]) =>
     `<button class="navitem${id === lit ? ' active' : ''}" type="button" data-page="${id}"${id === lit ? ' aria-current="page"' : ''}>${iconHTML(ic)}${label}</button>`;
-  const groups = SETTINGS_GROUPS.filter((g) => g.id !== 'personal' || teamLoaded());
+  const groups = SETTINGS_GROUPS
+    .filter((g) => g.id !== 'personal' || state.team.status?.signedIn)
+    .map((g) => (g.id === 'personal' && !teamLoaded() ? { ...g, items: g.items.filter(([id]) => !TEAM_PAGES.has(id)) } : g));
   el.settingsNav.innerHTML = `<div class="settings-nav-list"><button class="navitem back" type="button" data-board>${iconHTML('caret-right')}Board<kbd>esc</kbd></button>
     ${groups.map((g, i) => `${g.id === 'project' ? settingsProjectPickerHTML() : `<div class="heading${i ? ' nav-group' : ''}">${g.label}</div>`}${g.items.map(navItem).join('')}`).join('')}</div>
     <div class="settings-account">${settingsAccountRowHTML(page)}</div>${panelFootHTML('settings', { account: false })}`;
@@ -14808,6 +15014,7 @@ function renderSettingsNav() {
 function renderSettings() {
   // Vault and Skills are only in the sidebar while loaded; after sign-out, land on Account instead.
   if (TEAM_PAGES.has(state.settings.page) && state.team.status && !teamLoaded()) state.settings.page = 'account';
+  if (state.settings.page === 'conventions' && state.team.status && !state.team.status.signedIn) state.settings.page = 'account';
   const { page } = state.settings;
   closeSelectMenus();
   el.settingsBody.className = `settings-body${page === 'setup' ? ' setup' : page === 'lane' ? ' setup lane' : page === 'resources' ? ' resources' : ''}`;
@@ -14821,6 +15028,7 @@ function renderSettings() {
   if (page === 'accounts') { bindIdentity(el.settingsBody); bindAccounts(el.settingsBody); }
   if (page === 'secrets') bindSecrets(el.settingsBody);
   if (TEAM_PAGES.has(page) || page === 'account') bindTeam(el.settingsBody);
+  if (page === 'conventions') bindConventions(el.settingsBody);
   if (page === 'repositories') bindRepos(el.settingsBody);
   if (page === 'lane') bindLane(el.settingsBody);
   if (page === 'resources') bindResources(el.settingsBody);
@@ -14906,6 +15114,7 @@ function paletteCommands() {
     { id: 'resources', label: 'Resources: memory, CPU, uptime', run: () => openSettings('resources'), when: !!state.board, match: ['usage', 'memory', 'cpu', 'uptime', 'budget'] },
     { id: 'graph-cols', label: 'Graph columns…', run: () => openSettings('graph'), match: ['columns', 'sha', 'author', 'hide', 'reorder'] },
     { id: 'account', label: state.team.status?.signedIn ? 'Account…' : 'Sign in…', run: openTeam, match: ['account', 'login', 'sign in', 'sign out', 'vault', 'skills'] },
+    { id: 'conventions', label: 'Conventions…', run: () => openSettings('conventions'), when: Boolean(state.team.status?.signedIn), match: ['conventions', 'branch names', 'commit style', 'trailers', 'merge mode'] },
     { id: 'vault', label: 'Vault…', run: () => openSettings('vault'), when: teamLoaded(), match: ['vault', 'synced secrets', 'recovery key'] },
     { id: 'skills', label: 'Skills…', run: () => openSettings('skills'), when: teamLoaded(), match: ['skills', 'agent skills'] },
     { id: 'privacy', label: 'Privacy…', run: () => openSettings('privacy'), match: ['gravatar', 'feedback', 'avatars'] },
@@ -16426,8 +16635,9 @@ async function boot() {
   if (typeof api?.onTeam === 'function') {
     api.onTeam((payload) => {
       if (payload?.event === 'code') { fillTeamCode(payload.code); return; }
+      if (payload?.event === 'removed') toast('This Mac was removed from your Plenum account, so it signed out.', 'warn');
+      if (['team', 'free', 'removed'].includes(payload?.event)) refreshAccountState(payload.event);
       if (!state.settings.open) return;
-      if (payload?.event === 'team') loadTeam();
       if (TEAM_PAGES.has(state.settings.page) && payload?.event === 'team-panel') teamPanelListener?.(payload.event);
       if (state.settings.page === 'secrets' && payload?.event === 'secrets') loadSecrets();
     });
@@ -16650,6 +16860,8 @@ async function pullWithMode(lane, mode) {
 }
 
 function openPullChoiceSheet(lane) {
+  const preferred = accountConventions()?.pullDiverged;
+  if (preferred === 'rebase' || preferred === 'merge') return pullWithMode(lane, preferred);
   const ffBlocked = Number(lane.ahead) > 0;
   openSheet(`
     <form class="modal" role="dialog" aria-labelledby="pull-choice-title">
@@ -17317,7 +17529,17 @@ async function amendTip() {
     const noEdit = Boolean(form.querySelector('[name=noEdit]')?.checked);
     const message = String(form.querySelector('[name=msg]')?.value || '').trim();
     closeSheet();
-    await runGit('lane.amend', lane.index, 'Amended tip', 'amend', null, { message: noEdit ? '' : message, noEdit });
+    // Amend folds staged changes into the tip: same checks as a commit. A kept message isn't restyled.
+    const tabId = state.store.activeId;
+    const root = state.board?.root;
+    await drainWipBeforeOp(tabId, lane.index);
+    const checked = await commitPreflight(lane, noEdit ? (tip?.subject || '') : message, [], { secretsOnly: noEdit });
+    if (checked == null) return;
+    if (state.store.activeId !== tabId || state.board?.root !== root) {
+      toast('Switched projects, so nothing was amended.', 'warn');
+      return;
+    }
+    await runGit('lane.amend', lane.index, 'Amended tip', 'amend', null, { message: noEdit ? '' : checked, noEdit });
   });
 }
 
