@@ -15,7 +15,7 @@ export const validId = (id) => typeof id === 'string' && ID.test(id);
 
 /** Plain one-line text, at most 200 characters. */
 export function sanitizeReason(s) {
-  return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, 200);
+  return String(s ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim().slice(0, 200);
 }
 
 function writeAtomic(file, data) {
@@ -75,7 +75,10 @@ export function list({ home = agentsHome() } = {}) {
 
 /** One pending request per lane path: a repeat call reuses it. */
 export function createOrReuse({ root, path: lanePath, branch, head = '', reason }, { home = agentsHome(), now = Date.now() } = {}) {
-  const existing = list({ home }).find((r) => r.status === 'pending' && r.path === lanePath && now - r.createdAt < EXPIRY_MS);
+  // A decline holds for a while: asking again in that time gets the same answer, not a new prompt.
+  const existing = list({ home }).find((r) => r.path === lanePath && (
+    (r.status === 'pending' && now - r.createdAt < EXPIRY_MS)
+    || (r.status === 'dismissed' && now - (r.decidedAt || r.createdAt) < EXPIRY_MS)));
   if (existing) return existing;
   const req = {
     id: crypto.randomUUID(), kind: 'lane.remove', root, path: lanePath, branch, head,
@@ -112,8 +115,9 @@ export const DECIDED_KEEP_MS = 5 * 60_000;
 export function prune({ home = agentsHome(), now = Date.now() } = {}) {
   const dir = approvalsDir(home);
   for (const r of list({ home })) {
-    const answeredLongAgo = r.status !== 'pending' && now - (r.decidedAt || r.createdAt) >= DECIDED_KEEP_MS;
-    if (answeredLongAgo || now - r.createdAt >= EXPIRY_MS) {
+    const keep = r.status === 'dismissed' ? EXPIRY_MS : r.status === 'removed' ? DECIDED_KEEP_MS : 0;
+    const old = r.status === 'pending' ? now - r.createdAt >= EXPIRY_MS : now - (r.decidedAt || r.createdAt) >= keep;
+    if (old) {
       try { fs.unlinkSync(path.join(dir, `${r.id}.json`)); } catch { /* ignore */ }
     }
   }

@@ -986,6 +986,11 @@ test('lane.remove force never removes an unmerged lane itself', async () => {
     assert.match(res.result.content[0].text, /user declined/);
     assert.ok(fs.existsSync(lane.path));
 
+    // Asking again right after a decline gets the decline, not a new prompt.
+    res = await callMsg('lane.remove', { path: root, lane: lane.index, force: true });
+    assert.match(res.result.content[0].text, /user declined/);
+    approvals.prune({ home: HOME, now: Date.now() + approvals.EXPIRY_MS });
+
     // App running, nobody answers: reports pending, lane stays.
     approvalWait.timeoutMs = 60;
     res = await callMsg('lane.remove', { path: root, lane: lane.index, force: true });

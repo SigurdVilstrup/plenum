@@ -627,7 +627,7 @@ function notifyRemoveRequest(req) {
   const risks = [files, req.readiness === 'unmerged' ? 'not merged into the team branch' : ''].filter(Boolean).join(', ');
   const actions = quickRemovable(req) ? [{ type: 'button', text: 'Remove' }, { type: 'button', text: 'Decline' }] : [{ type: 'button', text: 'Decline' }];
   const n = new Notification({
-    title: `An agent asks to remove ${req.branch || 'a lane'}`,
+    title: `An agent asks to remove ${approvals.sanitizeReason(req.branch) || 'a lane'}`,
     body: [path.basename(req.root), risks, req.reason ? `Agent says: “${req.reason}”` : ''].filter(Boolean).join(' · '),
     // Remove from the notification only when nothing uncommitted would go with the folder; otherwise review in the sheet.
     actions,

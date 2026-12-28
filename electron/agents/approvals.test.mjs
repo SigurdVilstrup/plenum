@@ -25,7 +25,7 @@ test('decide records an outcome once; bad ids and outcomes are ignored', () => {
   assert.equal(a.decide(r.id, 'bogus', { home: h }), null);
   assert.equal(a.decide(r.id, 'dismissed', { home: h }).status, 'dismissed');
   assert.equal(a.decide(r.id, 'removed', { home: h }).status, 'dismissed');
-  assert.equal(a.createOrReuse(lane, { home: h }).id !== r.id, true);
+  assert.equal(a.createOrReuse(lane, { home: h }).id, r.id);
 });
 
 test('waitFor returns the decision, or pending on timeout', async () => {
@@ -65,4 +65,19 @@ test('prune drops decided and expired requests', () => {
   a.prune({ home: h, now: 1000 + a.EXPIRY_MS + 1 });
   assert.deepEqual(a.list({ home: h }), []);
   assert.ok(r);
+});
+
+test('a decline holds: asking again for the same lane returns the declined request', () => {
+  const h = home();
+  const r = a.createOrReuse(lane, { home: h, now: 1000 });
+  a.decide(r.id, 'dismissed', { home: h, now: 2000 });
+  assert.equal(a.createOrReuse(lane, { home: h, now: 3000 }).id, r.id);
+  a.prune({ home: h, now: 2000 + a.DECIDED_KEEP_MS });
+  assert.equal(a.read(r.id, { home: h })?.status, 'dismissed');
+  a.prune({ home: h, now: 2000 + a.EXPIRY_MS });
+  assert.notEqual(a.createOrReuse(lane, { home: h, now: 2000 + a.EXPIRY_MS }).id, r.id);
+});
+
+test('sanitizeReason drops invisible formatting characters', () => {
+  assert.equal(a.sanitizeReason('safe\u202e\u200bto\u2066 delete'), 'safe to delete');
 });
