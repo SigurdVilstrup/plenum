@@ -3681,6 +3681,57 @@ body.is-row-resizing * {
 .reconcile-step.is-failed .reconcile-mark { color: var(--danger); }
 .reconcile-step.is-skipped { color: var(--ink-tertiary); }
 
+/* Old-lane reminders at the top of the Lanes section */
+.window.app .panel .lane-reminders {
+  flex: 0 0 auto;
+  padding: 7px 8px 6px 12px;
+  border-bottom: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+.lane-reminders-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.lane-reminders-title .icon { width: 13px; height: 13px; color: var(--warning); }
+.lane-reminders-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+}
+.lane-reminder {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  font-size: 11px;
+}
+.lane-reminder-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  border: 0;
+  padding: 2px 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.lane-reminder-name .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane-reminder-name .meta { flex: 0 0 auto; color: var(--ink-tertiary); font-size: 10.5px; }
+.lane-reminder-name:hover .name { text-decoration: underline; }
+.lane-reminder .lane-notice-btn { display: inline-flex; align-items: center; gap: 3px; }
+.lane-reminder .lane-notice-btn .icon { width: 12px; height: 12px; }
+
 /* Lane error / switch-failed / resource-undeclared inline notices in run strip */
 .lane-run .lane-notice {
   flex: 1 0 100%;

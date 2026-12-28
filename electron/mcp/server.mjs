@@ -31,7 +31,11 @@ import {
 } from '../lane/supervisor.mjs';
 import { loadBoard } from '../git/board.mjs';
 import { laneUsageSummary, sampleUsage } from '../lane/usage.mjs';
-import { createLane, removeLane } from '../git/ops.mjs';
+import { createLane, removeLane, finishLane, finishLaneCleanup, commitLane } from '../git/ops.mjs';
+import { rememberSquashConflict } from '../git/conflict.mjs';
+import { checkCommit } from '../git/commit-check.mjs';
+import { readAgentConventions } from '../team/free.mjs';
+import { teamDir } from '../team/account.mjs';
 import { git } from '../git/run.mjs';
 import { getAgentSettings } from '../agents/settings.mjs';
 import { lanePolicyText, readLanePolicy } from '../agents/lane-policy.mjs';
@@ -164,6 +168,21 @@ const TOOLS = [
     },
   },
   {
+    name: 'lane.finish',
+    description: 'Finish a lane: merge it into the team branch, then remove its worktree and local branch. Agents get a squash: one commit on the team branch with `message`. A merge commit (mode merge) needs the user to allow merge commits in Settings → Agents. Never pushes. A running lane is stopped once it merges cleanly, and stays stopped if a commit check then refuses the finish. On conflicts nothing changes: ask the user to finish the lane from the Plenum board. Needs Settings → Agents → Merge lanes into the team branch = Allow and Remove lanes = Allow.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lane: { type: ['integer', 'string'], description: 'Lane index' },
+        path: { type: 'string', description: 'Repo root (default: cwd)' },
+        mode: { type: 'string', enum: ['squash', 'merge'], description: 'squash (default, what agents get) or merge (needs the user to allow merge commits in Settings → Agents)' },
+        message: { type: 'string', description: 'Commit message for the squash commit (required in squash mode)' },
+        deleteBranch: { type: 'boolean', description: 'Delete the local branch (default: true)' },
+      },
+      required: ['lane'],
+    },
+  },
+  {
     name: 'lane.logs',
     description: 'Read the tail of a lane run log.',
     inputSchema: {
@@ -260,6 +279,9 @@ function clampLogLines(raw) {
   return Math.min(1000, Math.floor(n));
 }
 
+/** The signed-in account's commit rules as saved by the app; the defaults when signed out. */
+const agentConventions = () => readAgentConventions(teamDir());
+
 /** Secrets are stored per Protected/primary root; resolve worktrees via git-common-dir. */
 async function resolveSecretsRoot(root) {
   let resolved = root;
@@ -330,6 +352,8 @@ export function compactBoardStatus(board, instances = null) {
       runnable: l.runnable,
       readiness: l.readiness,
       dirty: l.dirty,
+      ageHours: l.ageHours ?? null,
+      landed: l.readiness === 'safe',
       ahead: l.ahead,
       behind: l.behind,
       portSlot: l.portSlot,
@@ -427,6 +451,87 @@ export async function callTool(name, args = {}) {
         laneIndex(args.lane),
         args.force ? { force: true } : {},
       ));
+    case 'lane.finish': {
+      const root = repoPath(args.path);
+      const idx = laneIndex(args.lane);
+      const mode = args.mode == null ? 'squash' : args.mode;
+      if (mode !== 'squash' && mode !== 'merge') throw new Error("mode must be 'squash' or 'merge'");
+      const message = typeof args.message === 'string' ? args.message.trim() : '';
+      if (mode === 'squash' && !message) throw new Error('message required: squash commits the lane on the team branch with it.');
+      const deleteBranch = args.deleteBranch !== false;
+      const board = await loadBoard(root, { tier: 'local' });
+      const lane = board.lanes.find((l) => l.index === idx);
+      if (!lane) throw new Error(`No lane ${idx}.`);
+      const target = board.lanes.find((l) => l.branch === board.teamBranch) ?? board.lanes[0];
+      const tipOf = () => git(['rev-parse', `refs/heads/${lane.branch}`], root).then((s) => s.trim());
+      const tip = await tipOf();
+      const teamTip = () => git(['rev-parse', `refs/heads/${board.teamBranch}`], root).then((s) => s.trim());
+      const conventions = agentConventions();
+      const fromBoard = 'finish this lane from the Plenum board.';
+      const warnings = [];
+      // Scans for stored secret values and checks commit style; blocking problems stop the finish.
+      const check = async ({ lanePath, text, against, tip: upTo }) => {
+        let secretMap = {};
+        if (conventions.secretCheck !== 'off') {
+          try {
+            if (isInternalRoot(board.root)) throw new Error('internal root');
+            const top = board.root;
+            const keys = await listKeys(top);
+            secretMap = keys.length ? await getMap(top, keys) : {};
+          } catch {
+            return { stop: `Can't check this lane for secret values (the secret store can't be read), so it was not finished. Ask the user to ${fromBoard}` };
+          }
+        }
+        const res = await checkCommit({ lanePath, message: text, against, tip: upTo, paths: against ? undefined : [], conventions, secretMap });
+        const blocking = res.problems.filter((p) => p.level === 'block');
+        warnings.push(...res.problems.filter((p) => p.level !== 'block').map(({ kind, hits, files }) => ({ kind, ...(hits ? { hits } : {}), ...(files ? { files } : {}) })));
+        if (blocking.length) return { stop: `Refused by the team's commit checks (${[...new Set(blocking.map((p) => p.kind))].join(', ')}). Ask the user to ${fromBoard}`, message: res.message };
+        return { message: res.message };
+      };
+      const abortStaged = async () => {
+        await git(['reset', '--merge'], target.path);
+        rememberSquashConflict(target.path, false);
+      };
+      if (mode === 'merge') {
+        // Every commit the merge brings in is checked, and exactly those commits are merged.
+        const base = await teamTip();
+        const pre = await check({ lanePath: lane.path, text: `Merge branch '${lane.branch}'`, against: base, tip });
+        if (pre.stop) throw new Error(pre.stop);
+        if ((await teamTip()) !== base) throw new Error(`${board.teamBranch} changed while the lane was checked, so nothing was merged. Try again, or ask the user to ${fromBoard}`);
+      }
+      try {
+        await finishLane(root, idx, { mode, rev: tip, remove: false, deleteRemote: false });
+      } catch (err) {
+        if (err?.code !== 'CONFLICT') throw err;
+        await git(['reset', '--merge'], err.conflictRoot);
+        rememberSquashConflict(err.conflictRoot, false);
+        throw new Error(`Merge conflicts in ${err.conflicts.join(', ')}. Ask the user to ${fromBoard}`);
+      }
+      let alreadyMerged = false;
+      if (mode === 'squash') {
+        // Nothing staged means the lane's changes are already on the team branch.
+        alreadyMerged = await git(['diff', '--cached', '--quiet'], target.path).then(() => true, () => false);
+        if (!alreadyMerged) {
+          const res = await check({ lanePath: target.path, text: message });
+          if (res.stop) {
+            await abortStaged();
+            throw new Error(res.stop);
+          }
+          try {
+            await commitLane(root, target.index, res.message, []);
+          } catch (err) {
+            throw new Error(`The squash is staged on ${board.teamBranch} and the lane is kept: ${err?.message || err}`);
+          }
+        }
+      }
+      // The lane must be exactly what was merged before it is removed.
+      const changed = (await tipOf()) !== tip || (await git(['status', '--porcelain'], lane.path)).trim() !== '';
+      if (changed) {
+        throw new Error(`${board.teamBranch} already has the merge, but the lane changed since, so it was kept. Ask the user to ${fromBoard}`);
+      }
+      const after = await finishLaneCleanup(root, { branch: lane.branch, mode, remove: true, deleteBranch, deleteRemote: false });
+      return textResult({ ...after, ...(alreadyMerged ? { alreadyMerged: true } : {}), ...(warnings.length ? { checkWarnings: warnings } : {}) });
+    }
     case 'lane.logs':
       return textResult(readLogs(repoPath(args.path), laneIndex(args.lane), { maxLines: clampLogLines(args.lines) }));
     case 'shared.status':

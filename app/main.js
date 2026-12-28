@@ -87,6 +87,7 @@ import {
   resolveCleanupCandidate,
   orderCleanupActions,
 } from './lib/cleanup.js';
+import { actionsFor, tomorrowAt9 } from './lib/lane-reminders.js';
 import { protectedRowSubtitle, laneRunState, infraRunState } from './lib/protected-row.js';
 import { projectMapModel, mergeRepoHistories } from './lib/project-map.js';
 import { halfState, planLaneSync } from './lib/lane-sync.js';
@@ -259,6 +260,8 @@ const state = {
   reconcileByRoot: new Map(),
   /** Latest measured resource usage keyed by repo root when showLaneResources is enabled. */
   laneUsageByRoot: new Map(),
+  /** Lanes open past the reminder threshold, keyed by repo root (from reminders.list). */
+  remindersByRoot: new Map(),
   /** Bumped on every tab switch so superseded select/load work stops painting. */
   switchSeq: 0,
   pendingGraphScroll: null,
@@ -595,6 +598,11 @@ async function setPref(partial, render = true) {
       if (state.board) paintHeader();
       if (state.filePane) paintFilePane(state.filePane);
     }
+  }
+  if ('laneReminders' in partial) {
+    state.remindersByRoot.clear();
+    reminderSigByRoot.clear();
+    if (state.board) loadReminders(state.board.root);
   }
   if ('tabFavicons' in partial) {
     applyStore(await invoke('tabs.list'));
@@ -1819,6 +1827,7 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
   if (tabSwitch) el.body.classList.add('is-tab-switching');
   syncResourceNotices(board);
   paint({ skipGraph, skipFilePane });
+  if (board) loadRemindersIfChanged(board);
   if (state.pendingGraphScroll != null) {
     const rows = el.graph?.querySelector('.rows');
     if (rows) {
@@ -4072,6 +4081,7 @@ function paintPanel() {
       <button class="iconbtn add" type="button" data-new-lane aria-label="New lane from main">${iconHTML('plus', 'sm')}</button>
     </div>
     ${reconcileHTML}
+    ${laneRemindersHTML(b)}
     <div class="section-body" data-section="lanes"${lanesOpen ? '' : ' hidden'}>${lanesBody}</div>
     ${lanesOpen ? hintsHTML : ''}
     ${lanesOpen ? sectionResize('lanes') : ''}
@@ -4191,6 +4201,7 @@ function paintPanel() {
       if (lane) openLaneCtxMenu(e.clientX, e.clientY, lane);
     });
   });
+  bindLaneReminders(el.panel);
   el.panel.querySelector('[data-infra]')?.addEventListener('click', () => targetInfra());
   el.panel.querySelector('[data-baseline]')?.addEventListener('click', () => targetBaseline());
   el.panel.querySelector('[data-baseline-act="down"]')?.addEventListener('click', (e) => {
@@ -5094,6 +5105,195 @@ function reconcileProgressHTML(rec) {
     </div>
     <ul class="reconcile-steps">${rows}</ul>
   </div>`;
+}
+
+/* Lane reminders: lanes open longer than the reminder threshold get a note above Lanes and a
+   prompt to finish, clean up or snooze them. */
+
+const REMINDER_PRIMARY = {
+  cleanup: ['broom', 'Clean up'],
+  finish: ['git-merge', 'Finish'],
+  open: ['stack', 'Open'],
+};
+const reminderSigByRoot = new Map(); // root → lane fields the due list depends on
+const remindersInFlight = new Map(); // root → another load was asked for meanwhile
+
+function reminderFacts(l) {
+  return { landed: l.readiness === 'safe', dirty: l.dirty, running: l.running, detached: l.detached };
+}
+
+const reminderLabel = (l) => l.name || l.branch || l.folder;
+const reminderAge = (l) => `${Math.floor(l.ageHours || 0)}h`;
+
+/** Due lanes for this board that are still on it (a removed lane drops out before the next load). */
+function dueLanes(b) {
+  const due = state.remindersByRoot.get(b?.root) || [];
+  return due.map((d) => b.lanes.find((l) => l.path === d.path)).filter(Boolean);
+}
+
+async function loadReminders(root) {
+  if (!api || !root) return;
+  if (remindersInFlight.has(root)) { remindersInFlight.set(root, true); return; }
+  remindersInFlight.set(root, false);
+  try {
+    const due = await api.invoke('reminders.list', root);
+    const key = (list) => list.map((d) => `${d.path}|${Math.floor(d.ageHours)}|${actionsFor(d).primary}`).join('\n');
+    const changed = key(state.remindersByRoot.get(root) || []) !== key(due || []);
+    state.remindersByRoot.set(root, due || []);
+    if (changed && state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
+      paintPanel();
+    }
+  } catch { /* the note just stays as it was */ }
+  finally {
+    const again = remindersInFlight.get(root);
+    remindersInFlight.delete(root);
+    if (again) loadReminders(root);
+  }
+}
+
+/** Ask again only when something a reminder depends on changed; snoozes and the sweep announce themselves. */
+function loadRemindersIfChanged(b) {
+  const sig = b.lanes.map((l) => `${l.path}|${l.readiness}|${Boolean(l.dirty)}|${Boolean(l.running)}|${Boolean(l.detached)}`).join('\n');
+  if (reminderSigByRoot.get(b.root) === sig) return;
+  reminderSigByRoot.set(b.root, sig);
+  loadReminders(b.root);
+}
+
+function laneRemindersHTML(b) {
+  const lanes = dueLanes(b);
+  if (!lanes.length) return '';
+  const rows = lanes.map((l) => {
+    const [ic, text] = REMINDER_PRIMARY[actionsFor(reminderFacts(l)).primary];
+    return `<li class="lane-reminder">
+      <button class="lane-reminder-name" type="button" data-reminder-open="${esc(l.path)}" title="${esc(reminderLabel(l))} · open for ${reminderAge(l)}">
+        <span class="name">${esc(reminderLabel(l))}</span><span class="meta mono">${reminderAge(l)}</span>
+      </button>
+      <button class="lane-notice-btn" type="button" data-reminder-act="${esc(l.path)}">${iconHTML(ic, 'sm')}${text}</button>
+      <button class="lane-notice-btn" type="button" data-reminder-snooze="${esc(l.path)}" aria-haspopup="menu">Snooze</button>
+    </li>`;
+  }).join('');
+  return `<div class="lane-reminders" role="region" aria-label="Old lanes">
+    <div class="lane-reminders-title">${iconHTML('clock', 'sm')}Old lanes</div>
+    <ul class="lane-reminders-list">${rows}</ul>
+  </div>`;
+}
+
+function bindLaneReminders(root) {
+  const on = (attr, run) => root.querySelectorAll(`[${attr}]`).forEach((btn) => btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    run(btn.getAttribute(attr), btn);
+  }));
+  on('data-reminder-open', (path) => openLaneReminder(path));
+  on('data-reminder-act', (path) => {
+    const l = reminderLaneOrGone(path);
+    if (l) runReminderAction(actionsFor(reminderFacts(l)).primary, l);
+  });
+  on('data-reminder-snooze', (path, btn) => openSnoozeMenu(path, btn));
+}
+
+/** The lane at `path` on the current board, or a "gone" toast and a refresh. */
+function reminderLaneOrGone(path) {
+  const l = state.board?.lanes.find((x) => x.path === path);
+  if (l) return l;
+  toast('That lane is gone', 'warn');
+  if (state.board) loadReminders(state.board.root);
+  refresh().catch(() => {});
+  return null;
+}
+
+function runReminderAction(act, l) {
+  if (act === 'finish') return handleAction('finish', l);
+  if (act === 'remove') return handleAction('remove', l);
+  if (act === 'open') {
+    closeSheet();
+    if (setSelectedLane(l.index, { reveal: true })) paint({ laneSwitch: true });
+    return;
+  }
+  if (act === 'cleanup') {
+    closeSheet();
+    // Same path as Cleanup: remove the worktree, then delete its local branch.
+    const plan = cleanupPlan();
+    const cand = [...plan.safe, ...plan.confirm].find((c) => c.path === l.path);
+    if (!cand) { toast('Can’t clean up this lane right now', 'warn'); return; }
+    const run = () => applyCleanupSelection([cand], { deleteBranchAfter: true });
+    if (cand.tier === 'confirm') openCleanupConfirm([cand], run);
+    else run();
+  }
+}
+
+function openSnoozeMenu(path, anchor) {
+  const root = state.board?.root;
+  if (!root) return;
+  const r = anchor.getBoundingClientRect();
+  const { menu, add } = ctxMenuAt(Math.max(8, r.left), r.bottom + 4);
+  const snooze = (until) => {
+    if (el.sheetLayer.querySelector('[data-reminder-sheet]')) closeSheet();
+    invoke('reminders.snooze', root, path, until).catch(() => {}); // invoke shows the error
+  };
+  add('4 hours', () => snooze(Date.now() + 4 * 3600e3), { icon: 'clock' });
+  add('Tomorrow', () => snooze(tomorrowAt9(Date.now())), { icon: 'sun-horizon' });
+  attachCtxMenu(menu);
+}
+
+function openLaneReminder(path) {
+  const l = reminderLaneOrGone(path);
+  if (!l) return;
+  const { primary, secondary } = actionsFor(reminderFacts(l));
+  const team = state.board.teamBranch || 'main';
+  const [ic, text] = REMINDER_PRIMARY[primary];
+  const fact = (icn, name, detail) => `<div class="list-row compact">${iconHTML(icn)}<div class="name">${name}</div><div class="detail">${detail}</div></div>`;
+  const { landed } = reminderFacts(l);
+  const lede = landed
+    ? `Already merged into ${esc(team)}. Clean up removes the folder and deletes the local branch.`
+    : l.dirty || l.running
+      ? 'Still has work in progress. Open it to wrap up, or snooze.'
+      : 'Finish it, or snooze this reminder.';
+  openSheet(`
+    <form class="modal" role="dialog" aria-labelledby="remind-title" data-reminder-sheet>
+      <div class="eyebrow">${iconHTML('clock', 'sm')}Open for ${reminderAge(l)}</div>
+      <h1 id="remind-title">${esc(reminderLabel(l))}</h1>
+      <p>${lede}</p>
+      <div class="list">
+        ${l.branch ? fact('git-branch', 'Branch', `<span class="mono">${esc(l.branch)}</span>`) : fact('git-branch', 'Branch', 'Detached')}
+        ${fact(landed ? 'check-circle' : 'git-merge', 'Merged', landed ? `Yes, into ${esc(team)}` : l.readiness === 'working' ? 'Unknown (uncommitted work)' : 'Not yet')}
+        ${landed ? '' : fact('git-commit', 'Ahead', `${l.ahead || 0} commit${l.ahead === 1 ? '' : 's'} ahead of ${esc(team)}`)}
+        ${fact('files', 'Uncommitted', l.dirty ? `${l.dirty} file${l.dirty === 1 ? '' : 's'}` : 'None')}
+      </div>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        ${secondary.includes('remove') ? '<button class="btn" type="button" data-reminder-remove>Remove…</button>' : ''}
+        <button class="btn" type="button" data-reminder-snooze="${esc(l.path)}" aria-haspopup="menu">Snooze</button>
+        <button class="btn primary" type="submit">${iconHTML(ic, 'sm')}${text}</button>
+      </div>
+    </form>`);
+  const form = el.sheetLayer.querySelector('form[data-reminder-sheet]');
+  // The board may have moved on while the sheet was open: act on the lane as it is now.
+  const act = (a) => {
+    const live = reminderLaneOrGone(l.path);
+    if (live) runReminderAction(a, live);
+    else closeSheet();
+  };
+  form.addEventListener('submit', () => act(primary));
+  form.querySelector('[data-reminder-remove]')?.addEventListener('click', () => act('remove'));
+  form.querySelector('[data-reminder-snooze]').addEventListener('click', (e) => openSnoozeMenu(l.path, e.currentTarget));
+  form.querySelector('button[type=submit]').focus();
+}
+
+/** A notification was clicked: show that repo, then the prompt for the lane. */
+async function showLaneReminder({ root, path } = {}) {
+  if (!root || !path) return;
+  if (state.board?.root !== root) {
+    const tab = state.store.tabs.find((t) => t.path === root) || state.store.tabs.find((t) => t.repos?.includes(root));
+    if (!tab) return;
+    if (tab.id !== state.store.activeId || state.newTabActive) await selectTab(tab.id);
+    if (state.board?.root !== root) await selectProjectRepo(root);
+    if (state.board?.root !== root) return;
+  }
+  if (state.settings.open) closeSettings();
+  if (state.cleanup.open) closeCleanup();
+  if (state.branchOverview.open) closeBranchOverview();
+  openLaneReminder(path);
 }
 
 /** Inline lane error (with log tail) and warning notices inside the selected lane's run strip. */
@@ -10872,6 +11072,10 @@ const SETTINGS_PAGES = {
         ${settingsRow('globe-simple', 'Repo favicons', '', 'Auto-detect, or right-click a tab → Set Icon…', switchHTML('tabFavicons', p.tabFavicons !== false, 'Repo favicons'), 'Looks for root favicons or square logo, icon, glyph, and brand images in the repo. Double-click a tab to rename, or right-click to edit name or icon. Off always uses the presets.')}
         ${settingsRow('clock', 'Tab warm time', '', 'How long a left tab stays hot', optionGroup('warmTabTtlMs', WARM_PRESETS.map(([ms, t]) => [ms, t.replace('seconds', 's').replace('minutes', 'min')]), p.warmTabTtlMs, { num: true, label: 'Tab warm time' }), 'Inside this window, switching back paints the last board instantly while git refreshes. After it freezes you still get one instant paint, then a full reload.')}
       </div>
+      <div class="group-head">Reminders</div>
+      <div class="list">
+        ${settingsRow('clock', 'Remind me about lanes open over 12 hours', '', 'A notification, and a note above Lanes', switchHTML('laneReminders', p.laneReminders !== false, 'Remind me about lanes open over 12 hours'), 'Old lanes get a notification and a note at the top of Lanes, with Finish, Clean up or Snooze. Off turns both off.')}
+      </div>
 `;
   },
   appearance: () => {
@@ -11044,11 +11248,13 @@ const SETTINGS_PAGES = {
       <div class="list">${a.clients.map(clientRow).join('')}</div>
       <div class="group-head">Repositories<small>Agents can only start lanes where the repo has lane setup.</small></div>
       ${repos}
-      <div class="group-head">What agents may do<small>Applies to Plenum's agent tools, not the <span class="mono">plenum</span> command in a shell. Commit, push and merge stay with whoever is in the lane.</small></div>
+      <div class="group-head">What agents may do<small>Applies to Plenum's agent tools, not the <span class="mono">plenum</span> command in a shell. Push stays with whoever is in the lane.</small></div>
       <div class="list">
         ${settingsRow('play', 'Start, stop and test lanes', '<span class="mono">lane.up, lane.down, lane.test, lane.exec</span>', '', sw('run', 'Start, stop and test lanes'), "Lets agents run the repo's start, stop and test commands on lane ports, and one-off commands with the lane's secrets injected. Starting past the migration check stays with you.")}
         ${settingsRow('tree-structure', 'Create lanes', '<span class="mono">lane.create</span>', '', sw('create', 'Create lanes'), 'Lets agents create worktrees from the team branch.')}
         ${settingsRow('warning-circle', 'Remove lanes', '<span class="mono">lane.remove</span>', '', sel('remove', 'Remove lanes'), 'Agents can remove lanes that are safe to remove. Unsafe ones stay with you on the board.')}
+        ${settingsRow('git-merge', 'Merge lanes into the team branch', '<span class="mono">lane.finish</span>', '', sel('merge', 'Merge lanes into the team branch'), 'Lets an agent merge a lane into the team branch, then remove it. Needs Remove lanes on too. Agents never push.')}
+        ${settingsRow('git-commit', 'Let agents keep lane history (merge commits)', '<span class="mono">lane.finish mode: merge</span>', '', sel('mergeCommits', 'Let agents keep lane history (merge commits)'), 'By default agents squash a lane into one commit. Allow lets them make a merge commit instead, which brings every lane commit into the team branch history. The secret check scans each commit and the net change, but a value split across commits and later removed can slip through, so a secret may end up in history.')}
         ${settingsRow('files', 'Write lane setup', '<span class="mono">repo.doctor</span>', '', sel('writeSetup', 'Write lane setup'), 'Lets an agent create .plenum/lane.yaml in a repo that has none. It never replaces one.')}
         ${settingsRow('lock-key', 'Expose secret values to agents', '<span class="mono">secrets.get</span>', 'Start/Test still inject without exposing values. Allow puts values into MCP.', sel('readSecrets', 'Expose secret values to agents'), 'Lets an agent read env.from values for interactive testing (sign-in, curl), one key at a time: turn on Agents can read per key in Settings → Secrets. Prefer leaving this off.')}
       </div>`;
@@ -13263,7 +13469,7 @@ async function loadAgents() {
   if (!api) {
     if (!state.agents) {
       state.agents = {
-        settings: { version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never', readSecrets: 'never' },
+        settings: { version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never', readSecrets: 'never', merge: 'never', mergeCommits: 'never' },
         launcher: { path: isWindows ? '~/.plenum/bin/plenum.cmd' : '~/.plenum/bin/plenum', shown: isWindows ? '~/.plenum/bin/plenum.cmd' : '~/.plenum/bin/plenum', onPath: true, linkPath: isWindows ? '~/.plenum/bin' : '/usr/local/bin/plenum' },
         clients: [],
       };
@@ -14947,11 +15153,10 @@ async function startCleanupApply() {
   else run();
 }
 
-async function applyCleanupSelection(selected) {
+async function applyCleanupSelection(selected, { deleteBranchAfter = state.cleanup.deleteBranchAfter } = {}) {
   const tabId = beginOp('cleanup');
   if (!tabId) { toast('Wait for the current operation to finish'); return; }
   const root = state.board?.root;
-  const deleteBranchAfter = state.cleanup.deleteBranchAfter;
   const steps = orderCleanupActions(selected, { deleteBranchAfter });
   const byId = new Map(selected.map((c) => [c.id, c]));
   state.cleanup.applying = true;
@@ -16813,13 +17018,23 @@ async function boot() {
   // #99 refresh as soon as .git changes under the open repo
   if (typeof api?.onRepoChanged === 'function') {
     api.onRepoChanged((payload) => {
-      if (!payload?.root || payload.root !== state.board?.root) return;
+      if (!payload?.root) return;
+      // Reminders for a repo in the background are asked for again when it is next shown.
+      if (payload.reason === 'reminders' && payload.root !== state.board?.root) reminderSigByRoot.delete(payload.root);
+      if (payload.root !== state.board?.root) return;
       if (payload.reason === 'reconcile') {
         handleReconcileChanged(payload.root);
         return;
       }
+      if (payload.reason === 'reminders') {
+        loadReminders(payload.root);
+        return;
+      }
       refresh().catch(() => {});
     });
+  }
+  if (typeof api?.onLaneRemind === 'function') {
+    api.onLaneRemind((payload) => { showLaneReminder(payload).catch(() => {}); });
   }
   refreshAccountState();
   if (typeof api?.onTeam === 'function') {

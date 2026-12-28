@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, protocol, screen, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, screen, shell } from 'electron';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'node:fs';
@@ -33,6 +33,9 @@ import * as supervisor from './lane/supervisor.mjs';
 import { sampleUsage } from './lane/usage.mjs';
 import { enrichPortConflicts, killListeners, normalizePorts } from './lane/port-kill.mjs';
 import * as terminal from './lane/terminal.mjs';
+import { planReminders, reminderKey, snooze } from './lane/reminders.mjs';
+import { loadReminderState, saveReminderState } from './lane/reminders-store.mjs';
+import { createReminderSweep, notificationFor, revealWindow } from './lane/reminder-sweep.mjs';
 import { doctor, acceptManifest, writeManifest, appendEnvFromKey, renameEnvFromKey, migrateResources } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
 import * as secrets from './lane/secrets.mjs';
@@ -193,6 +196,7 @@ function createWindow() {
       fs.writeFileSync(windowStatePath(), JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() }));
     } catch { /* next launch uses defaults */ }
   });
+  return win;
 }
 
 // plenum://signin?code=123456 from the sign-in email (via plenum.sh/open). It only fills the sign-in
@@ -345,6 +349,7 @@ app.whenReady().then(async () => {
   );
   cleanupTimer = setInterval(runCleanup, cleanupIntervalMs);
   cleanupTimer.unref();
+  setTimeout(() => { runReminderSweep(); setInterval(runReminderSweep, 15 * 60_000).unref(); }, 30_000).unref();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -380,6 +385,74 @@ function activePath() {
   const { tabs: list, activeId } = tabs.listTabs();
   return list.find((t) => t.id === activeId)?.path ?? null;
 }
+
+// Hours since a lane's worktree was created before it is flagged; PLENUM_REMINDER_AFTER_H shortens it for testing.
+const reminderAfterH = (() => {
+  const raw = process.env.PLENUM_REMINDER_AFTER_H;
+  const n = raw == null || raw.trim() === '' ? NaN : Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 12;
+})();
+
+function showTabForRoot(root) {
+  const { tabs: list } = tabs.listTabs();
+  const tab = list.find((t) => t.path === root) || list.find((t) => t.repos?.includes(root));
+  if (!tab) return;
+  tabs.selectTab(tab.id);
+  if (tab.kind === 'project' && tab.path !== root) tabs.selectRepo(tab.id, root);
+}
+
+// Held until dismissed so the click handler survives garbage collection.
+const liveNotifications = new Set();
+
+function notifyOldLanes(lanes) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification(notificationFor(lanes, reminderAfterH));
+  liveNotifications.add(n);
+  for (const ev of ['close', 'failed']) n.on(ev, () => liveNotifications.delete(n));
+  n.on('click', () => {
+    liveNotifications.delete(n);
+    try {
+      showTabForRoot(lanes[0].root);
+      revealWindow({
+        win,
+        createWindow,
+        then: (w) => { try { w.webContents.send('lane.remind', { root: lanes[0].root, path: lanes[0].path }); } catch { /* window gone */ } },
+      });
+    } catch { /* tab or window closed meanwhile */ }
+  });
+  n.show();
+}
+
+const runReminderSweep = createReminderSweep({
+  enabled: () => getPrefs(prefsDir()).laneReminders !== false,
+  openRoots: () => tabs.openRoots(),
+  loadBoard,
+  loadState: () => loadReminderState(prefsDir()),
+  saveState: (s) => saveReminderState(prefsDir(), s),
+  notify: notifyOldLanes,
+  onSwept: (root) => sendRemindersChanged(root),
+  afterH: reminderAfterH,
+});
+
+function sendRemindersChanged(root) {
+  if (!win || win.isDestroyed()) return;
+  try { win.webContents.send('repo.changed', { root, reason: 'reminders' }); } catch { /* window gone */ }
+}
+
+ipcMain.handle('reminders.list', async (_e, rootArg) => {
+  const root = tabRoot(rootArg);
+  if (!root) throw new Error('No repository open.');
+  if (getPrefs(prefsDir()).laneReminders === false) return [];
+  const board = await loadBoard(root, { tier: 'local' });
+  return planReminders({ boards: [{ root, lanes: board.lanes || [], teamBranch: board.teamBranch }], state: loadReminderState(prefsDir()), now: Date.now(), afterH: reminderAfterH }).due;
+});
+ipcMain.handle('reminders.snooze', (_e, rootArg, lanePath, until) => {
+  const root = tabRoot(rootArg);
+  if (!root) throw new Error('No repository open.');
+  const key = reminderKey(root, lanePath);
+  saveReminderState(prefsDir(), snooze(loadReminderState(prefsDir()), key, Number(until)));
+  sendRemindersChanged(root);
+});
 
 ipcMain.handle('tabs.list', () => tabs.listTabs());
 ipcMain.handle('tabs.open', async (_e, repoPath) => {

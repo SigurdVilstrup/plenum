@@ -34,7 +34,7 @@ const ALLOWED = new Set([
   'secrets.list', 'secrets.gaps', 'secrets.set', 'secrets.declare', 'secrets.rename', 'secrets.remove', 'secrets.agentAccess',
   'prefs.get', 'prefs.set', 'git.identity.get', 'git.identity.set',
   'feedback.capture', 'feedback.save', 'feedback.sendViaGh', 'feedback.ghStatus', 'feedback.openInBrowser',
-  'github.star', 'github.hasStarred',
+  'github.star', 'github.hasStarred', 'reminders.list', 'reminders.snooze',
   'app.version', 'app.update.state', 'app.update.check', 'app.update.download',
   'app.update.install', 'app.update.act',
   'os.editors', 'os.diffMergeTools', 'os.shells',
@@ -55,6 +55,11 @@ contextBridge.exposeInMainWorld('plenum', {
     const handler = (_e, state) => cb(state);
     ipcRenderer.on('update', handler);
     return () => ipcRenderer.removeListener('update', handler);
+  },
+  onLaneRemind: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('lane.remind', handler);
+    return () => ipcRenderer.removeListener('lane.remind', handler);
   },
   onRepoChanged: (cb) => {
     const handler = (_e, payload) => cb(payload);

@@ -323,3 +323,10 @@ test('repoOverrides sanitizes statsGroups and preserves lanesFolder', () => {
   }, dir);
   assert.deepEqual(p2.repoOverrides['/tmp/repo'], { lanesFolder: '.lanes' });
 });
+
+test('laneReminders defaults to true and keeps false', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  assert.equal(getPrefs(dir).laneReminders, true);
+  assert.equal(setPrefs({ laneReminders: false }, dir).laneReminders, false);
+  assert.equal(getPrefs(dir).laneReminders, false);
+});

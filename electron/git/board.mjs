@@ -13,6 +13,7 @@ import { BASELINE_KEY, LEGACY_TEAM_BRANCH_KEY, TEAM_BRANCH_KEY, manifestPath } f
 import { probeOrigin, originSummaryFromUrl } from './remote-health.mjs';
 import { peekSquashConflict } from './conflict.mjs';
 import { autoPullInfo, configuredBranches, followInfo } from './follow.mjs';
+import { worktreeCreatedAt, ageHours } from './lane-age.mjs';
 
 /** SHA-256 of trimmed lowercase email for Gravatar (empty if no email). */
 export function emailAvatarHash(email) {
@@ -1239,6 +1240,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     }
     const detached = !branch;
     const prepared = isLanePrepared(manifest, tree.path, index === 0);
+    const createdAt = index === 0 ? null : worktreeCreatedAt(tree.path);
     return {
       index,
       name: branch ?? '(detached)',
@@ -1262,6 +1264,8 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       tool: tip?.tool ?? null,
       authorName: tip?.name ?? '',
       head: tree.head,
+      createdAt: createdAt ? createdAt.toISOString() : null,
+      ageHours: ageHours(createdAt),
       testState: laneTestState(tree.path, tree.head, dirtyFiles),
       prepared,
       // Saved resource selection (null = owns everything), so a stopped lane's strip can show it.

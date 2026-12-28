@@ -23,6 +23,15 @@ export function refusal(name, args, settings) {
   if (name === 'lane.remove' && settings.remove !== 'allow') {
     return 'Refused: removing lanes is turned off for agents.' + TAIL;
   }
+  if (name === 'lane.finish' && settings.merge !== 'allow') {
+    return 'Refused: merging lanes into the team branch is turned off for agents.' + TAIL;
+  }
+  if (name === 'lane.finish' && settings.remove !== 'allow') {
+    return 'Refused: finishing a lane removes it, and removing lanes is turned off for agents.' + TAIL;
+  }
+  if (name === 'lane.finish' && args?.mode === 'merge' && settings.mergeCommits !== 'allow') {
+    return 'Refused: agents can only squash lanes. Keeping lane history (merge commits) is turned off for agents.' + TAIL;
+  }
   if (name === 'repo.doctor' && args?.write && settings.writeSetup !== 'allow') {
     return 'Refused: writing lane setup is turned off for agents.' + TAIL;
   }

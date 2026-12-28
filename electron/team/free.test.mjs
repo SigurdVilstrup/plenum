@@ -95,6 +95,7 @@ test('lane rule syncs, reaches the MCP file, and fields from newer Macs survive 
   await free.start('user-a', { countLanes: () => 0 });
   assert.equal(free.conventions().newLane, 'branch');
   assert.deepEqual(readLanePolicy(account.teamDir()), { newLane: 'branch', laneInstruction: '' });
+  assert.equal(free.readAgentConventions().newLane, 'branch', 'agents get the signed-in account\'s rules');
 
   await free.setConventions({ newLane: 'auto', laneInstruction: '  Lane per feature.  ' });
   await new Promise((r) => setTimeout(r, 10));
@@ -104,13 +105,18 @@ test('lane rule syncs, reaches the MCP file, and fields from newer Macs survive 
   await assert.rejects(free.setConventions({ laneInstruction: 'x'.repeat(1001) }), /1,000/);
   assert.equal(free.normalizeConventions({ newLane: 'nope' }).newLane, '', 'unknown choice falls back to unset');
   free.stop();
+  assert.equal(fs.existsSync(path.join(account.teamDir(), 'agent-conventions.json')), false, 'signing out removes the agents\' copy');
+  assert.deepEqual(free.readAgentConventions(), { ...free.DEFAULT_CONVENTIONS });
 });
 
 test("another account's cached conventions are never applied", async () => {
   const s = server();
   s.conv = null;
   free.stop();
+  assert.equal(JSON.parse(fs.readFileSync(path.join(account.teamDir(), 'conventions.json'), 'utf8')).data.newLane, 'auto', 'user-a\'s cache is still on disk');
   await free.start('user-b', { countLanes: () => 0 });
   assert.equal(free.conventions().branchPattern, 'feat/<topic>');
+  assert.equal(free.readAgentConventions().newLane, '', 'agents never get user-a\'s rules either');
+  assert.ok(fs.existsSync(path.join(account.teamDir(), 'agent-conventions.json')));
   assert.equal(s.puts, 0);
 });

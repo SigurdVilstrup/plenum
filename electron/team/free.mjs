@@ -83,9 +83,23 @@ function saveCache() {
   savePolicy();
 }
 
-/** The lane rule the MCP server hands agents; only while signed in. */
+const agentFile = (dir) => path.join(dir, 'agent-conventions.json');
+
+/** The lane rule and commit checks the MCP server applies; only the signed-in account's, none once signed out. */
 function savePolicy() {
   try { writeLanePolicy(userId ? conv.data : null, account.teamDir()); } catch (err) { console.error('lane policy:', err); }
+  try {
+    const f = agentFile(account.teamDir());
+    if (!userId) { fs.rmSync(f, { force: true }); return; }
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(`${f}.tmp`, JSON.stringify(conv.data), { mode: 0o600 });
+    fs.renameSync(`${f}.tmp`, f);
+  } catch (err) { console.error('agent conventions:', err); }
+}
+
+/** What agents' commits are checked against: the signed-in account's conventions, else the defaults. */
+export function readAgentConventions(dir = account.teamDir()) {
+  try { return normalizeConventions(JSON.parse(fs.readFileSync(agentFile(dir), 'utf8'))); } catch { return { ...DEFAULT_CONVENTIONS }; }
 }
 
 function loadCache(uid) {
