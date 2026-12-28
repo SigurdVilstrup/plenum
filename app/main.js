@@ -8919,13 +8919,15 @@ function jumpToCommitOnGraph(sha) {
   });
 }
 
+function closeFilePane() {
+  clearFileStage();
+  state.changesPaintKey = '';
+  state.changesTreePaintKey = '';
+  paintChanges();
+}
+
 function bindFilePaneChrome() {
-  el.fileStage.querySelector('[data-file-pane-back]')?.addEventListener('click', () => {
-    clearFileStage();
-    state.changesPaintKey = '';
-    state.changesTreePaintKey = '';
-    paintChanges();
-  });
+  el.fileStage.querySelector('[data-file-pane-back]')?.addEventListener('click', closeFilePane);
   el.fileStage.querySelectorAll('[data-file-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const mode = btn.dataset.fileMode;
@@ -9272,7 +9274,9 @@ function bindChangesTree(basePath, { onFile, onRevert, onTreeRevert } = {}) {
   el.changes.querySelectorAll('[data-file]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const filePath = btn.dataset.file;
-      if (onFile) onFile(filePath);
+      // Clicking the file that is already open closes it.
+      if (onFile && state.filePane?.path === filePath) closeFilePane();
+      else if (onFile) onFile(filePath);
       else invoke('os.openEditor', `${basePath}/${filePath}`);
     });
   });
