@@ -670,6 +670,9 @@ async function finishFixture(file = 'feature.txt', content = 'lane\n') {
   const sh = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe' }).toString();
   const created = await callMsg('lane.create', { path: root, name: 'x' });
   assert.equal(created.result.isError, undefined, created.result.content?.[0].text);
+  const createdBody = JSON.parse(created.result.content[0].text);
+  assert.equal(createdBody.commits, undefined, 'lane.create returns the compact board, not the commit list');
+  assert.ok(createdBody.lanes.some((l) => l.branch === 'feat/x' && l.path));
   const board = JSON.parse((await callMsg('lane.status', { path: root })).result.content[0].text);
   const lane = board.lanes.find((l) => !l.isPrimary);
   fs.writeFileSync(path.join(lane.path, file), content);
@@ -684,6 +687,7 @@ test('lane.finish squash commits on main and removes the lane', async () => {
     setAgentSettings({ merge: 'allow' }, HOME);
     const res = await callMsg('lane.finish', { path: root, lane: lane.index, message: 'feat: add feature' });
     assert.equal(res.result.isError, undefined, res.result.content?.[0].text);
+    assert.equal(JSON.parse(res.result.content[0].text).commits, undefined, 'lane.finish returns the compact board');
     assert.equal(sh(root, 'log', '-1', '--format=%s').trim(), 'feat: add feature');
     assert.ok(fs.existsSync(path.join(root, 'feature.txt')));
     assert.equal(fs.existsSync(lane.path), false);

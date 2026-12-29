@@ -379,6 +379,11 @@ function textResult(data) {
   };
 }
 
+/** Ops that return the whole board answer agents with the compact `lane.status` shape instead. */
+function boardResult(data) {
+  return textResult(data?.lanes ? compactBoardStatus(data) : data);
+}
+
 function errorResult(err) {
   return {
     isError: true,
@@ -402,7 +407,7 @@ async function askUserToRemove(root, idx, reason) {
   }
   if (done?.status === 'removed') {
     const after = await loadBoard(root, { tier: 'local' });
-    if (!after.lanes.some((l) => canonicalPath(l.path) === lanePath)) return after;
+    if (!after.lanes.some((l) => canonicalPath(l.path) === lanePath)) return compactBoardStatus(after);
   }
   return { removed: false, requestId: req.id, message: `Asked the user in Plenum (request ${req.id}). Don't poll: tell the user it's waiting for them in Plenum and carry on; call lane.remove with force again only after they say they've handled it.` };
 }
@@ -428,7 +433,7 @@ export async function callTool(name, args = {}) {
     case 'lane.create': {
       const existing = args.existing === true;
       if (!args.name && !existing) throw new Error('name required');
-      return textResult(await createLane(repoPath(args.path), {
+      return boardResult(await createLane(repoPath(args.path), {
         name: args.name ? String(args.name) : undefined,
         branch: args.base != null ? String(args.base) : undefined,
         existing,
@@ -473,7 +478,7 @@ export async function callTool(name, args = {}) {
       const idx = laneIndex(args.lane);
       // The MCP process never forces a removal: only the user does, in the app.
       try {
-        return textResult(await removeLane(root, idx));
+        return boardResult(await removeLane(root, idx));
       } catch (err) {
         if (!/^Not safe to remove/.test(err?.message)) throw err;
         const base = err.message.replace(/\s*Pass force to remove anyway\.$/, '');
@@ -561,7 +566,7 @@ export async function callTool(name, args = {}) {
         throw new Error(`${board.teamBranch} already has the merge, but the lane changed since, so it was kept. Ask the user to ${fromBoard}`);
       }
       const after = await finishLaneCleanup(root, { branch: lane.branch, mode, remove: true, deleteBranch, deleteRemote: false });
-      return textResult({ ...after, ...(alreadyMerged ? { alreadyMerged: true } : {}), ...(warnings.length ? { checkWarnings: warnings } : {}) });
+      return textResult({ ...compactBoardStatus(after), ...(alreadyMerged ? { alreadyMerged: true } : {}), ...(warnings.length ? { checkWarnings: warnings } : {}) });
     }
     case 'lane.logs':
       return textResult(readLogs(repoPath(args.path), laneIndex(args.lane), { maxLines: clampLogLines(args.lines) }));
