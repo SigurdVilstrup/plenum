@@ -187,7 +187,7 @@ export async function start() {
   return starting;
 }
 
-export async function sendCode(email, invite) { await account.sendCode(email, invite); }
+export async function sendCode(email, invite, opts) { await account.sendCode(email, invite, opts); }
 export async function createInvite() { return account.createInvite(); }
 export function inviteLink(code) { return account.inviteLink(code); }
 export async function verifyCode(email, code) {

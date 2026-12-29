@@ -212,7 +212,7 @@ const state = {
   accounts: null,
   secrets: { root: null, loading: false, data: null, error: null, editingKey: null },
   /** Plenum account: sign-in form + loaded Vault and Skills module status. */
-  team: { status: null, email: '', invite: '', code: '', codeSent: false, busy: false, error: '', resendAt: 0, codeExpiresAt: 0 },
+  team: { status: null, email: '', invite: '', creating: false, inviteReady: false, code: '', codeSent: false, busy: false, error: '', resendAt: 0, codeExpiresAt: 0 },
   repoBoards: new Map(),
   repoBoardErrors: new Map(),
   setup: null,
@@ -13953,16 +13953,35 @@ function teamSignInBodyHTML() {
   const err = t.error ? `<p class="team-error" role="alert">${esc(t.error)}</p>` : '';
   const top = `<button class="iconbtn team-signin-close" type="button" data-team-close title="Close" aria-label="Close">${iconHTML('x')}</button>
     <svg class="team-signin-glyph" aria-hidden="true"><use href="#i-plenum"></use></svg>`;
+  if (!t.codeSent && t.creating && !t.inviteReady) {
+    return `${top}
+      <h1 id="team-signin-title">Create an account</h1>
+      <p>New accounts need an invite from someone already signed in.</p>
+      <form data-team-invite>
+        <input class="input" name="invite" value="${esc(t.invite || '')}" placeholder="XXXX-XXXX" aria-label="Invite code" autocomplete="off" spellcheck="false" />
+        <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>Continue</button>
+      </form>${err}
+      <p class="team-signin-links"><button class="linkbtn" type="button" data-team-signin>Sign in</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
+  }
+  if (!t.codeSent && t.creating) {
+    return `${top}
+      <h1 id="team-signin-title">Create an account</h1>
+      <p>Enter the email for invite <strong>${esc(t.invite)}</strong>. We email you an 8-digit code.</p>
+      <form data-team-email>
+        <input class="input" name="email" type="email" value="${esc(t.email)}" placeholder="you@example.com" aria-label="Email" autocomplete="email" required />
+        <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Sending…' : 'Send code'}</button>
+      </form>${err}
+      <p class="team-signin-links"><button class="linkbtn" type="button" data-team-other-invite>Use a different invite</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
+  }
   if (!t.codeSent) {
     return `${top}
       <h1 id="team-signin-title">Sign in to Plenum</h1>
-      <p>See your Macs and keep your git conventions in sync. We email you an 8-digit code. A new account needs an invite.</p>
+      <p>See your Macs and keep your git conventions in sync. We email you an 8-digit code.</p>
       <form data-team-email>
         <input class="input" name="email" type="email" value="${esc(t.email)}" placeholder="you@example.com" aria-label="Email" autocomplete="email" required />
-        <input class="input" name="invite" value="${esc(t.invite || '')}" placeholder="Invite code, if you have one" aria-label="Invite code" autocomplete="off" spellcheck="false" />
         <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Sending…' : 'Send code'}</button>
       </form>${err}
-      <p class="team-signin-links"><button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
+      <p class="team-signin-links"><button class="linkbtn" type="button" data-team-create>Create account</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
   }
   const wait = Math.max(0, Math.ceil((t.resendAt - Date.now()) / 1000));
   const left = Math.max(0, Math.ceil((t.codeExpiresAt - Date.now()) / 1000));
@@ -13972,7 +13991,7 @@ function teamSignInBodyHTML() {
     <p>Enter the code sent to <strong>${esc(t.email)}</strong></p>
     <p class="team-otp-timer" data-team-otp-timer>${expired ? 'Code expired' : `Expires in ${left}s`}</p>
     <form data-team-code>
-      <label class="team-otp">${otpCells(t.code)}<input name="code" value="${esc(t.code || '')}" inputmode="numeric" autocomplete="one-time-code" maxlength="8" aria-label="8-digit code" spellcheck="false" required${expired ? ' disabled' : ''} /></label>
+      <label class="team-otp">${otpCells(t.code)}<input name="code" value="${esc(t.code || '')}" inputmode="numeric" autocomplete="one-time-code" aria-label="8-digit code" spellcheck="false" required${expired ? ' disabled' : ''} /></label>
       <button class="btn primary team-signin-go" type="submit"${t.busy || expired ? ' disabled' : ''}>${t.busy ? 'Signing in…' : 'Sign in'}</button>
     </form>${err}
     <p class="team-signin-links"><button class="linkbtn" type="button" data-team-other>Use another email</button> · <button class="linkbtn" type="button" data-team-resend${wait ? ' disabled' : ''}>${wait ? `Resend in ${wait}s` : 'Resend code'}</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
@@ -13996,7 +14015,14 @@ function fillTeamCode(code) {
 }
 
 function openTeamSignIn() {
-  state.team.error = '';
+  const t = state.team;
+  t.error = '';
+  if (!t.codeSent) {
+    t.creating = false;
+    t.inviteReady = false;
+    t.invite = '';
+    t.code = '';
+  }
   openSheet('<div class="modal team-signin" role="dialog" aria-modal="true" aria-labelledby="team-signin-title"></div>');
   renderTeamSignIn();
 }
@@ -14009,19 +14035,54 @@ function renderTeamSignIn() {
   box.innerHTML = teamSignInBodyHTML();
   const run = async (fn) => {
     t.busy = true; t.error = ''; renderTeamSignIn();
-    try { await fn(); } catch (err) { t.error = String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
+    try { await fn(); } catch (err) {
+      const msg = String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+      if (t.creating && /invite/i.test(msg) && !t.codeSent) {
+        t.inviteReady = false;
+        t.error = /not valid/i.test(msg) ? 'That invite is not valid.' : msg;
+      } else {
+        t.error = !t.creating && /invite/i.test(msg)
+          ? 'No account for this email. Create an account with an invite.'
+          : msg;
+      }
+    }
     t.busy = false; renderTeamSignIn();
   };
   box.querySelectorAll('[data-team-close]').forEach((b) => b.addEventListener('click', closeSheet));
+  box.querySelector('[data-team-create]')?.addEventListener('click', () => {
+    t.creating = true; t.inviteReady = false; t.error = ''; renderTeamSignIn();
+  });
+  box.querySelector('[data-team-signin]')?.addEventListener('click', () => {
+    t.creating = false; t.inviteReady = false; t.invite = ''; t.error = ''; renderTeamSignIn();
+  });
+  box.querySelector('[data-team-other-invite]')?.addEventListener('click', () => {
+    t.inviteReady = false; t.error = ''; renderTeamSignIn();
+  });
+  const inviteForm = box.querySelector('[data-team-invite]');
+  if (inviteForm) {
+    inviteForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const typed = inviteForm.elements.invite.value;
+      t.invite = typed;
+      const c = String(typed ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!c) { t.error = 'Enter the invite code.'; renderTeamSignIn(); return; }
+      if (c.length !== 8) { t.error = 'Enter the 8-character invite code.'; renderTeamSignIn(); return; }
+      t.invite = `${c.slice(0, 4)}-${c.slice(4)}`;
+      t.inviteReady = true;
+      t.error = '';
+      renderTeamSignIn();
+    });
+    if (!t.busy) inviteForm.elements.invite.focus();
+  }
   const emailForm = box.querySelector('[data-team-email]');
   if (emailForm) {
     emailForm.addEventListener('submit', (e) => {
       e.preventDefault();
       t.email = emailForm.elements.email.value.trim();
-      t.invite = emailForm.elements.invite.value.trim();
+      if (!t.creating) t.invite = '';
       t.codeExpiresAt = Date.now() + 60_000;
       run(async () => {
-        await invoke('team.sendCode', { email: t.email, invite: t.invite });
+        await invoke('team.sendCode', { email: t.email, invite: t.creating ? t.invite : '', create: t.creating });
         t.code = '';
         t.codeSent = true;
         t.resendAt = Date.now() + 30_000;
@@ -14043,12 +14104,17 @@ function renderTeamSignIn() {
       toast(`Signed in as ${t.email}`, 'ok');
     });
     codeForm.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
-    input.addEventListener('input', () => {
-      const digits = input.value.replace(/\D/g, '').slice(0, 8);
-      if (digits !== input.value) input.value = digits;
+    const takeDigits = (text) => {
+      const digits = String(text ?? '').replace(/\D/g, '').slice(0, 8);
+      input.value = digits;
       t.code = digits;
       paintOtp(input);
       if (digits.length === 8 && !t.busy && Date.now() < t.codeExpiresAt) submit();
+    };
+    input.addEventListener('input', () => takeDigits(input.value));
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      takeDigits(e.clipboardData?.getData('text') || '');
     });
     input.addEventListener('focus', () => paintOtp(input));
     input.addEventListener('blur', () => paintOtp(input));
@@ -14068,7 +14134,7 @@ function renderTeamSignIn() {
       t.codeExpiresAt = Date.now() + 60_000;
       run(async () => {
         try {
-          await invoke('team.sendCode', { email: t.email, invite: t.invite });
+          await invoke('team.sendCode', { email: t.email, invite: t.creating ? t.invite : '', create: t.creating });
         } catch (err) {
           t.codeExpiresAt = prevExpiry;
           throw err;

@@ -93,9 +93,12 @@ export function normalizeCode(code) {
   return c;
 }
 
-export function normalizeInvite(code) {
+export function normalizeInvite(code, { required = false } = {}) {
   const c = String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!c) return '';
+  if (!c) {
+    if (required) throw new Error('Enter the invite code.');
+    return '';
+  }
   if (c.length !== 8) throw new Error('Enter the 8-character invite code.');
   return `${c.slice(0, 4)}-${c.slice(4)}`;
 }
@@ -121,8 +124,8 @@ async function rpc(name, body, token) {
   return data;
 }
 
-async function prepareInvite(email, invite) {
-  const code = normalizeInvite(invite);
+async function prepareInvite(email, invite, { required = false } = {}) {
+  const code = normalizeInvite(invite, { required });
   if (!code) return;
   try {
     await rpc('account_invite_prepare', { p_email: email, p_code: code });
@@ -132,11 +135,11 @@ async function prepareInvite(email, invite) {
   }
 }
 
-// Existing accounts sign in with email. A new email also needs a one-time invite.
-export async function sendCode(email, invite) {
+// Existing accounts sign in with email. Creating an account needs a one-time invite.
+export async function sendCode(email, invite, { create = false } = {}) {
   const normalized = normalizeEmail(email);
   try {
-    await prepareInvite(normalized, invite);
+    await prepareInvite(normalized, invite, { required: create });
     await auth('/otp', { email: normalized, create_user: true });
   } catch (err) {
     if (err.status === 429 || err.code === 'over_email_send_rate_limit') throw new Error('Too many codes sent. Wait a minute and try again.');

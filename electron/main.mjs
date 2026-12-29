@@ -1258,7 +1258,7 @@ ipcMain.handle('secrets.remove', async (_e, payload) => {
 });
 ipcMain.handle('team.status', () => team.status());
 ipcMain.handle('team.start', () => team.start());
-ipcMain.handle('team.sendCode', (_e, payload) => team.sendCode(payload?.email ?? payload, payload?.invite));
+ipcMain.handle('team.sendCode', (_e, payload) => team.sendCode(payload?.email ?? payload, payload?.invite, { create: Boolean(payload?.create) }));
 ipcMain.handle('team.createInvite', () => team.createInvite());
 ipcMain.handle('team.inviteLink', (_e, code) => team.inviteLink(code));
 ipcMain.handle('team.verifyCode', (_e, payload) => team.verifyCode(payload?.email, payload?.code));

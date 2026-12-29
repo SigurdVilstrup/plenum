@@ -61,6 +61,18 @@ test('sendCode prepares an invite, then asks for a code, and explains invite and
   account._setFetch(async () => jsonRes(403, { msg: 'Ask a signed-in user for an invite.' }));
   await assert.rejects(account.sendCode('new@example.com'), /invite/);
 
+  let prepareCalls = 0;
+  account._setFetch(async (url) => {
+    if (url.includes('/rpc/account_invite_prepare')) { prepareCalls += 1; return jsonRes(200, null); }
+    return jsonRes(200, {});
+  });
+  await account.sendCode('old@example.com');
+  assert.equal(prepareCalls, 0);
+  await assert.rejects(account.sendCode('new@example.com', '', { create: true }), /invite code/);
+  assert.equal(prepareCalls, 0);
+  await account.sendCode('new@example.com', 'ABCD-EFGH', { create: true });
+  assert.equal(prepareCalls, 1);
+
   account._setFetch(async () => jsonRes(422, { code: 422, error_code: 'otp_disabled', msg: 'Signups not allowed for otp' }));
   await assert.rejects(account.sendCode('new@example.com'), /paused/);
   account._setFetch(async () => jsonRes(429, { error_code: 'over_email_send_rate_limit', msg: 'rate limit' }));
@@ -72,6 +84,7 @@ test('invite helpers normalize codes and build the account link', () => {
   assert.equal(account.normalizeInvite('abcd efgh'), 'ABCD-EFGH');
   assert.equal(account.inviteLink('abcd-efgh'), 'https://plenum.sh/account/?invite=ABCD-EFGH');
   assert.throws(() => account.normalizeInvite('short'), /8-character/);
+  assert.throws(() => account.normalizeInvite('', { required: true }), /invite code/);
 });
 
 test('sign-in codes are 8 digits, and a 6-digit code still works during the cutover', () => {

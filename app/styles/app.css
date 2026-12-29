@@ -4252,6 +4252,7 @@ body.is-row-resizing * {
 .modal.team-signin h1 { margin: 0 0 6px; }
 .modal.team-signin > p { margin: 0 0 20px; }
 .team-signin form { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+.team-signin input[name="invite"] { font-family: var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .team-signin .team-otp { align-self: center; }
 .team-signin .team-otp-cells i { width: 36px; height: 48px; font-size: 20px; }
 .team-signin .team-otp-cells { gap: 6px; }
