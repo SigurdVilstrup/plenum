@@ -235,7 +235,11 @@ function runSetup(command, cwd, env, label = 'setup') {
   });
 }
 
-export async function removeLane(root, laneIndex, { force = false, skipLoadBoard = false } = {}) {
+/**
+ * `expectPath`: refuse unless the lane at `laneIndex` is still that folder.
+ * `cleanOnly`: let git refuse when the folder has any changes or untracked files.
+ */
+export async function removeLane(root, laneIndex, { force = false, skipLoadBoard = false, expectPath = null, cleanOnly = false } = {}) {
   // Mutate gate must evaluate real `isPatchMerged` readiness (`local` or `full`).
   const ctx = force
     ? await resolveLaneContext(root, laneIndex)
@@ -243,6 +247,7 @@ export async function removeLane(root, laneIndex, { force = false, skipLoadBoard
   const lane = force ? ctx.lane : ctx.lanes.find((l) => l.index === laneIndex);
   if (!lane) throw new Error('Lane not found.');
   if (lane.isPrimary) throw new Error('Can’t remove the protected checkout.');
+  if (expectPath && lane.path !== expectPath) throw new Error('That lane changed. Nothing was removed.');
   if (!force && lane.readiness !== 'safe') {
     const reasons = [];
     if (lane.dirty) reasons.push(`${lane.dirty} uncommitted file(s)`);
@@ -255,7 +260,7 @@ export async function removeLane(root, laneIndex, { force = false, skipLoadBoard
     await down(ctx.root, lane.path).catch(() => {});
   }
   const args = ['worktree', 'remove', lane.path];
-  if (force || lane.readiness !== 'safe') args.push('--force');
+  if (!cleanOnly && (force || lane.readiness !== 'safe')) args.push('--force');
   await git(args, ctx.root);
   await releasePortSlot(ctx.root, lane.path).catch(() => {});
   return skipLoadBoard ? null : loadBoard(root, { tier: 'local' });
@@ -755,7 +760,8 @@ export async function deleteBranch(root, name, { force = false, remote = false, 
   return loadBoard(root, { tier: 'local' });
 }
 
-export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into, onProgress, skipLoadBoard = false } = {}) {
+/** rev: merge this commit of the lane instead of its branch tip (the one that was checked). */
+export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into, rev, onProgress, skipLoadBoard = false } = {}) {
   const ctx = await resolveLaneContext(root, laneIndex, { needTeam: true });
   const lane = assertLaneObj(ctx.lane);
   const { targetName, target } = resolveMergeTarget(ctx, into);
@@ -769,15 +775,16 @@ export async function mergeLaneIntoMain(root, laneIndex, { mode = 'merge', into,
   if (target.isPrimary && targetName === ctx.teamBranch && target.branch !== ctx.teamBranch) {
     throw new Error(`Primary must be on ${ctx.teamBranch} before merging.`);
   }
+  const src = rev || lane.branch;
   let args;
   if (mode === 'ff') {
-    args = ['merge', '--ff-only', lane.branch];
+    args = ['merge', '--ff-only', src];
   } else if (mode === 'squash') {
-    args = ['merge', '--squash', lane.branch];
+    args = ['merge', '--squash', src];
   } else if (mode === 'no-commit') {
-    args = ['merge', '--no-commit', '--no-ff', lane.branch];
+    args = ['merge', '--no-commit', '--no-ff', src];
   } else {
-    args = ['merge', '--no-ff', '-m', `Merge branch '${lane.branch}'`, lane.branch];
+    args = ['merge', '--no-ff', '-m', `Merge branch '${lane.branch}'`, src];
   }
   onProgress?.('Merging…');
   try {
@@ -902,6 +909,7 @@ export async function finishLaneCleanup(root, {
 export async function finishLane(root, laneIndex, {
   mode = 'merge',
   into,
+  rev,
   remove = true,
   deleteBranch: delLocal = false,
   deleteRemote = false,
@@ -914,7 +922,7 @@ export async function finishLane(root, laneIndex, {
   validateFinishCleanupArgs(ctx.teamBranch, lane.branch, { remove, deleteBranch: delLocal, deleteRemote });
   const branch = lane.branch;
   const lanePath = lane.path;
-  await mergeLaneIntoMain(root, laneIndex, { mode, into, onProgress, skipLoadBoard: true });
+  await mergeLaneIntoMain(root, laneIndex, { mode, into, rev, onProgress, skipLoadBoard: true });
   return finishLaneCleanup(root, {
     lanePath,
     branch,

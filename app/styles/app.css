@@ -1813,6 +1813,9 @@ button.env-link {
   object-fit: cover;
   display: block;
 }
+.window.app .row .ai-badge.contain img {
+  object-fit: contain;
+}
 .window.app .row .ai-badge.dark img {
   width: 70%;
   height: 70%;
@@ -2980,14 +2983,15 @@ body.is-row-resizing * {
 .window.app .panel-scroll-thumb.is-visible {
   opacity: 1;
 }
-/* Graph-only tinted progress strip (slides down under toolbar / up away). */
+/* Graph-only tinted progress strip (slides down under toolbar / up away).
+   Stays under the sheet layer (z 10) so dialogs cover it. */
 .window.app .op-strip-clip {
   position: absolute;
   left: 0;
   right: 0;
   top: 0;
   height: 30px;
-  z-index: 20;
+  z-index: 9;
   overflow: hidden;
   pointer-events: none;
 }
@@ -3681,6 +3685,57 @@ body.is-row-resizing * {
 .reconcile-step.is-failed .reconcile-mark { color: var(--danger); }
 .reconcile-step.is-skipped { color: var(--ink-tertiary); }
 
+/* Old-lane reminders at the top of the Lanes section */
+.window.app .panel .lane-reminders {
+  flex: 0 0 auto;
+  padding: 7px 8px 6px 12px;
+  border-bottom: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+.lane-reminders-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.lane-reminders-title .icon { width: 13px; height: 13px; color: var(--warning); }
+.lane-reminders-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+}
+.lane-reminder {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  font-size: 11px;
+}
+.lane-reminder-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  border: 0;
+  padding: 2px 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.lane-reminder-name .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane-reminder-name .meta { flex: 0 0 auto; color: var(--ink-tertiary); font-size: 10.5px; }
+.lane-reminder-name:hover .name { text-decoration: underline; }
+.lane-reminder .lane-notice-btn { display: inline-flex; align-items: center; gap: 3px; }
+.lane-reminder .lane-notice-btn .icon { width: 12px; height: 12px; }
+
 /* Lane error / switch-failed / resource-undeclared inline notices in run strip */
 .lane-run .lane-notice {
   flex: 1 0 100%;
@@ -4065,6 +4120,7 @@ body.is-row-resizing * {
 }
 .changes-head .ai-badge.dark { background: #24292f; display: flex; align-items: center; justify-content: center; }
 .changes-head .ai-badge img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.changes-head .ai-badge.contain img { object-fit: contain; }
 .changes-head .ai-badge.dark img { width: 70%; height: 70%; object-fit: contain; }
 .changes-head.commit-head .subject {
   display: -webkit-box;
@@ -4164,7 +4220,7 @@ body.is-row-resizing * {
   border: 1px solid var(--hairline-strong); border-radius: var(--radius-sm); background: var(--surface-1);
   font: 600 18px/1 var(--mono); font-style: normal; color: var(--ink);
 }
-.team-otp-cells i:nth-child(3) { margin-right: 8px; }
+.team-otp-cells i:nth-child(4) { margin-right: 8px; }
 .team-otp-cells i.on { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
 .team-otp input {
   position: absolute; inset: 0; width: 100%; opacity: 0; border: 0; padding: 0;
@@ -4187,10 +4243,8 @@ body.is-row-resizing * {
 
 /* Plenum Team sign-in: a centred card over the window, opened from the account button. */
 .sheet-layer.open:has(.team-signin) { align-items: center; padding-bottom: 80px; }
-/* Commit checks open while the commit is in progress: stay above its progress strip. */
-.sheet-layer.open:has(.commit-check) { z-index: 30; }
 .modal.team-signin {
-  position: relative; width: 380px; padding: 32px 28px 22px; text-align: center;
+  position: relative; width: 420px; padding: 32px 28px 22px; text-align: center;
   border-top: 1px solid var(--hairline-strong); border-radius: var(--radius-lg);
 }
 .team-signin-close { position: absolute; top: 10px; right: 10px; }
@@ -4198,9 +4252,11 @@ body.is-row-resizing * {
 .modal.team-signin h1 { margin: 0 0 6px; }
 .modal.team-signin > p { margin: 0 0 20px; }
 .team-signin form { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+.team-signin input[name="invite"] { font-family: var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .team-signin .team-otp { align-self: center; }
-.team-signin .team-otp-cells i { width: 42px; height: 52px; font-size: 22px; }
-.team-signin .team-otp-cells { gap: 8px; }
+.team-signin .team-otp-cells i { width: 36px; height: 48px; font-size: 20px; }
+.team-signin .team-otp-cells { gap: 6px; }
+.team-otp-timer { margin: -8px 0 16px; font-size: 12px; color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
 .team-signin-go { justify-content: center; }
 .team-signin .team-error { color: var(--danger); margin: 12px 0 0; }
 .modal.team-signin > p.team-signin-links { margin: 16px 0 0; font-size: 12px; color: var(--ink-tertiary); }

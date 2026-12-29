@@ -2214,6 +2214,9 @@ a.navitem.back {
   object-fit: cover;
   display: block;
 }
+.authorship-preview .ai-badge.contain img {
+  object-fit: contain;
+}
 .authorship-preview .ai-badge.dark img {
   width: 70%;
   height: 70%;
@@ -2222,6 +2225,50 @@ a.navitem.back {
 .authorship-preview .ab-name {
   font-size: 11px;
   color: var(--ink-subtle);
+}
+.list-row.conv-agents {
+  display: block;
+  padding: 0 14px 12px 48px;
+  min-height: 0;
+}
+.list > .list-row + .list-row.conv-agents {
+  border-top: 0;
+}
+.conv-agent-cover p {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--ink-subtle);
+}
+.conv-agent-cover p.conv-agent-also {
+  margin: 8px 0 0;
+}
+.conv-agent-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.conv-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.conv-agent img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  display: block;
+  flex: none;
+}
+.conv-agent.dark img {
+  background: #24292f;
+  border-radius: 3px;
+  padding: 1px;
+  box-sizing: border-box;
 }
 .authorship-preview .ab-pill-row {
   display: flex;
@@ -2412,6 +2459,9 @@ a.navitem.back {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+.pill .ai-pill-icon.contain img {
+  object-fit: contain;
 }
 .pill .ai-pill-icon.dark img {
   width: 70%;

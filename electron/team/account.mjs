@@ -83,21 +83,82 @@ export function normalizeEmail(email) {
   return e;
 }
 
+export const OTP_LENGTH = 8;
+export const OTP_TTL_S = 60;
+
 export function normalizeCode(code) {
   const c = String(code ?? '').replace(/\D/g, '');
-  if (c.length !== 6) throw new Error('Enter the 6-digit code from the email.');
+  // Accept a 6-digit code until every client and the mailer have moved to 8.
+  if (c.length !== 6 && c.length !== OTP_LENGTH) throw new Error('Enter the code from the email.');
   return c;
 }
 
-// Anyone can make a free account by signing in with their email.
-export async function sendCode(email) {
+export function normalizeInvite(code, { required = false } = {}) {
+  const c = String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!c) {
+    if (required) throw new Error('Enter the invite code.');
+    return '';
+  }
+  if (c.length !== 8) throw new Error('Enter the 8-character invite code.');
+  return `${c.slice(0, 4)}-${c.slice(4)}`;
+}
+
+async function rpc(name, body, token) {
+  const res = await fetchImpl(`${SUPABASE_URL}/rest/v1/rpc/${name}`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${token || SUPABASE_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body ?? {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = String(data.message || data.error || data.msg || `Request failed (${res.status})`);
+    const err = new Error(msg.replace(/^.*?:\s*/, '') || msg);
+    err.code = data.code || res.status;
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+async function prepareInvite(email, invite, { required = false } = {}) {
+  const code = normalizeInvite(invite, { required });
+  if (!code) return;
   try {
-    await auth('/otp', { email: normalizeEmail(email), create_user: true });
+    await rpc('account_invite_prepare', { p_email: email, p_code: code });
+  } catch (err) {
+    if (/bad_invite/i.test(err.message)) throw new Error('That invite is not valid.');
+    throw err;
+  }
+}
+
+// Existing accounts sign in with email. Creating an account needs a one-time invite.
+export async function sendCode(email, invite, { create = false } = {}) {
+  const normalized = normalizeEmail(email);
+  try {
+    await prepareInvite(normalized, invite, { required: create });
+    await auth('/otp', { email: normalized, create_user: true });
   } catch (err) {
     if (err.status === 429 || err.code === 'over_email_send_rate_limit') throw new Error('Too many codes sent. Wait a minute and try again.');
     if (err.code === 'otp_disabled' || err.code === 'signup_disabled') throw new Error('Sign-up is paused right now. Try again later.');
+    if (err.status === 403 || /ask a signed-in user for an invite/i.test(err.message)) throw new Error('Ask a signed-in user for an invite.');
     throw err;
   }
+}
+
+export async function createInvite() {
+  const token = await accessToken();
+  if (!token) throw new Error('Signed out.');
+  const data = await rpc('account_invite_create', {}, token);
+  if (!data?.code) throw new Error('Could not make an invite.');
+  return data;
+}
+
+export function inviteLink(code) {
+  return `https://plenum.sh/account/?invite=${encodeURIComponent(normalizeInvite(code))}`;
 }
 
 export async function verifyCode(email, code) {

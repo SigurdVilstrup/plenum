@@ -38,6 +38,15 @@ test('classify Devin and Aider trailers', () => {
   assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Generated-with: Aider').tool, 'Aider');
 });
 
+test('classify newer agent trailers to badge labels', () => {
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: Amp <amp@ampcode.com>').tool, 'Amp');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-Authored-By: opencode <noreply@opencode.ai>').tool, 'OpenCode');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>').tool, 'Qwen Code');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: ChatGPT <noreply@openai.com>').tool, 'ChatGPT');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: coderabbitai[bot] <1+coderabbitai[bot]@users.noreply.github.com>').tool, 'CodeRabbit');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: google-labs-jules[bot] <1+google-labs-jules[bot]@users.noreply.github.com>').tool, 'Jules');
+});
+
 test('emailAvatarHash normalizes and hashes', () => {
   assert.equal(emailAvatarHash(''), '');
   assert.equal(emailAvatarHash('  Ada@Example.COM '), emailAvatarHash('ada@example.com'));
@@ -59,6 +68,18 @@ test('parseNumstat', () => {
   assert.deepEqual(m.get('src/a.js'), { added: 12, deleted: 3 });
   assert.deepEqual(m.get('bin/x'), { added: 0, deleted: 0 });
   assert.deepEqual(m.get('new'), { added: 1, deleted: 0 });
+});
+
+test('loadBoard missing folder is not spawn git ENOENT', async () => {
+  const missing = path.join(os.tmpdir(), `plenum-missing-board-${Date.now()}`);
+  await assert.rejects(
+    () => loadBoard(missing, { tier: 'local' }),
+    (err) => {
+      assert.match(String(err.message), /folder not found/i);
+      assert.doesNotMatch(String(err.message), /spawn git/i);
+      return true;
+    },
+  );
 });
 
 test('loadBoard: worktree ahead dirty assisted', async () => {
