@@ -1,8 +1,9 @@
 // App entry. `Plenum --plenum-cli <args>` runs the CLI / MCP server inside this signed process
 // (release builds fuse off ELECTRON_RUN_AS_NODE), so only Plenum itself can unwrap the secrets key.
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, safeStorage } from 'electron';
+import { app, safeStorage } from 'electron';
 import { useSafeStorage } from './lane/secrets.mjs';
 
 // Dev builds share Electron's generic signature: they keep the legacy Keychain item instead.
@@ -21,6 +22,13 @@ if (debugFlag) {
   app.exit(1);
 } else if (cli !== -1) {
   app.dock?.hide();
+  // macOS counts this process as a running Plenum, so opening Plenum (Dock, Finder, Spotlight) while
+  // an agent's MCP server runs lands here. Pass it on to the app, or the click opens nothing.
+  if (app.isPackaged && process.platform === 'darwin') {
+    app.on('activate', () => {
+      spawn('open', ['-n', path.resolve(process.execPath, '../../..')], { detached: true, stdio: 'ignore' }).unref();
+    });
+  }
   app.disableHardwareAcceleration();
   // Own Chromium profile: never share Local State etc. with a running Plenum window.
   app.setPath('userData', path.join(app.getPath('userData'), 'cli'));
@@ -36,13 +44,6 @@ if (debugFlag) {
   if (app.isPackaged && !app.requestSingleInstanceLock()) {
     app.exit(0);
   } else {
-    app.on('second-instance', () => {
-      const win = BrowserWindow.getAllWindows()[0];
-      if (!win) return;
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-    });
     await import('./main.mjs');
   }
 }

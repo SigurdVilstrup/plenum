@@ -300,6 +300,11 @@ app.whenReady().then(async () => {
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
   createWindow();
+  // Opening Plenum again shows the window, and opens a new one if it was closed (macOS keeps the app running).
+  app.on('second-instance', () => revealWindow({ win, createWindow, app, then() {} }));
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
   // Adopt what already runs (CLI, a previous session) and bring it in line with the recipe.
   // Projects restored from last session share slots with the CLI too.
   for (const t of tabs.listTabs().tabs) if (t.kind === 'project') rememberProject(t.root, t.repos);
@@ -360,9 +365,6 @@ app.whenReady().then(async () => {
   } catch (err) {
     console.error('agent requests not watched:', err);
   }
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
 });
 
 app.on('window-all-closed', () => {
