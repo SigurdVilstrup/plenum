@@ -128,6 +128,11 @@ test('checkCommit applies conventions', async () => {
   assert.deepEqual(big.problems, [{ kind: 'unchecked', level: 'block', files: ['huge.bin'] }], 'too large to read is reported, not passed');
   const strip = normalizeConventions({ agentTrailers: 'remove', trailers: 'Signed-off-by: A <a@x>', secretCheck: 'off' });
   assert.equal((await checkCommit({ lanePath: dir, message: 'feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>', paths: [], conventions: strip })).message, 'feat: x\n\nSigned-off-by: A <a@x>');
+  const some = normalizeConventions({ agentTrailers: 'some', agentTrailersKeep: ['Claude'], secretCheck: 'off' });
+  const credited = 'feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nMade-with: Cursor';
+  assert.equal((await checkCommit({ lanePath: dir, message: credited, paths: [], conventions: some })).message, 'feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>');
+  const all = normalizeConventions({ agentTrailers: 'remove', agentTrailersKeep: ['Claude'], secretCheck: 'off' });
+  assert.equal((await checkCommit({ lanePath: dir, message: credited, paths: [], conventions: all })).message, 'feat: x', 'Remove ignores the keep list');
   const off = await checkCommit({ lanePath: dir, message: 'tweak', paths: undefined, conventions: normalizeConventions({ secretCheck: 'off' }), secretMap: { K: SECRET } });
   assert.deepEqual(off.problems, []);
 });

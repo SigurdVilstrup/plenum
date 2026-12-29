@@ -13893,8 +13893,8 @@ function conventionsPageHTML() {
       ${settingsRow('git-merge', 'Merge lanes by', 'Default in the Finish sheet', '', sel('mergeMode', Object.entries(MERGE_LABELS), 'Merge lanes by'))}
       ${settingsRow('cloud-arrow-down', 'Diverged pulls', 'Branch and remote both have new commits', '', sel('pullDiverged', [['ask', 'Ask each time'], ['rebase', 'Rebase'], ['merge', 'Merge']], 'Pull diverged branches by'))}
       ${settingsRow('list', 'Trailers', 'Added to commits when missing', '', `<textarea class="input mono conv-trailers" data-conv="trailers" rows="2" placeholder="Signed-off-by: Ada &lt;ada@example.com&gt;" aria-label="Trailers" spellcheck="false">${esc(c.trailers)}</textarea>`, 'One “Token: value” per line.')}
-      ${settingsRow('robot', 'AI co-author lines', 'Co-Authored-By, Made-with, Assisted-by, and “Generated with” lines agents add', '', sel('agentTrailers', [['keep', 'Keep'], ['remove', 'Remove']], 'AI co-author lines'), 'Remove takes them out of commits and squash merges you make in Plenum. Commits an agent already made keep theirs.')}
-      ${stripCreditAgentsHTML(c.agentTrailersKeep || [], c.agentTrailers !== 'remove')}
+      ${settingsRow('robot', 'AI co-author lines', 'Co-Authored-By, Made-with, Assisted-by, and “Generated with” lines agents add', '', sel('agentTrailers', [['keep', 'Keep'], ['remove', 'Remove'], ['some', 'Keep some']], 'AI co-author lines'), 'Remove takes them out of commits and squash merges you make in Plenum. Commits an agent already made keep theirs.')}
+      ${c.agentTrailers === 'keep' ? '' : stripCreditAgentsHTML(c.agentTrailers === 'some' ? c.agentTrailersKeep || [] : [])}
     </div>
     <div class="group-head">Checks<small>Hold ⌥ while you commit to skip a check.</small></div>
     <div class="list">
@@ -13933,12 +13933,12 @@ function bindConventions(root) {
   root.querySelectorAll('select[data-conv]').forEach((n) => n.addEventListener('change', () => save({ [n.dataset.conv]: n.value })));
   root.querySelectorAll('input[data-conv-lane]').forEach((n) => n.addEventListener('change', () => save({ newLane: n.value })));
   const strip = [...root.querySelectorAll('input[data-conv-strip]')];
-  const saveKeep = () => save({ agentTrailersKeep: strip.filter((n) => !n.checked).map((n) => n.dataset.convStrip) });
-  strip.forEach((n) => n.addEventListener('change', saveKeep));
-  root.querySelector('input[data-conv-strip-all]')?.addEventListener('change', (e) => {
-    for (const n of strip) n.checked = e.target.checked;
-    saveKeep();
-  });
+  // Every agent checked is Remove, none is Keep, anything between is Keep some.
+  strip.forEach((n) => n.addEventListener('change', () => {
+    const keep = strip.filter((x) => !x.checked).map((x) => x.dataset.convStrip);
+    const mode = !keep.length ? 'remove' : keep.length === strip.length ? 'keep' : 'some';
+    save({ agentTrailers: mode, agentTrailersKeep: mode === 'some' ? keep : [] });
+  }));
   root.querySelectorAll('input[data-conv], textarea[data-conv]').forEach((n) => n.addEventListener('change', () => save({ [n.dataset.conv]: n.value.trim() }, n)));
 }
 

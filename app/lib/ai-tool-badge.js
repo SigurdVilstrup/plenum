@@ -101,11 +101,10 @@ export function authorshipBadgeLegendHTML(iconFn) {
 }
 
 /**
- * Settings → Conventions: a checkbox per agent whose credit lines Remove strips.
- * keep: agents left unchecked. disabled: when AI co-author lines are set to Keep.
+ * Settings → Conventions: a checkbox per agent whose credit lines are stripped.
+ * keep: agents left unchecked.
  */
-export function stripCreditAgentsHTML(keep = [], disabled = false) {
-  const off = disabled ? ' disabled' : '';
+export function stripCreditAgentsHTML(keep = []) {
   const chips = STRIP_CREDIT_AGENTS.map((tool) => {
     const meta = aiToolBadge(tool);
     const href = String(meta?.href || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -113,10 +112,9 @@ export function stripCreditAgentsHTML(keep = [], disabled = false) {
     const tone = meta?.tone === 'dark' ? ' dark' : '';
     const img = href ? `<img src="${href}" alt="" width="16" height="16" decoding="async" />` : '';
     const on = keep.includes(tool) ? '' : ' checked';
-    return `<li><label class="conv-agent${tone}"><input type="checkbox" data-conv-strip="${name}"${on}${off} />${img}<span>${name}</span></label></li>`;
+    return `<label class="conv-agent${tone}"><input type="checkbox" data-conv-strip="${name}"${on} />${img}<span>${name}</span></label>`;
   }).join('');
-  const all = STRIP_CREDIT_AGENTS.every((t) => !keep.includes(t)) ? ' checked' : '';
-  return `<div class="list-row conv-agents"><div class="conv-agent-cover"><p>Remove strips credit lines from:</p><ul class="conv-agent-list"><li><label class="conv-agent"><input type="checkbox" data-conv-strip-all${all}${off} /><span>All</span></label></li>${chips}</ul><p class="conv-agent-also">Also lines that name GPT, OpenAI, or Anthropic, and Agent-Logs-Url session links.</p></div></div>`;
+  return `<div class="list-row conv-agents"><div class="conv-agent-list" role="group" aria-label="Strip credit lines from">${chips}</div><p class="conv-agent-also">Lines that name GPT, OpenAI or Anthropic, and Agent-Logs-Url links, are always removed.</p></div>`;
 }
 
 export { TOOL_URLS };

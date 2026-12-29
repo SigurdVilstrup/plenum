@@ -2258,40 +2258,35 @@ a.navitem.back {
 }
 .list-row.conv-agents {
   display: block;
-  padding: 0 14px 12px 48px;
+  padding: 2px 14px 14px 48px;
   min-height: 0;
 }
 .list > .list-row + .list-row.conv-agents {
   border-top: 0;
 }
-.conv-agent-cover p {
-  margin: 0 0 8px;
-  font-size: 12px;
-  color: var(--ink-subtle);
-}
-.conv-agent-cover p.conv-agent-also {
-  margin: 8px 0 0;
-}
 .conv-agent-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: 4px 12px;
 }
 .conv-agent {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  padding: 3px 0;
   font-size: 12px;
   color: var(--ink);
+  cursor: default;
 }
 .conv-agent input {
   margin: 0;
+  flex: none;
 }
-.conv-agent:has(input:disabled) {
-  opacity: 0.5;
+.conv-agent:has(input:not(:checked)) {
+  color: var(--ink-subtle);
+}
+.conv-agent:has(input:not(:checked)) img {
+  opacity: 0.45;
 }
 .conv-agent img {
   width: 16px;
@@ -2299,6 +2294,11 @@ a.navitem.back {
   object-fit: contain;
   display: block;
   flex: none;
+}
+p.conv-agent-also {
+  margin: 10px 0 0;
+  font-size: 11px;
+  color: var(--ink-subtle);
 }
 .conv-agent.dark img {
   background: #24292f;

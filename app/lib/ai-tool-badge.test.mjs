@@ -45,7 +45,7 @@ test('settings legend lists known tools plus human', () => {
 
 test('conventions list names every agent whose credit lines can be stripped', () => {
   const html = stripCreditAgentsHTML();
-  assert.match(html, /Remove strips credit lines from:/);
+  assert.match(html, /Strip credit lines from/);
   assert.deepEqual(STRIP_CREDIT_AGENTS, AI_BADGE_TOOLS);
   for (const t of STRIP_CREDIT_AGENTS) {
     assert.match(html, new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -58,9 +58,7 @@ test('conventions list names every agent whose credit lines can be stripped', ()
   assert.match(html, /coderabbit/);
   assert.match(html, /chatgpt/);
   assert.match(html, /conv-agent dark/);
-  assert.match(html, /data-conv-strip-all checked/);
-  const some = stripCreditAgentsHTML(['Claude'], true);
-  assert.match(some, /data-conv-strip="Claude" disabled/);
-  assert.match(some, /data-conv-strip="Cursor" checked disabled/);
-  assert.doesNotMatch(some, /data-conv-strip-all checked/);
+  const some = stripCreditAgentsHTML(['Claude']);
+  assert.match(some, /data-conv-strip="Claude" \/>/);
+  assert.match(some, /data-conv-strip="Cursor" checked/);
 });

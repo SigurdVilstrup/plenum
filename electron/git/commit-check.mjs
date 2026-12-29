@@ -182,7 +182,8 @@ export const findSecretValues = async (opts) => (await scanForSecrets(opts)).hit
  */
 export async function checkCommit({ lanePath, message, paths, against, tip, conventions, secretMap }) {
   const c = conventions;
-  const msg = appendTrailers(c.agentTrailers === 'remove' ? stripAgentTrailers(message, c.agentTrailersKeep) : message, c.trailers);
+  const msg = appendTrailers(c.agentTrailers === 'remove' ? stripAgentTrailers(message)
+    : c.agentTrailers === 'some' ? stripAgentTrailers(message, c.agentTrailersKeep) : message, c.trailers);
   const problems = [];
   if (c.commitStyle === 'conventional' && c.styleCheck !== 'off' && !matchesCommitStyle(msg, 'conventional')) {
     problems.push({ kind: 'style', level: c.styleCheck });
