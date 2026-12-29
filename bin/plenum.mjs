@@ -30,6 +30,7 @@ import {
 } from '../electron/lane/ports-cmd.mjs';
 import { loadBoard } from '../electron/git/board.mjs';
 import { createLane, removeLane, repairLane } from '../electron/git/ops.mjs';
+import { readAgentConventions, laneBranchName } from '../electron/team/free.mjs';
 
 export const USAGE = `Usage:
   plenum doctor [--migrate] [--features ports,secrets,…] [path]
@@ -43,7 +44,7 @@ export const USAGE = `Usage:
   plenum ports [lane] [--write <file>] [--format js|json|env] [--var <name>] [path]
   plenum origins [--slots N] [--format text|json|csv|entra] [--all] [path]
   plenum shared <up|down|restart|status|logs> [path]
-  plenum create <name> [path]
+  plenum create <name> [--type <type>] [path]
   plenum repair <lane> [path]
   plenum remove <lane> [--force] [path]
   plenum mcp
@@ -58,6 +59,7 @@ Options:
   --write        output file path for ports (only writes when content changes)
   --format       output format (ports: js|json|env; origins: text|json|csv|entra)
   --var          JS global variable name for ports --format js (default: plenumPorts)
+  --type         branch type for create, e.g. fix (one of Settings → Conventions → Branch types; default: the first)
   --slots        slot count for origins (default: ports.slots or 10)
   --all          include hidden/non-link ports in origins
 
@@ -76,6 +78,7 @@ const VALUE_FLAGS = new Map([
   ['--lane', 'lane'],
   ['--with', 'with'],
   ['--features', 'features'],
+  ['--type', 'type'],
 ]);
 
 /** @param {string[]} argv */
@@ -445,7 +448,7 @@ async function runCommand(parsed, redact) {
     }
     case 'create':
       if (!rest[0]) throw new Error('name required');
-      out = await createLane(repoPath(rest[1]), { name: rest[0] });
+      out = await createLane(repoPath(rest[1]), { name: rest[0], branch: laneBranchName(readAgentConventions(), rest[0], parsed.type) });
       break;
     case 'repair': {
       const idx = laneIndex(rest[0]);

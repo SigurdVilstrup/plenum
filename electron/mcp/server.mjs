@@ -34,7 +34,7 @@ import { laneUsageSummary, sampleUsage } from '../lane/usage.mjs';
 import { createLane, removeLane, finishLane, finishLaneCleanup, commitLane } from '../git/ops.mjs';
 import { rememberSquashConflict } from '../git/conflict.mjs';
 import { checkCommit } from '../git/commit-check.mjs';
-import { readAgentConventions } from '../team/free.mjs';
+import { readAgentConventions, laneBranchName } from '../team/free.mjs';
 import { teamDir } from '../team/account.mjs';
 import { git } from '../git/run.mjs';
 import { getAgentSettings } from '../agents/settings.mjs';
@@ -83,9 +83,10 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Feature name (default with existing: the branch\'s last path segment)' },
+        name: { type: 'string', description: 'Lane name (default with existing: the branch\'s last path segment)' },
         path: { type: 'string', description: 'Repo root (default: cwd)' },
-        base: { type: 'string', description: 'Branch name (default: feat/<name>; required with existing)' },
+        base: { type: 'string', description: 'Branch name (default: the user\'s branch pattern from Settings → Conventions, e.g. feat/<name>; required with existing)' },
+        type: { type: 'string', description: 'Kind of work, used for <type> in the branch pattern when base is omitted, e.g. feat, fix or chore. Must be one of the user\'s branch types; an unknown one is refused with the list. Default: the first type.' },
         existing: { type: 'boolean', description: 'Open the existing local branch in `base` as a lane instead of creating a new one' },
       },
     },
@@ -440,9 +441,12 @@ export async function callTool(name, args = {}) {
     case 'lane.create': {
       const existing = args.existing === true;
       if (!args.name && !existing) throw new Error('name required');
+      const branch = args.base != null ? String(args.base)
+        : existing ? undefined
+        : laneBranchName(agentConventions(), String(args.name).trim(), args.type ? String(args.type) : undefined);
       return createdLaneResult(await createLane(repoPath(args.path), {
         name: args.name ? String(args.name) : undefined,
-        branch: args.base != null ? String(args.base) : undefined,
+        branch,
         existing,
       }));
     }

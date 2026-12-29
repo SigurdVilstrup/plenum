@@ -1016,3 +1016,21 @@ test('lane.remove force never removes an unmerged lane itself', async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('lane.create names the branch from the pattern and type', async () => {
+  process.env.HOME = HOME;
+  const team = path.join(HOME, '.plenum', 'team');
+  fs.mkdirSync(team, { recursive: true });
+  fs.writeFileSync(path.join(team, 'agent-conventions.json'), JSON.stringify({ branchPattern: '<type>/<topic>', branchTypes: 'feat, fix' }));
+  try {
+    const root = doctorFixture();
+    const bad = await callMsg('lane.create', { path: root, name: 'a', type: 'chore' });
+    assert.match(bad.result.content[0].text, /Use one of: feat, fix/);
+    const res = await callMsg('lane.create', { path: root, name: 'b', type: 'fix' });
+    assert.equal(res.result.isError, undefined, res.result.content?.[0].text);
+    const branches = execFileSync('git', ['branch', '--list', 'fix/b'], { cwd: root }).toString();
+    assert.match(branches, /fix\/b/);
+  } finally {
+    fs.rmSync(team, { recursive: true, force: true });
+  }
+});

@@ -8235,7 +8235,9 @@ async function openLaneFromBranch(branch) {
 }
 
 /** Branch for a new lane: the account's pattern when signed in, else feat/<name>. */
-const laneBranchFor = (slug) => (accountConventions()?.branchPattern || 'feat/<topic>').replaceAll('<topic>', slug);
+const laneBranchTypes = () => String(accountConventions()?.branchTypes || 'feat').split(/[\s,]+/).filter(Boolean);
+const laneBranchFor = (slug, type = laneBranchTypes()[0]) =>
+  (accountConventions()?.branchPattern || 'feat/<topic>').replaceAll('<topic>', slug).replaceAll('<type>', type);
 
 function openCreateLane(opts = {}) {
   const team = state.board.teamRef;
@@ -8254,7 +8256,8 @@ function openCreateLane(opts = {}) {
       <div class="eyebrow">${iconHTML('tree-structure', 'sm')}New lane</div>
       <h1 id="new-lane-title">${fromHead ? `From ${esc(baseLabel)}` : `From latest ${esc(state.board.teamBranch)}`}</h1>
       <p>${lede}</p>
-      <label class="field">Feature name<input name="name" placeholder="invoice-pdf" required autofocus /></label>
+      <label class="field">Name<input name="name" placeholder="invoice-pdf" required autofocus /></label>
+      ${(accountConventions()?.branchPattern || '').includes('<type>') ? `<label class="field">Type<select name="type">${laneBranchTypes().map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>` : ''}
       <label class="field">Branch<input name="branch" placeholder="${esc(laneBranchFor('invoice-pdf'))}" /></label>
       <label class="field">Base<select name="base" disabled><option>${esc(baseLabel)}</option></select></label>
       ${laneReposFieldHTML(fromHead)}
@@ -8272,12 +8275,14 @@ function openCreateLane(opts = {}) {
   const form = el.sheetLayer.querySelector('form');
   const nameInput = form.querySelector('[name=name]');
   const branchInput = form.querySelector('[name=branch]');
-  nameInput.addEventListener('input', () => {
-    if (!branchInput.dataset.touched) {
-      const slug = nameInput.value.trim().replace(/\s+/g, '-');
-      branchInput.value = slug ? laneBranchFor(slug) : '';
-    }
-  });
+  const typeInput = form.querySelector('[name=type]');
+  const suggestBranch = () => {
+    if (branchInput.dataset.touched) return;
+    const slug = nameInput.value.trim().replace(/\s+/g, '-');
+    branchInput.value = slug ? laneBranchFor(slug, typeInput?.value) : '';
+  };
+  nameInput.addEventListener('input', suggestBranch);
+  typeInput?.addEventListener('change', suggestBranch);
   branchInput.addEventListener('input', () => { branchInput.dataset.touched = '1'; });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -13937,7 +13942,8 @@ function conventionsPageHTML() {
   return `<h1>Conventions</h1><p class="lede">How you name, commit, merge and make lanes. Synced to your account and used on every Mac you sign in on.</p>${offline}
     <div class="group-head">Git</div>
     <div class="list">
-      ${settingsRow('git-branch', 'Branch names', 'New lanes suggest names in this shape', '', text('branchPattern', 'feat/<topic>', 'Branch name pattern'), '<topic> becomes the lane name, e.g. feat/invoice-pdf.')}
+      ${settingsRow('git-branch', 'Branch names', 'New lanes suggest names in this shape', '', text('branchPattern', '<type>/<topic>', 'Branch name pattern'), '<topic> becomes the lane name and <type> the kind of work, e.g. fix/invoice-pdf.')}
+      ${settingsRow('list-bullets', 'Branch types', 'What &lt;type&gt; can be, for you and agents', '', text('branchTypes', 'feat, fix, chore', 'Branch types'), 'Separate with commas. The first is the default.')}
       ${settingsRow('git-commit', 'Commit style', 'Checked when you commit', '', sel('commitStyle', [['any', 'Any message'], ['conventional', 'Conventional commits']], 'Commit style'), 'Conventional commits start with a type, like feat: or fix:.')}
       ${settingsRow('git-merge', 'Merge lanes by', 'Default in the Finish sheet', '', sel('mergeMode', Object.entries(MERGE_LABELS), 'Merge lanes by'))}
       ${settingsRow('cloud-arrow-down', 'Diverged pulls', 'Branch and remote both have new commits', '', sel('pullDiverged', [['ask', 'Ask each time'], ['rebase', 'Rebase'], ['merge', 'Merge']], 'Pull diverged branches by'))}
@@ -13972,6 +13978,7 @@ function bindConventions(root) {
     try {
       const conventions = await api.invoke('team.setConventions', patch);
       if (state.team.status) state.team.status = { ...state.team.status, conventions };
+      if (input && input.dataset.conv in conventions) input.value = conventions[input.dataset.conv]; // show the cleaned-up value
       if ('commitStyle' in patch || 'agentTrailers' in patch || 'agentTrailersKeep' in patch) renderSettings(); // enables dependent rows
       if ('newLane' in patch || 'laneInstruction' in patch) await refreshLanePolicy('newLane' in patch);
     } catch (err) {

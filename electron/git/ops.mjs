@@ -52,9 +52,9 @@ async function hasAnyStash(cwd) {
 
 function assertFeatureName(name) {
   const feature = (name || '').trim().replace(/\s+/g, '-');
-  if (!feature) throw new Error('Feature name required.');
+  if (!feature) throw new Error('Name required.');
   if (/[\/\\]/.test(feature) || feature.includes('..') || feature.startsWith('-')) {
-    throw new Error('Feature name cannot contain path separators or "..".');
+    throw new Error('Name cannot contain path separators or "..".');
   }
   return feature;
 }

@@ -537,3 +537,29 @@ test('parseArgs reads --features for doctor', () => {
   assert.equal(parseArgs(['node', 'plenum', 'doctor', '--features', 'secrets,shared', '.']).features, 'secrets,shared');
   assert.equal(parseArgs(['node', 'plenum', 'doctor', '--features=data']).features, 'data');
 });
+
+test('plenum create --type names the branch from the branch pattern', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-cli-create-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-cli-home-'));
+  try {
+    sh(['init', '-b', 'main', root]);
+    sh(['config', 'user.email', 't@e.com'], root);
+    sh(['config', 'user.name', 'T'], root);
+    sh(['config', 'commit.gpgsign', 'false'], root);
+    fs.writeFileSync(path.join(root, 'README'), 'x\n');
+    sh(['add', 'README'], root);
+    sh(['commit', '-m', 'init'], root);
+    fs.mkdirSync(path.join(home, '.plenum', 'team'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.plenum', 'team', 'agent-conventions.json'), JSON.stringify({ branchPattern: '<type>/<topic>', branchTypes: 'feat, fix' }));
+    const run = (...a) => spawnSync(process.execPath, [CLI, 'create', ...a, root], { encoding: 'utf8', env: { ...process.env, HOME: home }, timeout: 20000 });
+    const bad = run('one', '--type', 'chore');
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /Use one of: feat, fix/);
+    const ok = run('two', '--type', 'fix');
+    assert.equal(ok.status, 0, ok.stderr || ok.stdout);
+    assert.match(execFileSync('git', ['branch', '--list', 'fix/two'], { cwd: root }).toString(), /fix\/two/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

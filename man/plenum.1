@@ -61,8 +61,12 @@ Print all slot URLs across 0..slots\-1 for OAuth/CORS allowlists.
 .B shared <up|down|restart|status|logs> [path]
 Manage the repo-level shared service.
 .TP
-.B create <name>
-Create a feature lane (worktree + prereq + setup).
+.B create <name> [\-\-type <type>]
+Create a feature lane (worktree + prereq + setup). The branch follows the branch pattern in Settings \(-> Conventions;
+.B \-\-type
+fills
+.I <type>
+and must be one of the branch types (default: the first).
 .TP
 .B repair <lane>
 Re-apply env.copy, prereq, and setup to an existing worktree.

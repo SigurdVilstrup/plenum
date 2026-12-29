@@ -139,8 +139,8 @@ test('checkCommit applies conventions', async () => {
 
 test('conventions are validated', () => {
   assert.equal(normalizeConventions({ branchPattern: 'sv/<topic>' }).branchPattern, 'sv/<topic>');
-  assert.equal(normalizeConventions({ branchPattern: 'no topic' }).branchPattern, 'feat/<topic>');
-  assert.equal(normalizeConventions({ branchPattern: 'a..b/<topic>' }).branchPattern, 'feat/<topic>');
+  assert.equal(normalizeConventions({ branchPattern: 'no topic' }).branchPattern, '<type>/<topic>');
+  assert.equal(normalizeConventions({ branchPattern: 'a..b/<topic>' }).branchPattern, '<type>/<topic>');
   assert.equal(normalizeConventions({ mergeMode: 'nuke' }).mergeMode, 'merge');
   assert.equal(normalizeConventions({ trailers: 'bad trailer' }).trailers, '');
   assert.equal(normalizeConventions(null).secretCheck, 'block');

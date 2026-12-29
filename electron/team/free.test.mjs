@@ -115,8 +115,21 @@ test("another account's cached conventions are never applied", async () => {
   free.stop();
   assert.equal(JSON.parse(fs.readFileSync(path.join(account.teamDir(), 'conventions.json'), 'utf8')).data.newLane, 'auto', 'user-a\'s cache is still on disk');
   await free.start('user-b', { countLanes: () => 0 });
-  assert.equal(free.conventions().branchPattern, 'feat/<topic>');
+  assert.equal(free.conventions().branchPattern, '<type>/<topic>');
   assert.equal(free.readAgentConventions().newLane, '', 'agents never get user-a\'s rules either');
   assert.ok(fs.existsSync(path.join(account.teamDir(), 'agent-conventions.json')));
   assert.equal(s.puts, 0);
+});
+
+test('branch types fill <type>; unknown ones are refused', () => {
+  const c = free.normalizeConventions({ branchPattern: 'sv/<type>/<topic>', branchTypes: ' fix,chore  docs ' });
+  assert.equal(c.branchTypes, 'fix, chore, docs');
+  assert.equal(free.laneBranchName(c, 'login'), 'sv/fix/login', 'first type is the default');
+  assert.equal(free.laneBranchName(c, 'login', 'chore'), 'sv/chore/login');
+  assert.throws(() => free.laneBranchName(c, 'login', 'feat'), /Use one of: fix, chore, docs/);
+  assert.equal(free.laneBranchName({}, 'login'), 'feat/login', 'defaults without an account');
+  assert.match(free.branchTypesError(''), /at least one/);
+  assert.match(free.branchTypesError('feat, bad/type'), /letters/);
+  assert.equal(free.normalizeConventions({ branchTypes: 'a b/c' }).branchTypes, free.DEFAULT_CONVENTIONS.branchTypes, 'invalid list falls back');
+  assert.equal(free.branchPatternError('<type>/<topic>'), '');
 });

@@ -14,7 +14,8 @@ const POLL_MS = 5 * 60_000;
 const ACTIVITY_DEBOUNCE_MS = 3_000;
 
 export const DEFAULT_CONVENTIONS = Object.freeze({
-  branchPattern: 'feat/<topic>',
+  branchPattern: '<type>/<topic>',
+  branchTypes: 'feat, fix, chore', // what <type> may be; the first is the default
   commitStyle: 'any', // any | conventional
   styleCheck: 'warn', // warn | block | off
   secretCheck: 'block', // block | warn | off
@@ -40,9 +41,30 @@ export function branchPatternError(p) {
   const s = String(p ?? '').trim();
   if (!s.includes('<topic>')) return 'Include <topic> where the lane name goes.';
   if (s.length > 100) return 'Keep it under 100 characters.';
-  const probe = s.replaceAll('<topic>', 'x');
+  const probe = s.replaceAll('<topic>', 'x').replaceAll('<type>', 'x');
   if (/[\s~^:?*[\\]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock(\/|$)/.test(probe)) return 'That isn’t a valid git branch name.';
   return '';
+}
+
+const typeList = (t) => String(t ?? '').split(/[\s,]+/).filter(Boolean);
+
+/** Why a branch type list is unusable, or ''. */
+export function branchTypesError(t) {
+  const list = typeList(t);
+  if (!list.length) return 'Add at least one type, e.g. feat.';
+  if (list.length > 12) return 'Up to 12 types.';
+  if (list.some((x) => !/^[a-z0-9][a-z0-9-]{0,19}$/i.test(x))) return 'Use letters, digits and dashes, separated by commas.';
+  return '';
+}
+
+/** The types a branch may start with, default first. */
+export const branchTypes = (c) => typeList(c?.branchTypes ?? DEFAULT_CONVENTIONS.branchTypes);
+
+/** The branch a new lane gets from the pattern. type must be one of branchTypes; omitted means the first. */
+export function laneBranchName(c, topic, type) {
+  const types = branchTypes(c);
+  if (type && !types.includes(type)) throw new Error(`Unknown branch type "${type}". Use one of: ${types.join(', ')}.`);
+  return (c?.branchPattern || DEFAULT_CONVENTIONS.branchPattern).replaceAll('<topic>', topic).replaceAll('<type>', type || types[0]);
 }
 
 /** Why trailers are unusable, or ''. One "Token: value" per line. */
@@ -60,6 +82,7 @@ export function normalizeConventions(input) {
   const out = { ...src, ...DEFAULT_CONVENTIONS, ...normalizeLanePolicy(src) };
   for (const [k, opts] of Object.entries(CHOICES)) if (opts.includes(src[k])) out[k] = src[k];
   if (typeof src.branchPattern === 'string' && !branchPatternError(src.branchPattern)) out.branchPattern = src.branchPattern.trim();
+  if (typeof src.branchTypes === 'string' && !branchTypesError(src.branchTypes)) out.branchTypes = typeList(src.branchTypes).join(', ');
   if (typeof src.trailers === 'string' && !trailersError(src.trailers)) {
     out.trailers = src.trailers.split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
   }
@@ -292,6 +315,7 @@ export async function setConventions(patch) {
   if (!userId) throw new Error('Sign in to save conventions.');
   const p = patch && typeof patch === 'object' ? patch : {};
   if ('branchPattern' in p && branchPatternError(p.branchPattern)) throw new Error(branchPatternError(p.branchPattern));
+  if ('branchTypes' in p && branchTypesError(p.branchTypes)) throw new Error(branchTypesError(p.branchTypes));
   if ('trailers' in p && trailersError(p.trailers)) throw new Error(trailersError(p.trailers));
   if ('laneInstruction' in p && laneInstructionError(p.laneInstruction)) throw new Error(laneInstructionError(p.laneInstruction));
   conv = { ...conv, data: normalizeConventions({ ...conv.data, ...p }), dirty: true };
