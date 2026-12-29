@@ -3636,7 +3636,7 @@ function openInfraDetailsMenu(anchor) {
   else if (!sh.external) add(sharedStartLabel(sh), () => handleSharedAction('up'), { icon: 'play' });
   add('Open terminal', () => { openRunLog('shared'); paint(); }, { icon: 'terminal-window' });
   add('Edit in Settings…', () => openSettings('lane'), { icon: 'gear-six' });
-  attachCtxMenu(menu);
+  attachCtxMenu(menu, anchor);
 }
 
 /** Status for a member repo the tab is not showing: missing folder, fetch state. */
@@ -4841,7 +4841,7 @@ function openPullMenu(anchor, lane) {
     add(`Follow ${team}${here}`, () => toggleFollow(lane, !lane.follow), lane.follow ? { icon: 'check' } : false);
     check(Boolean(lane.follow));
   }
-  attachCtxMenu(menu);
+  attachCtxMenu(menu, anchor);
 }
 
 async function toggleAutoPull(lane, on) {
@@ -5326,7 +5326,7 @@ function openSnoozeMenu(path, anchor) {
   };
   add('4 hours', () => snooze(Date.now() + 4 * 3600e3), { icon: 'clock' });
   add('Tomorrow', () => snooze(tomorrowAt9(Date.now())), { icon: 'sun-horizon' });
-  attachCtxMenu(menu);
+  attachCtxMenu(menu, anchor);
 }
 
 function openLaneReminder(path) {
@@ -5477,7 +5477,7 @@ function openLaneRunMoreMenu(anchor, lane) {
     });
     menu.appendChild(btn);
   }
-  attachCtxMenu(menu);
+  attachCtxMenu(menu, anchor);
   const menuRect = menu.getBoundingClientRect();
   if (menuRect.right > window.innerWidth - 8) {
     menu.style.left = `${Math.max(8, window.innerWidth - menuRect.width - 8)}px`;
@@ -5711,7 +5711,7 @@ function openServicesMenu(anchor, lane) {
       menu.appendChild(btn);
     }
   }
-  attachCtxMenu(menu);
+  attachCtxMenu(menu, anchor);
   const menuRect = menu.getBoundingClientRect();
   if (menuRect.right > window.innerWidth - 8) {
     menu.style.left = `${Math.max(8, window.innerWidth - menuRect.width - 8)}px`;
@@ -7731,7 +7731,8 @@ async function checkoutBranchRow(name) {
   finally { endOp(tabId, 'checkout'); }
 }
 
-function attachCtxMenu(menu) {
+/** anchor: the button that opened the menu. Clicking it again closes the menu instead of reopening it. */
+function attachCtxMenu(menu, anchor) {
   while (menu.lastElementChild?.classList.contains('ctx-sep')) {
     menu.lastElementChild.remove();
   }
@@ -7744,6 +7745,9 @@ function attachCtxMenu(menu) {
     if (!menu.contains(ev.target)) {
       menu.remove();
       document.removeEventListener('mousedown', off);
+      if (anchor?.contains(ev.target)) {
+        document.addEventListener('click', (e) => { if (anchor.contains(e.target)) e.stopPropagation(); }, { capture: true, once: true });
+      }
     }
   };
   setTimeout(() => document.addEventListener('mousedown', off), 0);
