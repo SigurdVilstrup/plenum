@@ -16877,6 +16877,14 @@ function triggerBackgroundFetch(tabId, root, fetchEpoch, { checkOrigin = false, 
     });
 }
 
+// Auto-pull runs after each fetch; without this, a repo left in the background never fetches.
+setInterval(() => {
+  const b = state.board;
+  if (b?.root && b.lanes?.some((l) => l.autoPull)) {
+    triggerBackgroundFetch(state.store.activeId, b.root, nonWipSeqByTab.get(state.store.activeId) || 0, { force: true });
+  }
+}, 60_000);
+
 /** #116 background by default (focus, .git watch, tab switch): no spinners, rows stay usable. */
 async function refresh({ loud = false } = {}) {
   const tabId = state.store.activeId;
