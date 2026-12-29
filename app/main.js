@@ -1,6 +1,6 @@
 import './lib/icons.js';
 import { renderGraph, renderLinearHistory, patchGraphLaneSelection } from './lib/graph-live.js';
-import { authorshipBadgeLegendHTML, aiToolPillIconHTML, stripCreditAgentsHTML } from './lib/ai-tool-badge.js';
+import { authorshipBadgeLegendHTML, aiToolPillIconHTML } from './lib/ai-tool-badge.js';
 import {
   shouldFreeze,
   evictOldest,
@@ -87,7 +87,6 @@ import {
   resolveCleanupCandidate,
   orderCleanupActions,
 } from './lib/cleanup.js';
-import { actionsFor, tomorrowAt9 } from './lib/lane-reminders.js';
 import { protectedRowSubtitle, laneRunState, infraRunState } from './lib/protected-row.js';
 import { projectMapModel, mergeRepoHistories } from './lib/project-map.js';
 import { halfState, planLaneSync } from './lib/lane-sync.js';
@@ -212,7 +211,7 @@ const state = {
   accounts: null,
   secrets: { root: null, loading: false, data: null, error: null, editingKey: null },
   /** Plenum account: sign-in form + loaded Vault and Skills module status. */
-  team: { status: null, email: '', invite: '', creating: false, inviteReady: false, code: '', codeSent: false, busy: false, error: '', resendAt: 0, codeExpiresAt: 0 },
+  team: { status: null, email: '', code: '', codeSent: false, busy: false, error: '', resendAt: 0 },
   repoBoards: new Map(),
   repoBoardErrors: new Map(),
   setup: null,
@@ -260,9 +259,6 @@ const state = {
   reconcileByRoot: new Map(),
   /** Latest measured resource usage keyed by repo root when showLaneResources is enabled. */
   laneUsageByRoot: new Map(),
-  /** Lanes open past the reminder threshold, keyed by repo root (from reminders.list). */
-  remindersByRoot: new Map(),
-  agentRequestsByRoot: new Map(),
   /** Bumped on every tab switch so superseded select/load work stops painting. */
   switchSeq: 0,
   pendingGraphScroll: null,
@@ -599,11 +595,6 @@ async function setPref(partial, render = true) {
       if (state.board) paintHeader();
       if (state.filePane) paintFilePane(state.filePane);
     }
-  }
-  if ('laneReminders' in partial) {
-    state.remindersByRoot.clear();
-    reminderSigByRoot.clear();
-    if (state.board) loadReminders(state.board.root);
   }
   if ('tabFavicons' in partial) {
     applyStore(await invoke('tabs.list'));
@@ -1254,31 +1245,20 @@ function cleanIpcError(e, fallback = '') {
     .replace(/^Error invoking remote method [^:]+:\s*/, '')
     .replace(/^Error:\s*/i, '')
     .trim();
-  // Node uses this when git is spawned with a missing cwd; the folder is the real problem.
-  if (/^spawn git ENOENT$/i.test(cleaned)) return 'Folder not found';
   return cleaned || fallback;
-}
-
-function isMissingFolderError(e) {
-  return /^folder not found/i.test(cleanIpcError(e));
-}
-
-function toastIpcError(e, channel, fallback = 'Request failed') {
-  const msg = cleanIpcError(e, fallback);
-  // One tap from an error to a pre-filled report. The feedback and updater channels
-  // are excluded so a failed send can't offer to report itself.
-  const reportable = state.prefs?.feedbackPrompts !== false && !/^(feedback|app\.update)\./.test(channel);
-  toast(msg, 'bad', reportable
-    ? { action: { label: 'Report', run: () => openFeedbackSheet({ comment: `${msg.split('\n')[0]}\n\nWhat I was doing: ` }) } }
-    : {});
-  return msg;
 }
 
 async function invoke(channel, ...args) {
   try {
     return await api.invoke(channel, ...args);
   } catch (e) {
-    toastIpcError(e, channel);
+    const msg = cleanIpcError(e, 'Request failed');
+    // One tap from an error to a pre-filled report. The feedback and updater channels
+    // are excluded so a failed send can't offer to report itself.
+    const reportable = state.prefs?.feedbackPrompts !== false && !/^(feedback|app\.update)\./.test(channel);
+    toast(msg, 'bad', reportable
+      ? { action: { label: 'Report', run: () => openFeedbackSheet({ comment: `${msg.split('\n')[0]}\n\nWhat I was doing: ` }) } }
+      : {});
     throw e;
   }
 }
@@ -1567,18 +1547,6 @@ async function shareLink() {
   copyText('https://plenum.sh/' + (first ? `?from=${encodeURIComponent(first)}` : ''), first ? `link (headline says “with ${first}”)` : 'link');
 }
 
-async function copyAccountInvite() {
-  closePalette();
-  if (!state.team.status?.signedIn) { openTeamSignIn(); return; }
-  try {
-    const invite = await invoke('team.createInvite');
-    const link = await invoke('team.inviteLink', invite.code);
-    await copyText(link, 'invite link');
-  } catch (err) {
-    toast(cleanIpcError(err, 'Couldn’t make an invite'), 'bad');
-  }
-}
-
 async function copyText(text, what) {
   try {
     await api.invoke('clipboard.write', text);
@@ -1682,10 +1650,10 @@ const OP_LABELS = {
   history: 'Loading history',
 };
 
-function beginOp(act, detail, lane) {
+function beginOp(act, detail) {
   const id = state.store.activeId;
   if (!id || state.opsByTab.has(id)) return null;
-  state.opsByTab.set(id, { act, detail: detail || '', phase: '', ...(lane != null ? { lane } : {}) });
+  state.opsByTab.set(id, { act, detail: detail || '', phase: '' });
   state.busy = true;
   if (act) setActionBusy(act, true);
   paintOpBusy();
@@ -1795,7 +1763,7 @@ async function warmRefresh(id) {
   }
   const seq = boardSeq.current(id);
   try {
-    const board = await api.invoke('board.get', e.path, {
+    const board = await invoke('board.get', e.path, {
       historyLimit: e.historyLimit || 120,
       tier: 'light',
     });
@@ -1820,11 +1788,6 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
   board = mergeTieredBoard(board, prev);
   if (tabId && board) board = wipQueue.projectBoard(tabId, board);
   state.board = board;
-  if (board && pendingLaneReminder?.root === board.root) {
-    const req = pendingLaneReminder;
-    pendingLaneReminder = null;
-    setTimeout(() => showLaneReminder(req).catch(() => {}), 0);
-  }
   if (board) {
     state.loading = false;
     state.loadingSoft = false;
@@ -1856,7 +1819,6 @@ async function applyBoard(board, { selectLane, enterLane, skipGraph = false, ski
   if (tabSwitch) el.body.classList.add('is-tab-switching');
   syncResourceNotices(board);
   paint({ skipGraph, skipFilePane });
-  if (board) loadRemindersIfChanged(board);
   if (state.pendingGraphScroll != null) {
     const rows = el.graph?.querySelector('.rows');
     if (rows) {
@@ -2764,7 +2726,7 @@ async function closeTab(tab) {
       paintTabs();
       if (state.settings.open) syncSettingsAfterTabSwitch({ afterSelect: false });
       try {
-        const board = await api.invoke('board.get', nextTab.path, { historyLimit: state.historyLimit || 120, tier: 'local' });
+        const board = await invoke('board.get', nextTab.path, { historyLimit: state.historyLimit || 120, tier: 'local' });
         if (seq !== state.switchSeq || state.store.activeId !== nextId) return;
         setLoading(false);
         applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0, tabSwitch: true });
@@ -3636,7 +3598,7 @@ function openInfraDetailsMenu(anchor) {
   else if (!sh.external) add(sharedStartLabel(sh), () => handleSharedAction('up'), { icon: 'play' });
   add('Open terminal', () => { openRunLog('shared'); paint(); }, { icon: 'terminal-window' });
   add('Edit in Settings…', () => openSettings('lane'), { icon: 'gear-six' });
-  attachCtxMenu(menu, anchor);
+  attachCtxMenu(menu);
 }
 
 /** Status for a member repo the tab is not showing: missing folder, fetch state. */
@@ -4110,8 +4072,6 @@ function paintPanel() {
       <button class="iconbtn add" type="button" data-new-lane aria-label="New lane from main">${iconHTML('plus', 'sm')}</button>
     </div>
     ${reconcileHTML}
-    ${laneRemindersHTML(b)}
-    ${agentRequestsHTML(b)}
     <div class="section-body" data-section="lanes"${lanesOpen ? '' : ' hidden'}>${lanesBody}</div>
     ${lanesOpen ? hintsHTML : ''}
     ${lanesOpen ? sectionResize('lanes') : ''}
@@ -4231,8 +4191,6 @@ function paintPanel() {
       if (lane) openLaneCtxMenu(e.clientX, e.clientY, lane);
     });
   });
-  bindLaneReminders(el.panel);
-  bindAgentRequests(el.panel);
   el.panel.querySelector('[data-infra]')?.addEventListener('click', () => targetInfra());
   el.panel.querySelector('[data-baseline]')?.addEventListener('click', () => targetBaseline());
   el.panel.querySelector('[data-baseline-act="down"]')?.addEventListener('click', (e) => {
@@ -4841,7 +4799,7 @@ function openPullMenu(anchor, lane) {
     add(`Follow ${team}${here}`, () => toggleFollow(lane, !lane.follow), lane.follow ? { icon: 'check' } : false);
     check(Boolean(lane.follow));
   }
-  attachCtxMenu(menu, anchor);
+  attachCtxMenu(menu);
 }
 
 async function toggleAutoPull(lane, on) {
@@ -5138,260 +5096,6 @@ function reconcileProgressHTML(rec) {
   </div>`;
 }
 
-/* Lane reminders: lanes open longer than the reminder threshold get a note above Lanes and a
-   prompt to finish, clean up or snooze them. */
-
-const REMINDER_PRIMARY = {
-  cleanup: ['broom', 'Clean up'],
-  finish: ['git-merge', 'Finish'],
-  open: ['stack', 'Open'],
-};
-const reminderSigByRoot = new Map(); // root → lane fields the due list depends on
-const remindersInFlight = new Map(); // root → another load was asked for meanwhile
-
-function reminderFacts(l) {
-  return { landed: l.readiness === 'safe', dirty: l.dirty, running: l.running, detached: l.detached };
-}
-
-const reminderLabel = (l) => l.name || l.branch || l.folder;
-const reminderAge = (l) => `${Math.floor(l.ageHours || 0)}h`;
-
-/** Due lanes for this board that are still on it (a removed lane drops out before the next load). */
-function dueLanes(b) {
-  const due = state.remindersByRoot.get(b?.root) || [];
-  return due.map((d) => b.lanes.find((l) => l.path === d.path)).filter(Boolean);
-}
-
-async function loadReminders(root) {
-  if (!api || !root) return;
-  if (remindersInFlight.has(root)) { remindersInFlight.set(root, true); return; }
-  remindersInFlight.set(root, false);
-  try {
-    const due = await api.invoke('reminders.list', root);
-    const key = (list) => list.map((d) => `${d.path}|${Math.floor(d.ageHours)}|${actionsFor(d).primary}`).join('\n');
-    const changed = key(state.remindersByRoot.get(root) || []) !== key(due || []);
-    state.remindersByRoot.set(root, due || []);
-    if (changed && state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) {
-      paintPanel();
-    }
-  } catch { /* the note just stays as it was */ }
-  finally {
-    const again = remindersInFlight.get(root);
-    remindersInFlight.delete(root);
-    if (again) loadReminders(root);
-  }
-}
-
-/** Ask again only when something a reminder depends on changed; snoozes and the sweep announce themselves. */
-function loadRemindersIfChanged(b) {
-  const sig = b.lanes.map((l) => `${l.path}|${l.readiness}|${Boolean(l.dirty)}|${Boolean(l.running)}|${Boolean(l.detached)}`).join('\n');
-  if (reminderSigByRoot.get(b.root) === sig) return;
-  reminderSigByRoot.set(b.root, sig);
-  loadReminders(b.root);
-  loadAgentRequests(b.root);
-}
-
-function laneRemindersHTML(b) {
-  const lanes = dueLanes(b);
-  if (!lanes.length) return '';
-  const rows = lanes.map((l) => {
-    const [ic, text] = REMINDER_PRIMARY[actionsFor(reminderFacts(l)).primary];
-    return `<li class="lane-reminder">
-      <button class="lane-reminder-name" type="button" data-reminder-open="${esc(l.path)}" title="${esc(reminderLabel(l))} · open for ${reminderAge(l)}">
-        <span class="name">${esc(reminderLabel(l))}</span><span class="meta mono">${reminderAge(l)}</span>
-      </button>
-      <button class="lane-notice-btn" type="button" data-reminder-act="${esc(l.path)}">${iconHTML(ic, 'sm')}${text}</button>
-      <button class="lane-notice-btn" type="button" data-reminder-snooze="${esc(l.path)}" aria-haspopup="menu">Snooze</button>
-    </li>`;
-  }).join('');
-  return `<div class="lane-reminders" role="region" aria-label="Old lanes">
-    <div class="lane-reminders-title">${iconHTML('clock', 'sm')}Old lanes</div>
-    <ul class="lane-reminders-list">${rows}</ul>
-  </div>`;
-}
-
-async function loadAgentRequests(root) {
-  if (!api || !root) return;
-  try {
-    const list = await api.invoke('agents.requests', root);
-    const key = (l) => (l || []).map((r) => r.id).join(',');
-    const changed = key(state.agentRequestsByRoot.get(root)) !== key(list);
-    state.agentRequestsByRoot.set(root, list || []);
-    if (changed && state.board?.root === root && !state.settings.open && !state.branchOverview.open && !state.cleanup.open) paintPanel();
-  } catch { /* the list just stays as it was */ }
-}
-
-/** Board-level entry for lanes an agent asked to remove, so a missed notification can still be answered. */
-function agentRequestsHTML(b) {
-  const reqs = (state.agentRequestsByRoot.get(b?.root) || []).filter((r) => b.lanes.some((l) => l.path === r.path));
-  if (!reqs.length) return '';
-  const rows = reqs.map((r) => {
-    const l = b.lanes.find((x) => x.path === r.path);
-    return `<li class="lane-reminder">
-      <span class="lane-reminder-name"><span class="name">${esc(l.name)}</span></span>
-      <button class="lane-notice-btn" type="button" data-agent-remove="${esc(r.id)}">Review</button>
-    </li>`;
-  }).join('');
-  return `<div class="lane-reminders" role="region" aria-label="Agent requests">
-    <div class="lane-reminders-title">${iconHTML('robot', 'sm')}Agent asked to remove</div>
-    <ul class="lane-reminders-list">${rows}</ul>
-  </div>`;
-}
-
-function bindAgentRequests(root) {
-  root.querySelectorAll('[data-agent-remove]').forEach((btn) => btn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const r = (state.agentRequestsByRoot.get(state.board?.root) || []).find((x) => x.id === btn.getAttribute('data-agent-remove'));
-    if (r) showAgentRemoveRequest(r).catch(() => {});
-  }));
-}
-
-/** Open the Remove sheet for a lane an agent asked to remove. The lane comes from the board, not from the request. */
-async function showAgentRemoveRequest({ id, root, path: lanePath, reason } = {}) {
-  if (!id || !root || !lanePath) return;
-  if (el.sheetLayer.querySelector(`[data-rm-request="${CSS.escape(id)}"]`)) return;
-  // A sheet the user is working in stays; the board entry keeps the request reachable.
-  if (el.sheetLayer.classList.contains('open')) return;
-  if (state.board?.root !== root) {
-    const tab = state.store.tabs.find((t) => t.path === root) || state.store.tabs.find((t) => t.repos?.includes(root));
-    if (!tab) return;
-    if (tab.id !== state.store.activeId || state.newTabActive) await selectTab(tab.id);
-    if (state.board?.root !== root) await selectProjectRepo(root);
-    if (state.board?.root !== root) return;
-  }
-  if (state.settings.open) closeSettings();
-  if (state.cleanup.open) closeCleanup();
-  if (state.branchOverview.open) closeBranchOverview();
-  const lane = state.board.lanes.find((l) => l.path === lanePath);
-  if (!lane || lane.isPrimary) {
-    if (!lane) { api.invoke('agents.decide', id, 'removed').catch(() => {}); toast('That lane is already gone', 'warn'); }
-    return;
-  }
-  return openRemoveSheet(lane, { request: { id, reason: String(reason || '') } });
-}
-
-function bindLaneReminders(root) {
-  const on = (attr, run) => root.querySelectorAll(`[${attr}]`).forEach((btn) => btn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    run(btn.getAttribute(attr), btn);
-  }));
-  on('data-reminder-open', (path) => openLaneReminder(path));
-  on('data-reminder-act', (path) => {
-    const l = reminderLaneOrGone(path);
-    if (l) runReminderAction(actionsFor(reminderFacts(l)).primary, l);
-  });
-  on('data-reminder-snooze', (path, btn) => openSnoozeMenu(path, btn));
-}
-
-/** The lane at `path` on the current board, or a "gone" toast and a refresh. */
-function reminderLaneOrGone(path) {
-  const l = state.board?.lanes.find((x) => x.path === path);
-  if (l) return l;
-  toast('That lane is gone', 'warn');
-  if (state.board) loadReminders(state.board.root);
-  refresh().catch(() => {});
-  return null;
-}
-
-function runReminderAction(act, l) {
-  if (act === 'finish') return handleAction('finish', l);
-  if (act === 'remove') return handleAction('remove', l);
-  if (act === 'open') {
-    closeSheet();
-    if (setSelectedLane(l.index, { reveal: true })) paint({ laneSwitch: true });
-    return;
-  }
-  if (act === 'cleanup') {
-    closeSheet();
-    // Same path as Cleanup: remove the worktree, then delete its local branch.
-    const plan = cleanupPlan();
-    const cand = [...plan.safe, ...plan.confirm].find((c) => c.path === l.path);
-    if (!cand) { toast('Can’t clean up this lane right now', 'warn'); return; }
-    const run = () => applyCleanupSelection([cand], { deleteBranchAfter: true });
-    if (cand.tier === 'confirm') openCleanupConfirm([cand], run);
-    else run();
-  }
-}
-
-function openSnoozeMenu(path, anchor) {
-  const root = state.board?.root;
-  if (!root) return;
-  const r = anchor.getBoundingClientRect();
-  const { menu, add } = ctxMenuAt(Math.max(8, r.left), r.bottom + 4);
-  const snooze = (until) => {
-    if (el.sheetLayer.querySelector('[data-reminder-sheet]')) closeSheet();
-    invoke('reminders.snooze', root, path, until).catch(() => {}); // invoke shows the error
-  };
-  add('4 hours', () => snooze(Date.now() + 4 * 3600e3), { icon: 'clock' });
-  add('Tomorrow', () => snooze(tomorrowAt9(Date.now())), { icon: 'sun-horizon' });
-  attachCtxMenu(menu, anchor);
-}
-
-function openLaneReminder(path) {
-  const l = reminderLaneOrGone(path);
-  if (!l) return;
-  const { primary, secondary } = actionsFor(reminderFacts(l));
-  const team = state.board.teamBranch || 'main';
-  const [ic, text] = REMINDER_PRIMARY[primary];
-  const fact = (icn, name, detail) => `<div class="list-row compact">${iconHTML(icn)}<div class="name">${name}</div><div class="detail">${detail}</div></div>`;
-  const { landed } = reminderFacts(l);
-  const lede = landed
-    ? `Already merged into ${esc(team)}. Clean up removes the folder and deletes the local branch.`
-    : l.dirty || l.running
-      ? 'Still has work in progress. Open it to wrap up, or snooze.'
-      : 'Finish it, or snooze this reminder.';
-  openSheet(`
-    <form class="modal" role="dialog" aria-labelledby="remind-title" data-reminder-sheet>
-      <div class="eyebrow">${iconHTML('clock', 'sm')}Open for ${reminderAge(l)}</div>
-      <h1 id="remind-title">${esc(reminderLabel(l))}</h1>
-      <p>${lede}</p>
-      <div class="list">
-        ${l.branch ? fact('git-branch', 'Branch', `<span class="mono">${esc(l.branch)}</span>`) : fact('git-branch', 'Branch', 'Detached')}
-        ${fact(landed ? 'check-circle' : 'git-merge', 'Merged', landed ? `Yes, into ${esc(team)}` : l.readiness === 'working' ? 'Unknown (uncommitted work)' : 'Not yet')}
-        ${landed ? '' : fact('git-commit', 'Ahead', `${l.ahead || 0} commit${l.ahead === 1 ? '' : 's'} ahead of ${esc(team)}`)}
-        ${fact('files', 'Uncommitted', l.dirty ? `${l.dirty} file${l.dirty === 1 ? '' : 's'}` : 'None')}
-      </div>
-      <div class="row-end">
-        <button class="btn" type="button" data-close>Cancel</button>
-        ${secondary.includes('remove') ? '<button class="btn" type="button" data-reminder-remove>Remove…</button>' : ''}
-        <button class="btn" type="button" data-reminder-snooze="${esc(l.path)}" aria-haspopup="menu">Snooze</button>
-        <button class="btn primary" type="submit">${iconHTML(ic, 'sm')}${text}</button>
-      </div>
-    </form>`);
-  const form = el.sheetLayer.querySelector('form[data-reminder-sheet]');
-  // The board may have moved on while the sheet was open: act on the lane as it is now.
-  const act = (a) => {
-    const live = reminderLaneOrGone(l.path);
-    if (live) runReminderAction(a, live);
-    else closeSheet();
-  };
-  form.addEventListener('submit', () => act(primary));
-  form.querySelector('[data-reminder-remove]')?.addEventListener('click', () => act('remove'));
-  form.querySelector('[data-reminder-snooze]').addEventListener('click', (e) => openSnoozeMenu(l.path, e.currentTarget));
-  form.querySelector('button[type=submit]').focus();
-}
-
-let pendingLaneReminder = null;
-
-/** A notification was clicked: show that repo, then the prompt for the lane. */
-async function showLaneReminder({ root, path } = {}) {
-  if (!root || !path) return;
-  if (state.board?.root !== root) {
-    const tab = state.store.tabs.find((t) => t.path === root) || state.store.tabs.find((t) => t.repos?.includes(root));
-    if (!tab) return;
-    if (tab.id !== state.store.activeId || state.newTabActive) await selectTab(tab.id);
-    if (state.board?.root !== root) await selectProjectRepo(root);
-    // Board still loading (e.g. window just reopened): applyBoard retries once it arrives.
-    if (state.board?.root !== root) { pendingLaneReminder = { root, path }; return; }
-  }
-  if (state.settings.open) closeSettings();
-  if (state.cleanup.open) closeCleanup();
-  if (state.branchOverview.open) closeBranchOverview();
-  openLaneReminder(path);
-}
-
 /** Inline lane error (with log tail) and warning notices inside the selected lane's run strip. */
 function laneNoticeHTML(l) {
   const items = laneNotices(l);
@@ -5477,7 +5181,7 @@ function openLaneRunMoreMenu(anchor, lane) {
     });
     menu.appendChild(btn);
   }
-  attachCtxMenu(menu, anchor);
+  attachCtxMenu(menu);
   const menuRect = menu.getBoundingClientRect();
   if (menuRect.right > window.innerWidth - 8) {
     menu.style.left = `${Math.max(8, window.innerWidth - menuRect.width - 8)}px`;
@@ -5535,7 +5239,7 @@ function laneRunHTML(l) {
   if (overflow.length) {
     parts.push(`<button class="iconbtn" type="button" data-act="runMore" aria-haspopup="menu" title="More" aria-label="More">${iconHTML('dots-three')}</button>`);
   }
-  return `<div class="lane-run" data-run-lane="${l.index}">
+  return `<div class="lane-run">
     <div class="lane-run-acts">${parts.join('')}</div>
     ${laneResourceSetHTML(l)}
     ${laneNoticeHTML(l)}
@@ -5711,7 +5415,7 @@ function openServicesMenu(anchor, lane) {
       menu.appendChild(btn);
     }
   }
-  attachCtxMenu(menu, anchor);
+  attachCtxMenu(menu);
   const menuRect = menu.getBoundingClientRect();
   if (menuRect.right > window.innerWidth - 8) {
     menu.style.left = `${Math.max(8, window.innerWidth - menuRect.width - 8)}px`;
@@ -5829,7 +5533,7 @@ async function handleAction(act, lane, url) {
       return;
     }
     if (act === 'test') {
-      const tabId = beginOp('test', '', lane.index);
+      const tabId = beginOp('test');
       if (!tabId) return;
       const root = state.board?.root;
       try {
@@ -5858,11 +5562,7 @@ const PULL_PHASE_LABEL = {
 };
 
 function setActionBusy(act, on) {
-  // A lane op only spins its own lane's buttons (the terminal drawer can show another lane).
-  const lane = on ? state.opsByTab.get(state.store.activeId)?.lane : null;
   document.querySelectorAll(`[data-act="${act}"]`).forEach((btn) => {
-    const owner = btn.closest('[data-run-lane]')?.dataset.runLane;
-    if (lane != null && owner != null && Number(owner) !== lane) return;
     btn.classList.toggle('busy', on);
     // CSS ::after draws the spinner — never inject a node (that was widening flex buttons).
     btn.querySelectorAll(':scope > .btn-spin').forEach((n) => n.remove());
@@ -5898,7 +5598,7 @@ function setOpProgress(act, phase) {
 }
 
 async function stopLaneFlow(lane, { confirm = false } = {}) {
-  const tabId = beginOp('down', '', lane.index);
+  const tabId = beginOp('down');
   if (!tabId) return false;
   const root = state.board?.root;
   let res;
@@ -6336,7 +6036,7 @@ function openPortInUseSheet(lane, info) {
 const laneHasResources = (lane) => !lane?.isPrimary && Boolean(state.board?.manifestSummary?.resourcesValid);
 
 async function runUp(lane, { force = false } = {}) {
-  const tabId = beginOp('up', lane.name, lane.index);
+  const tabId = beginOp('up', lane.name);
   if (!tabId) return;
   const root = state.board?.root;
   const hadBaseline = Boolean(state.board?.resourceTree?.baseline);
@@ -6829,7 +6529,6 @@ function confirmSheet({ title, body = '', confirm = 'OK', danger = false, eyebro
 function closeSheet() {
   sheetSeq += 1;
   closeSelectMenus();
-  stopTeamResendTimer();
   el.sheetLayer.classList.remove('open');
   el.sheetLayer.innerHTML = '';
 }
@@ -7059,11 +6758,15 @@ function openAccountMenu(btn) {
   const warn = teamNeedsAttention(st);
   const line = st.offline ? ['warn', 'Offline']
     : st.phase === 'loading' ? ['', 'Checking…']
-      : warn ? ['warn', 'Vault & skills not loaded'] : ['on', 'Signed in'];
+      : warn ? ['warn', 'Vault & skills not loaded'] : null;
+  // Signed in goes without saying here: show the plan instead.
+  const plan = st.active
+    ? `<span class="account-plan">${iconHTML('user')}Pro</span>`
+    : `<span class="account-plan">${iconHTML('user-circle-dashed')}Free</span>`;
   const head = document.createElement('div');
   head.className = 'account-menu-head';
   head.setAttribute('aria-hidden', 'true');
-  head.innerHTML = `${accountAvatarHTML(st, 32)}<span class="account-menu-who"><span class="account-menu-email">${esc(st.email || 'Plenum account')}</span><span class="status ${line[0]}"><i></i>${esc(line[1])}</span></span>`;
+  head.innerHTML = `${accountAvatarHTML(st, 32)}<span class="account-menu-who"><span class="account-menu-email">${esc(st.email || 'Plenum account')}</span>${line ? `<span class="status ${line[0]}"><i></i>${esc(line[1])}</span>` : plan}</span>`;
   dropBrokenAvatars(head);
   menu.appendChild(head);
   addSep();
@@ -7077,6 +6780,9 @@ function openAccountMenu(btn) {
   }
   if (accountConventions()) add('Conventions', () => openSettings('conventions'), { icon: 'sliders-horizontal' });
   addSep();
+  if (st.active === false) {
+    add('Upgrade to Pro', () => invoke('team.openUpgrade').catch(() => toast('Could not open the browser', 'error')), { icon: 'arrow-square-out' });
+  }
   add('Account settings…', () => openSettings('account'), { icon: 'gear-six' });
   addSep();
   add('Sign out…', () => signOutFromMenu());
@@ -7731,8 +7437,7 @@ async function checkoutBranchRow(name) {
   finally { endOp(tabId, 'checkout'); }
 }
 
-/** anchor: the button that opened the menu. Clicking it again closes the menu instead of reopening it. */
-function attachCtxMenu(menu, anchor) {
+function attachCtxMenu(menu) {
   while (menu.lastElementChild?.classList.contains('ctx-sep')) {
     menu.lastElementChild.remove();
   }
@@ -7745,9 +7450,6 @@ function attachCtxMenu(menu, anchor) {
     if (!menu.contains(ev.target)) {
       menu.remove();
       document.removeEventListener('mousedown', off);
-      if (anchor?.contains(ev.target)) {
-        document.addEventListener('click', (e) => { if (anchor.contains(e.target)) e.stopPropagation(); }, { capture: true, once: true });
-      }
     }
   };
   setTimeout(() => document.addEventListener('mousedown', off), 0);
@@ -8312,7 +8014,7 @@ function laneRemoveRisks(lane) {
   return risks;
 }
 
-async function openRemoveSheet(lane, { request = null } = {}) {
+async function openRemoveSheet(lane) {
   // Open immediately with neutral checking state, then revalidate with Local cherry before enabling remove.
   const tabId = state.store.activeId;
   const root = state.board?.root;
@@ -8322,7 +8024,7 @@ async function openRemoveSheet(lane, { request = null } = {}) {
   let checkFailed = false;
   const noun0 = removeNounFor(lane);
   openSheet(`
-    <form class="modal" role="dialog" aria-labelledby="remove-title"${request ? ` data-rm-request="${esc(request.id)}"` : ''}>
+    <form class="modal" role="dialog" aria-labelledby="remove-title">
       <div class="eyebrow" data-rm-eyebrow><span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking merge status…</span></div>
       <h1 id="remove-title">Remove ${noun0} ${esc(lane.name)}</h1>
       <p data-rm-lede>Verifying whether this branch is merged into ${esc(state.board?.teamBranch || 'main')}…</p>
@@ -8340,7 +8042,6 @@ async function openRemoveSheet(lane, { request = null } = {}) {
       </div>
       <div data-rm-gate></div>
       <div class="row-end">
-        ${request ? '<button class="btn" type="button" data-rm-decline>Decline</button>' : ''}
         <button class="btn" type="button" data-close>Cancel</button>
         <button class="btn danger" type="submit" data-rm-submit disabled>${iconHTML('x', 'sm')}Remove</button>
       </div>
@@ -8352,13 +8053,6 @@ async function openRemoveSheet(lane, { request = null } = {}) {
   const listEl = form.querySelector('[data-rm-list]');
   const gateEl = form.querySelector('[data-rm-gate]');
   const submit = form.querySelector('[data-rm-submit]');
-  let shownName = lane.name;
-  const decide = (outcome) => { if (request) api.invoke('agents.decide', request.id, outcome).catch(() => {}); };
-  // Cancel leaves the request open on the board; only Decline answers it.
-  form.querySelector('[data-rm-decline]')?.addEventListener('click', () => {
-    decide('dismissed');
-    closeSheet();
-  });
 
   const renderVerdict = () => {
     const safe = validated && !checkFailed && fresh.readiness === 'safe';
@@ -8380,12 +8074,6 @@ async function openRemoveSheet(lane, { request = null } = {}) {
       : checkFailed
         ? 'Could not verify merge status. You can still delete the worktree folder. The branch ref stays.'
         : 'Not ready yet. You can still delete the worktree folder. The branch ref stays.';
-    shownName = fresh.name;
-    const agentRow = request ? `
-      <div class="list-row compact">
-        ${iconHTML('robot')}
-        <div class="name">${request.reason ? `Agent's reason (not checked by Plenum)<small>${esc(request.reason)}</small>` : 'Requested by an agent'}</div>
-      </div>` : '';
     listEl.innerHTML = `
       <div class="list-row compact">
         ${iconHTML('folder-simple')}
@@ -8397,7 +8085,7 @@ async function openRemoveSheet(lane, { request = null } = {}) {
         <div class="name">Branch<small class="mono">${esc(fresh.name)}</small></div>
         <div class="detail">Kept</div>
       </div>
-      ${riskList}${agentRow}`;
+      ${riskList}`;
     gateEl.innerHTML = safe
       ? `<div class="check">${iconHTML('shield-check')}<div>One lane at a time. Merge + clean first when you can.</div></div>`
       : `<label class="check"><input type="checkbox" name="confirm" /> I get it. Remove the folder anyway</label>`;
@@ -8417,16 +8105,6 @@ async function openRemoveSheet(lane, { request = null } = {}) {
     if (!safe && !confirm?.checked) return;
     const curTabId = state.store.activeId;
     const curRoot = state.board?.root;
-    if (request) {
-      const cur = state.board?.lanes.find((l) => l.path === lane.path);
-      if (!cur || cur.isPrimary || cur.name !== shownName) {
-        closeSheet();
-        toast(cur ? 'That lane changed since the agent asked. Nothing was removed.' : 'That lane is already gone', 'warn');
-        if (!cur) decide('removed');
-        return;
-      }
-      fresh = cur;
-    }
     const force = !safe;
     submit.disabled = true;
     closeSheet();
@@ -8451,7 +8129,7 @@ async function openRemoveSheet(lane, { request = null } = {}) {
       const snap = fresh.dirty ? await api.invoke('undo.snapshot', ...pin(fresh.index)).catch(() => null) : null;
       const board = await invoke(
         'lane.remove',
-        ...pin(fresh.index, { ...(force ? { force: true } : {}), ...(request ? { expectPath: fresh.path } : {}) }),
+        ...pin(...(force ? [fresh.index, { force: true }] : [fresh.index])),
       );
       const undoable = Boolean(fresh.head) && (!fresh.dirty || Boolean(snap));
       if (undoable) {
@@ -8459,7 +8137,6 @@ async function openRemoveSheet(lane, { request = null } = {}) {
           path: fresh.path, sha: snap?.sha,
         })), { selectLane: fresh.index });
       }
-      decide('removed');
       if (settleBoard(curTabId, curRoot, board, { selectLane: 0 })) {
         toast(`Removed worktree for ${fresh.name}`, 'ok', { undo: undoable });
       }
@@ -8477,7 +8154,7 @@ async function openRemoveSheet(lane, { request = null } = {}) {
     });
     if (mySeq !== sheetSeq || !form.isConnected || state.store.activeId !== tabId || state.board?.root !== root) return;
     if (board && settleBoard(tabId, root, board, { expectedSeq })) {
-      fresh = board.lanes.find((l) => (request ? l.path === lane.path : l.index === lane.index)) || lane;
+      fresh = board.lanes.find((l) => l.index === lane.index) || lane;
     }
     validated = true;
   } catch {
@@ -9148,7 +8825,7 @@ function runLogActsHTML(l) {
     ? `Test · last ${l.lastTest.ok ? 'passed' : 'failed'}`
     : 'Run tests';
   const services = `<button class="iconbtn" type="button" data-act="servicesMenu" aria-haspopup="menu" title="Open a service">${iconHTML('globe-simple')}${iconHTML('caret-down', 'sm')}</button>`;
-  return `<div class="run-log-acts lane-run" data-run-lane="${l.index}">${runToggle}<button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>${services}</div>`;
+  return `<div class="run-log-acts lane-run">${runToggle}<button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>${services}</div>`;
 }
 
 function bindRunLogActs() {
@@ -11202,10 +10879,6 @@ const SETTINGS_PAGES = {
         ${settingsRow('globe-simple', 'Repo favicons', '', 'Auto-detect, or right-click a tab → Set Icon…', switchHTML('tabFavicons', p.tabFavicons !== false, 'Repo favicons'), 'Looks for root favicons or square logo, icon, glyph, and brand images in the repo. Double-click a tab to rename, or right-click to edit name or icon. Off always uses the presets.')}
         ${settingsRow('clock', 'Tab warm time', '', 'How long a left tab stays hot', optionGroup('warmTabTtlMs', WARM_PRESETS.map(([ms, t]) => [ms, t.replace('seconds', 's').replace('minutes', 'min')]), p.warmTabTtlMs, { num: true, label: 'Tab warm time' }), 'Inside this window, switching back paints the last board instantly while git refreshes. After it freezes you still get one instant paint, then a full reload.')}
       </div>
-      <div class="group-head">Reminders</div>
-      <div class="list">
-        ${settingsRow('clock', 'Remind me about lanes open over 12 hours', '', 'A notification, and a note above Lanes', switchHTML('laneReminders', p.laneReminders !== false, 'Remind me about lanes open over 12 hours'), 'Old lanes get a notification and a note at the top of Lanes, with Finish, Clean up or Snooze. Off turns both off.')}
-      </div>
 `;
   },
   appearance: () => {
@@ -11378,13 +11051,11 @@ const SETTINGS_PAGES = {
       <div class="list">${a.clients.map(clientRow).join('')}</div>
       <div class="group-head">Repositories<small>Agents can only start lanes where the repo has lane setup.</small></div>
       ${repos}
-      <div class="group-head">What agents may do<small>Applies to Plenum's agent tools, not the <span class="mono">plenum</span> command in a shell. Push stays with whoever is in the lane.</small></div>
+      <div class="group-head">What agents may do<small>Applies to Plenum's agent tools, not the <span class="mono">plenum</span> command in a shell. Commit, push and merge stay with whoever is in the lane.</small></div>
       <div class="list">
         ${settingsRow('play', 'Start, stop and test lanes', '<span class="mono">lane.up, lane.down, lane.test, lane.exec</span>', '', sw('run', 'Start, stop and test lanes'), "Lets agents run the repo's start, stop and test commands on lane ports, and one-off commands with the lane's secrets injected. Starting past the migration check stays with you.")}
         ${settingsRow('tree-structure', 'Create lanes', '<span class="mono">lane.create</span>', '', sw('create', 'Create lanes'), 'Lets agents create worktrees from the team branch.')}
         ${settingsRow('warning-circle', 'Remove lanes', '<span class="mono">lane.remove</span>', '', sel('remove', 'Remove lanes'), 'Agents can remove lanes that are safe to remove. Unsafe ones stay with you on the board.')}
-        ${settingsRow('git-merge', 'Merge lanes into the team branch', '<span class="mono">lane.finish</span>', '', sel('merge', 'Merge lanes into the team branch'), 'Lets an agent merge a lane into the team branch, then remove it. Needs Remove lanes on too. Agents never push.')}
-        ${settingsRow('git-commit', 'Let agents keep lane history (merge commits)', '<span class="mono">lane.finish mode: merge</span>', '', sel('mergeCommits', 'Let agents keep lane history (merge commits)'), 'By default agents squash a lane into one commit. Allow lets them make a merge commit instead, which brings every lane commit into the team branch history. The secret check scans each commit and the net change, but a value split across commits and later removed can slip through, so a secret may end up in history.')}
         ${settingsRow('files', 'Write lane setup', '<span class="mono">repo.doctor</span>', '', sel('writeSetup', 'Write lane setup'), 'Lets an agent create .plenum/lane.yaml in a repo that has none. It never replaces one.')}
         ${settingsRow('lock-key', 'Expose secret values to agents', '<span class="mono">secrets.get</span>', 'Start/Test still inject without exposing values. Allow puts values into MCP.', sel('readSecrets', 'Expose secret values to agents'), 'Lets an agent read env.from values for interactive testing (sign-in, curl), one key at a time: turn on Agents can read per key in Settings → Secrets. Prefer leaving this off.')}
       </div>`;
@@ -13599,7 +13270,7 @@ async function loadAgents() {
   if (!api) {
     if (!state.agents) {
       state.agents = {
-        settings: { version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never', readSecrets: 'never', merge: 'never', mergeCommits: 'never' },
+        settings: { version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never', readSecrets: 'never' },
         launcher: { path: isWindows ? '~/.plenum/bin/plenum.cmd' : '~/.plenum/bin/plenum', shown: isWindows ? '~/.plenum/bin/plenum.cmd' : '~/.plenum/bin/plenum', onPath: true, linkPath: isWindows ? '~/.plenum/bin' : '/usr/local/bin/plenum' },
         clients: [],
       };
@@ -13808,12 +13479,11 @@ function accountPageHTML() {
   const head = `<h1>Account</h1><p class="lede">Your Plenum account. Your git name and email are under <button class="linkbtn" type="button" data-page-link="accounts">Git &amp; hosts</button>.</p>`;
   if (!st) return `${head}<div class="list">${settingsRow('user', 'Account', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking…</span>')}</div>`;
   if (!st.signedIn) {
-    return `${head}<div class="list">${settingsRow('user', 'Not signed in', '', 'Sign in to see your Macs and keep your git conventions in sync. New accounts need an invite.', '<button class="btn primary" type="button" data-team-signin>Sign in…</button>')}</div>`;
+    return `${head}<div class="list">${settingsRow('user', 'Not signed in', '', 'Sign in to see your Macs and keep your git conventions in sync. We email you a 6-digit code.', '<button class="btn primary" type="button" data-team-signin>Sign in…</button>')}</div>`;
   }
   const signOut = '<button class="btn" type="button" data-team-signout>Sign out</button>';
   const badge = st.offline ? '<span class="status warn"><i></i>Offline</span>' : '<span class="status on"><i></i>Signed in</span>';
   const who = settingsRow('user', 'Account', '', esc(st.email || ''), `<span class="row-actions">${badge}${signOut}</span>`);
-  const inviteRow = settingsRow('users-three', 'Invite someone', '', 'Copy a one-time link. It works once and expires in 14 days.', '<button class="btn" type="button" data-team-invite>Copy invite link</button>');
   const c = accountConventions();
   const convRow = c ? settingsRow('sliders-horizontal', 'Conventions', '', conventionsSummary(c), '<button class="btn" type="button" data-page-link="conventions">Open</button>') : '';
   const note = st.offline && st.phase === 'loaded' && st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : '';
@@ -13826,7 +13496,7 @@ function accountPageHTML() {
     const msg = st.error?.message || (st.offline ? 'Vault & skills load when you’re back online.' : 'Vault & skills aren’t available right now.');
     extra = settingsRow('warning-circle', 'Vault &amp; skills not loaded', '', esc(msg), '<button class="btn" type="button" data-team-retry>Retry</button>');
   }
-  return `${head}<div class="list">${who}${inviteRow}${convRow}${extra}</div>
+  return `${head}<div class="list">${who}${convRow}${extra}</div>
     ${note ? `<p class="team-note">${esc(note)}</p>` : ''}
     ${devicesHTML()}
     ${st.phase === 'loaded' ? `<p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>` : ''}`;
@@ -13875,8 +13545,6 @@ function conventionsPageHTML() {
       ${settingsRow('git-merge', 'Merge lanes by', 'Default in the Finish sheet', '', sel('mergeMode', Object.entries(MERGE_LABELS), 'Merge lanes by'))}
       ${settingsRow('cloud-arrow-down', 'Diverged pulls', 'Branch and remote both have new commits', '', sel('pullDiverged', [['ask', 'Ask each time'], ['rebase', 'Rebase'], ['merge', 'Merge']], 'Pull diverged branches by'))}
       ${settingsRow('list', 'Trailers', 'Added to commits when missing', '', `<textarea class="input mono conv-trailers" data-conv="trailers" rows="2" placeholder="Signed-off-by: Ada &lt;ada@example.com&gt;" aria-label="Trailers" spellcheck="false">${esc(c.trailers)}</textarea>`, 'One “Token: value” per line.')}
-      ${settingsRow('robot', 'AI co-author lines', 'Co-Authored-By, Made-with, Assisted-by, and “Generated with” lines agents add', '', sel('agentTrailers', [['keep', 'Keep'], ['remove', 'Remove']], 'AI co-author lines'), 'Remove takes them out of commits and squash merges you make in Plenum. Commits an agent already made keep theirs.')}
-      ${stripCreditAgentsHTML()}
     </div>
     <div class="group-head">Checks<small>Hold ⌥ while you commit to skip a check.</small></div>
     <div class="list">
@@ -13953,46 +13621,23 @@ function teamSignInBodyHTML() {
   const err = t.error ? `<p class="team-error" role="alert">${esc(t.error)}</p>` : '';
   const top = `<button class="iconbtn team-signin-close" type="button" data-team-close title="Close" aria-label="Close">${iconHTML('x')}</button>
     <svg class="team-signin-glyph" aria-hidden="true"><use href="#i-plenum"></use></svg>`;
-  if (!t.codeSent && t.creating && !t.inviteReady) {
-    return `${top}
-      <h1 id="team-signin-title">Create an account</h1>
-      <p>New accounts need an invite from someone already signed in.</p>
-      <form data-team-invite>
-        <input class="input" name="invite" value="${esc(t.invite || '')}" placeholder="XXXX-XXXX" aria-label="Invite code" autocomplete="off" spellcheck="false" />
-        <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>Continue</button>
-      </form>${err}
-      <p class="team-signin-links"><button class="linkbtn" type="button" data-team-signin>Sign in</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
-  }
-  if (!t.codeSent && t.creating) {
-    return `${top}
-      <h1 id="team-signin-title">Create an account</h1>
-      <p>Enter the email for invite <strong>${esc(t.invite)}</strong>. We email you an 8-digit code.</p>
-      <form data-team-email>
-        <input class="input" name="email" type="email" value="${esc(t.email)}" placeholder="you@example.com" aria-label="Email" autocomplete="email" required />
-        <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Sending…' : 'Send code'}</button>
-      </form>${err}
-      <p class="team-signin-links"><button class="linkbtn" type="button" data-team-other-invite>Use a different invite</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
-  }
   if (!t.codeSent) {
     return `${top}
       <h1 id="team-signin-title">Sign in to Plenum</h1>
-      <p>See your Macs and keep your git conventions in sync. We email you an 8-digit code.</p>
+      <p>See your Macs and keep your git conventions in sync. We email you a 6-digit code.</p>
       <form data-team-email>
         <input class="input" name="email" type="email" value="${esc(t.email)}" placeholder="you@example.com" aria-label="Email" autocomplete="email" required />
         <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Sending…' : 'Send code'}</button>
       </form>${err}
-      <p class="team-signin-links"><button class="linkbtn" type="button" data-team-create>Create account</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
+      <p class="team-signin-links"><button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
   }
   const wait = Math.max(0, Math.ceil((t.resendAt - Date.now()) / 1000));
-  const left = Math.max(0, Math.ceil((t.codeExpiresAt - Date.now()) / 1000));
-  const expired = t.codeSent && left <= 0;
   return `${top}
     <h1 id="team-signin-title">Check your email</h1>
     <p>Enter the code sent to <strong>${esc(t.email)}</strong></p>
-    <p class="team-otp-timer" data-team-otp-timer>${expired ? 'Code expired' : `Expires in ${left}s`}</p>
     <form data-team-code>
-      <label class="team-otp">${otpCells(t.code)}<input name="code" value="${esc(t.code || '')}" inputmode="numeric" autocomplete="one-time-code" aria-label="8-digit code" spellcheck="false" required${expired ? ' disabled' : ''} /></label>
-      <button class="btn primary team-signin-go" type="submit"${t.busy || expired ? ' disabled' : ''}>${t.busy ? 'Signing in…' : 'Sign in'}</button>
+      <label class="team-otp">${otpCells(t.code)}<input name="code" value="${esc(t.code || '')}" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="6-digit code" spellcheck="false" required /></label>
+      <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Signing in…' : 'Sign in'}</button>
     </form>${err}
     <p class="team-signin-links"><button class="linkbtn" type="button" data-team-other>Use another email</button> · <button class="linkbtn" type="button" data-team-resend${wait ? ' disabled' : ''}>${wait ? `Resend in ${wait}s` : 'Resend code'}</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
 }
@@ -14000,12 +13645,8 @@ function teamSignInBodyHTML() {
 /** Code from an "Open in Plenum" email link. Ignored unless sign-in is waiting for one. */
 function fillTeamCode(code) {
   const t = state.team;
-  if (!/^\d{6}(\d{2})?$/.test(String(code)) || t.status?.signedIn || !t.codeSent || t.busy) {
+  if (!/^\d{6}$/.test(String(code)) || t.status?.signedIn || !t.codeSent || t.busy) {
     if (!t.status?.signedIn) toast('Request a code in Plenum first, then open the link.');
-    return;
-  }
-  if (t.codeExpiresAt && Date.now() >= t.codeExpiresAt) {
-    toast('That code has expired. Ask for a new one.');
     return;
   }
   if (!el.sheetLayer.querySelector('.team-signin')) openTeamSignIn();
@@ -14015,14 +13656,7 @@ function fillTeamCode(code) {
 }
 
 function openTeamSignIn() {
-  const t = state.team;
-  t.error = '';
-  if (!t.codeSent) {
-    t.creating = false;
-    t.inviteReady = false;
-    t.invite = '';
-    t.code = '';
-  }
+  state.team.error = '';
   openSheet('<div class="modal team-signin" role="dialog" aria-modal="true" aria-labelledby="team-signin-title"></div>');
   renderTeamSignIn();
 }
@@ -14035,54 +13669,17 @@ function renderTeamSignIn() {
   box.innerHTML = teamSignInBodyHTML();
   const run = async (fn) => {
     t.busy = true; t.error = ''; renderTeamSignIn();
-    try { await fn(); } catch (err) {
-      const msg = String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-      if (t.creating && /invite/i.test(msg) && !t.codeSent) {
-        t.inviteReady = false;
-        t.error = /not valid/i.test(msg) ? 'That invite is not valid.' : msg;
-      } else {
-        t.error = !t.creating && /invite/i.test(msg)
-          ? 'No account for this email. Create an account with an invite.'
-          : msg;
-      }
-    }
+    try { await fn(); } catch (err) { t.error = String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
     t.busy = false; renderTeamSignIn();
   };
   box.querySelectorAll('[data-team-close]').forEach((b) => b.addEventListener('click', closeSheet));
-  box.querySelector('[data-team-create]')?.addEventListener('click', () => {
-    t.creating = true; t.inviteReady = false; t.error = ''; renderTeamSignIn();
-  });
-  box.querySelector('[data-team-signin]')?.addEventListener('click', () => {
-    t.creating = false; t.inviteReady = false; t.invite = ''; t.error = ''; renderTeamSignIn();
-  });
-  box.querySelector('[data-team-other-invite]')?.addEventListener('click', () => {
-    t.inviteReady = false; t.error = ''; renderTeamSignIn();
-  });
-  const inviteForm = box.querySelector('[data-team-invite]');
-  if (inviteForm) {
-    inviteForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const typed = inviteForm.elements.invite.value;
-      t.invite = typed;
-      const c = String(typed ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (!c) { t.error = 'Enter the invite code.'; renderTeamSignIn(); return; }
-      if (c.length !== 8) { t.error = 'Enter the 8-character invite code.'; renderTeamSignIn(); return; }
-      t.invite = `${c.slice(0, 4)}-${c.slice(4)}`;
-      t.inviteReady = true;
-      t.error = '';
-      renderTeamSignIn();
-    });
-    if (!t.busy) inviteForm.elements.invite.focus();
-  }
   const emailForm = box.querySelector('[data-team-email]');
   if (emailForm) {
     emailForm.addEventListener('submit', (e) => {
       e.preventDefault();
       t.email = emailForm.elements.email.value.trim();
-      if (!t.creating) t.invite = '';
-      t.codeExpiresAt = Date.now() + 60_000;
       run(async () => {
-        await invoke('team.sendCode', { email: t.email, invite: t.creating ? t.invite : '', create: t.creating });
+        await invoke('team.sendCode', t.email);
         t.code = '';
         t.codeSent = true;
         t.resendAt = Date.now() + 30_000;
@@ -14094,7 +13691,6 @@ function renderTeamSignIn() {
   if (codeForm) {
     const input = codeForm.elements.code;
     const submit = () => run(async () => {
-      if (Date.now() >= t.codeExpiresAt) throw new Error('That code has expired. Ask for a new one.');
       t.status = await invoke('team.verifyCode', { email: t.email, code: input.value });
       t.codeSent = false;
       t.code = '';
@@ -14104,17 +13700,12 @@ function renderTeamSignIn() {
       toast(`Signed in as ${t.email}`, 'ok');
     });
     codeForm.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
-    const takeDigits = (text) => {
-      const digits = String(text ?? '').replace(/\D/g, '').slice(0, 8);
-      input.value = digits;
+    input.addEventListener('input', () => {
+      const digits = input.value.replace(/\D/g, '').slice(0, 6);
+      if (digits !== input.value) input.value = digits;
       t.code = digits;
       paintOtp(input);
-      if (digits.length === 8 && !t.busy && Date.now() < t.codeExpiresAt) submit();
-    };
-    input.addEventListener('input', () => takeDigits(input.value));
-    input.addEventListener('paste', (e) => {
-      e.preventDefault();
-      takeDigits(e.clipboardData?.getData('text') || '');
+      if (digits.length === 6 && !t.busy) submit();
     });
     input.addEventListener('focus', () => paintOtp(input));
     input.addEventListener('blur', () => paintOtp(input));
@@ -14124,42 +13715,24 @@ function renderTeamSignIn() {
     }
   }
   box.querySelector('[data-team-other]')?.addEventListener('click', () => {
-    t.codeSent = false; t.code = ''; t.error = ''; t.codeExpiresAt = 0;
+    t.codeSent = false; t.code = ''; t.error = '';
     renderTeamSignIn();
   });
   const resendBtn = box.querySelector('[data-team-resend]');
   if (resendBtn) {
-    resendBtn.addEventListener('click', () => {
-      const prevExpiry = t.codeExpiresAt;
-      t.codeExpiresAt = Date.now() + 60_000;
-      run(async () => {
-        try {
-          await invoke('team.sendCode', { email: t.email, invite: t.creating ? t.invite : '', create: t.creating });
-        } catch (err) {
-          t.codeExpiresAt = prevExpiry;
-          throw err;
-        }
-        t.resendAt = Date.now() + 30_000;
-        toast('New code sent.', 'ok');
-      });
-    });
+    resendBtn.addEventListener('click', () => run(async () => {
+      await invoke('team.sendCode', t.email);
+      t.resendAt = Date.now() + 30_000;
+      toast('New code sent.', 'ok');
+    }));
     const tick = () => {
       if (!resendBtn.isConnected) { stopTeamResendTimer(); return; }
       const wait = Math.max(0, Math.ceil((t.resendAt - Date.now()) / 1000));
-      const left = Math.max(0, Math.ceil((t.codeExpiresAt - Date.now()) / 1000));
-      const expired = left <= 0;
-      resendBtn.disabled = (wait > 0 && !expired) || t.busy;
-      resendBtn.textContent = wait > 0 && !expired ? `Resend in ${wait}s` : 'Resend code';
-      const timer = box.querySelector('[data-team-otp-timer]');
-      if (timer) timer.textContent = expired ? 'Code expired' : `Expires in ${left}s`;
-      const codeInput = box.querySelector('[data-team-code] input');
-      const go = box.querySelector('.team-signin-go');
-      if (codeInput) codeInput.disabled = expired || t.busy;
-      if (go) go.disabled = expired || t.busy;
-      if (expired && wait <= 0) stopTeamResendTimer();
+      resendBtn.disabled = wait > 0 || t.busy;
+      resendBtn.textContent = wait > 0 ? `Resend in ${wait}s` : 'Resend code';
+      if (wait <= 0) stopTeamResendTimer();
     };
-    tick();
-    if (t.codeExpiresAt > Date.now() || t.resendAt > Date.now()) teamResendTimer = setInterval(tick, 1000);
+    if (t.resendAt > Date.now()) teamResendTimer = setInterval(tick, 1000);
   }
 }
 
@@ -14172,7 +13745,6 @@ function bindTeam(root) {
     t.busy = false; renderSettings();
   };
   root.querySelector('[data-team-signin]')?.addEventListener('click', openTeamSignIn);
-  root.querySelector('[data-team-invite]')?.addEventListener('click', () => copyAccountInvite());
   root.querySelector('[data-team-retry]')?.addEventListener('click', () => run(async () => { t.status = await invoke('team.start'); }));
   root.querySelectorAll('[data-device-remove]').forEach((b) => b.addEventListener('click', async () => {
     const name = b.dataset.deviceName || 'this Mac';
@@ -15382,10 +14954,11 @@ async function startCleanupApply() {
   else run();
 }
 
-async function applyCleanupSelection(selected, { deleteBranchAfter = state.cleanup.deleteBranchAfter } = {}) {
+async function applyCleanupSelection(selected) {
   const tabId = beginOp('cleanup');
   if (!tabId) { toast('Wait for the current operation to finish'); return; }
   const root = state.board?.root;
+  const deleteBranchAfter = state.cleanup.deleteBranchAfter;
   const steps = orderCleanupActions(selected, { deleteBranchAfter });
   const byId = new Map(selected.map((c) => [c.id, c]));
   state.cleanup.applying = true;
@@ -15533,9 +15106,9 @@ function closeSettings() {
   }
 }
 
-/** Eight boxes drawn over one real input, so paste and one-time-code autofill still work. */
+/** Six boxes drawn over one real input, so paste and one-time-code autofill still work. */
 function otpCells(code = '') {
-  return `<span class="team-otp-cells" aria-hidden="true">${Array.from({ length: 8 }, (_, i) => `<i>${esc(code[i] || '')}</i>`).join('')}</span>`;
+  return `<span class="team-otp-cells" aria-hidden="true">${Array.from({ length: 6 }, (_, i) => `<i>${esc(code[i] || '')}</i>`).join('')}</span>`;
 }
 
 function paintOtp(input) {
@@ -15543,7 +15116,7 @@ function paintOtp(input) {
   const focused = document.activeElement === input;
   input.parentElement.querySelectorAll('.team-otp-cells i').forEach((c, i) => {
     c.textContent = v[i] || '';
-    c.classList.toggle('on', focused && i === Math.min(v.length, 7));
+    c.classList.toggle('on', focused && i === Math.min(v.length, 5));
   });
 }
 
@@ -15729,8 +15302,7 @@ function paletteCommands() {
     { id: 'new-tab', label: 'New Tab', run: openNewTab, match: ['recent', 'clone'] },
     { id: 'open', label: 'Open Repository…', run: openRepo },
     { id: 'quickstart', label: 'Quick start: what are lanes?', run: openQuickStart },
-    { id: 'share', label: 'Share Plenum: copy a link for a friend', run: shareLink, match: ['friend', 'colleague', 'recommend'] },
-    { id: 'invite', label: 'Invite someone to Plenum', run: copyAccountInvite, when: !!state.team.status?.signedIn, match: ['invite', 'invitation'] },
+    { id: 'share', label: 'Share Plenum: copy a link for a friend', run: shareLink, match: ['invite', 'friend', 'colleague', 'recommend'] },
     { id: 'feedback', label: 'Feedback…', run: () => { closePalette(); openFeedbackSheet(); }, match: ['tell me', 'report', 'feedback'] },
     { id: 'settings', label: 'Settings…', run: () => openSettings() },
     { id: 'lane-settings', label: 'Lane: edit lane.yaml…', run: () => openSettings('lane'), when: !!state.board, match: ['manifest', 'lane.yaml', 'run command', 'ports'] },
@@ -15738,7 +15310,7 @@ function paletteCommands() {
     { id: 'resources', label: 'Resources: memory, CPU, uptime', run: () => openSettings('resources'), when: !!state.board, match: ['usage', 'memory', 'cpu', 'uptime', 'budget'] },
     { id: 'graph-cols', label: 'Graph columns…', run: () => openSettings('graph'), match: ['columns', 'sha', 'author', 'hide', 'reorder'] },
     { id: 'account', label: state.team.status?.signedIn ? 'Account…' : 'Sign in…', run: openTeam, match: ['account', 'login', 'sign in', 'sign out', 'vault', 'skills'] },
-    { id: 'conventions', label: 'Conventions…', run: () => openSettings('conventions'), when: Boolean(state.team.status?.signedIn), match: ['conventions', 'branch names', 'commit style', 'trailers', 'co-authored-by', 'ai co-author', 'merge mode', 'new lane', 'lanes', 'worktree'] },
+    { id: 'conventions', label: 'Conventions…', run: () => openSettings('conventions'), when: Boolean(state.team.status?.signedIn), match: ['conventions', 'branch names', 'commit style', 'trailers', 'merge mode', 'new lane', 'lanes', 'worktree'] },
     { id: 'vault', label: 'Vault…', run: () => openSettings('vault'), when: teamLoaded(), match: ['vault', 'synced secrets', 'recovery key'] },
     { id: 'skills', label: 'Skills…', run: () => openSettings('skills'), when: teamLoaded(), match: ['skills', 'agent skills'] },
     { id: 'privacy', label: 'Privacy…', run: () => openSettings('privacy'), match: ['gravatar', 'feedback', 'avatars'] },
@@ -16840,7 +16412,7 @@ async function selectTab(id) {
     if (!usedWarm) {
       const knownRoot = tab?.path;
       const boardPromise = knownRoot
-        ? api.invoke('board.get', knownRoot, { historyLimit: state.historyLimit || 120, tier: 'local' })
+        ? invoke('board.get', knownRoot, { historyLimit: state.historyLimit || 120, tier: 'local' })
             .then((board) => ({ board, err: null }))
             .catch((err) => ({ board: null, err }))
         : Promise.resolve(null);
@@ -16853,7 +16425,7 @@ async function selectTab(id) {
       let loadErr = boardRes?.err ?? null;
       if (!knownRoot && root) {
         try {
-          board = await api.invoke('board.get', root, { historyLimit: state.historyLimit || 120, tier: 'local' });
+          board = await invoke('board.get', root, { historyLimit: state.historyLimit || 120, tier: 'local' });
         } catch (e) { loadErr = e; }
         if (seq !== state.switchSeq || state.store.activeId !== id) return;
       }
@@ -16947,14 +16519,6 @@ function triggerBackgroundFetch(tabId, root, fetchEpoch, { checkOrigin = false, 
     });
 }
 
-// Auto-pull runs after each fetch; without this, a repo left in the background never fetches.
-setInterval(() => {
-  const b = state.board;
-  if (b?.root && b.lanes?.some((l) => l.autoPull)) {
-    triggerBackgroundFetch(state.store.activeId, b.root, nonWipSeqByTab.get(state.store.activeId) || 0, { force: true });
-  }
-}, 60_000);
-
 /** #116 background by default (focus, .git watch, tab switch): no spinners, rows stay usable. */
 async function refresh({ loud = false } = {}) {
   const tabId = state.store.activeId;
@@ -16980,21 +16544,8 @@ async function refresh({ loud = false } = {}) {
       // Decouple remote fetch from blocking local status; loud refreshes still fetch synchronously.
       if (passLoud) lastFetchAt.set(root, Date.now());
       const tier = passLoud ? 'full' : 'local';
-      board = await api.invoke('board.get', root, { historyLimit: limit, fetch: passLoud, tier });
-    } catch (e) {
-      if (isMissingFolderError(e)) {
-        if (state.store.activeId === tabId) {
-          state.board = null;
-          state.loadError = {
-            message: cleanIpcError(e, 'Check that the folder exists and is a git repository.'),
-            path: root,
-          };
-          paint();
-        }
-      } else {
-        toastIpcError(e, 'board.get');
-      }
-    }
+      board = await invoke('board.get', root, { historyLimit: limit, fetch: passLoud, tier });
+    } catch { /* toasted */ }
     finally {
       state.refreshingByTab.delete(tabId);
       state.loudRefreshByTab.delete(tabId);
@@ -17269,30 +16820,13 @@ async function boot() {
   // #99 refresh as soon as .git changes under the open repo
   if (typeof api?.onRepoChanged === 'function') {
     api.onRepoChanged((payload) => {
-      if (!payload?.root) return;
-      // Reminders for a repo in the background are asked for again when it is next shown.
-      if (payload.reason === 'reminders' && payload.root !== state.board?.root) reminderSigByRoot.delete(payload.root);
-      if (payload.root !== state.board?.root) return;
+      if (!payload?.root || payload.root !== state.board?.root) return;
       if (payload.reason === 'reconcile') {
         handleReconcileChanged(payload.root);
         return;
       }
-      if (payload.reason === 'reminders') {
-        loadReminders(payload.root);
-        return;
-      }
-      if (payload.reason === 'agent-requests') {
-        loadAgentRequests(payload.root);
-        return;
-      }
       refresh().catch(() => {});
     });
-  }
-  if (typeof api?.onRemoveRequest === 'function') {
-    api.onRemoveRequest((payload) => { showAgentRemoveRequest(payload).catch(() => {}); });
-  }
-  if (typeof api?.onLaneRemind === 'function') {
-    api.onLaneRemind((payload) => { showLaneReminder(payload).catch(() => {}); });
   }
   refreshAccountState();
   if (typeof api?.onTeam === 'function') {
@@ -17392,7 +16926,7 @@ async function boot() {
     setLoading(true, 'Opening repository…', tab?.path || '', { immediate: true });
     paintTabs();
     try {
-      const board = await api.invoke('board.get', tab.path, { tier: 'local' });
+      const board = await invoke('board.get', tab.path, { tier: 'local' });
       if (state.switchSeq !== 0 || state.store.activeId !== store.activeId) return;
       applyBoard(board, { selectLane: board.lanes[1]?.index ?? 0 });
       if (board?.root) {

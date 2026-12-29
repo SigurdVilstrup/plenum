@@ -354,20 +354,6 @@ test('removeLane refuses dirty lanes unless force', async () => {
   assert.ok(!board.lanes.some((l) => l.name === 'feat/dirtyrm'));
 });
 
-test('removeLane with cleanOnly keeps a folder that has untracked files, and expectPath guards the index', async () => {
-  const { root } = await fixture();
-  let board = await ops.createLane(root, { name: 'cleanonly', branch: 'feat/cleanonly' });
-  const lane = board.lanes.find((l) => l.name === 'feat/cleanonly');
-  fs.writeFileSync(path.join(lane.path, 'stray.txt'), 'keep me');
-  await assert.rejects(() => ops.removeLane(root, lane.index, { force: true, cleanOnly: true }));
-  assert.ok(fs.existsSync(path.join(lane.path, 'stray.txt')));
-  await assert.rejects(() => ops.removeLane(root, lane.index, { force: true, expectPath: '/elsewhere' }), /lane changed/);
-  assert.ok(fs.existsSync(lane.path));
-  fs.rmSync(path.join(lane.path, 'stray.txt'));
-  board = await ops.removeLane(root, lane.index, { force: true, cleanOnly: true, expectPath: lane.path });
-  assert.ok(!board.lanes.some((l) => l.name === 'feat/cleanonly'));
-});
-
 test('removeLane downs a running process before removing the worktree', async () => {
   const { root } = await fixture();
   writeManifest(

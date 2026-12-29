@@ -40,59 +40,16 @@ test('status when signed out does not hit network', async () => {
   assert.equal(calls, 0);
 });
 
-test('sendCode prepares an invite, then asks for a code, and explains invite and rate limits', async () => {
-  const calls = [];
+test('sendCode signs up new emails and explains rate limits', async () => {
+  const bodies = [];
   account._setFetch(async (url, init) => {
-    calls.push({ url, body: JSON.parse(init.body) });
-    if (url.includes('/rpc/account_invite_prepare')) return jsonRes(200, null);
-    return jsonRes(200, {});
+    bodies.push(JSON.parse(init.body));
+    return jsonRes(422, { code: 422, error_code: 'otp_disabled', msg: 'Signups not allowed for otp' });
   });
-  await account.sendCode('New@Example.com', 'abcd efgh');
-  assert.equal(calls[0].url.endsWith('/rpc/account_invite_prepare'), true);
-  assert.deepEqual(calls[0].body, { p_email: 'new@example.com', p_code: 'ABCD-EFGH' });
-  assert.equal(calls[1].body.create_user, true);
-
-  account._setFetch(async (url) => {
-    if (url.includes('/rpc/account_invite_prepare')) return jsonRes(400, { message: 'bad_invite: that invite is not valid' });
-    return jsonRes(200, {});
-  });
-  await assert.rejects(account.sendCode('new@example.com', 'ZZZZ-ZZZZ'), /not valid/);
-
-  account._setFetch(async () => jsonRes(403, { msg: 'Ask a signed-in user for an invite.' }));
-  await assert.rejects(account.sendCode('new@example.com'), /invite/);
-
-  let prepareCalls = 0;
-  account._setFetch(async (url) => {
-    if (url.includes('/rpc/account_invite_prepare')) { prepareCalls += 1; return jsonRes(200, null); }
-    return jsonRes(200, {});
-  });
-  await account.sendCode('old@example.com');
-  assert.equal(prepareCalls, 0);
-  await assert.rejects(account.sendCode('new@example.com', '', { create: true }), /invite code/);
-  assert.equal(prepareCalls, 0);
-  await account.sendCode('new@example.com', 'ABCD-EFGH', { create: true });
-  assert.equal(prepareCalls, 1);
-
-  account._setFetch(async () => jsonRes(422, { code: 422, error_code: 'otp_disabled', msg: 'Signups not allowed for otp' }));
   await assert.rejects(account.sendCode('new@example.com'), /paused/);
+  assert.equal(bodies[0].create_user, true);
   account._setFetch(async () => jsonRes(429, { error_code: 'over_email_send_rate_limit', msg: 'rate limit' }));
   await assert.rejects(account.sendCode('new@example.com'), /Too many codes/);
-});
-
-test('invite helpers normalize codes and build the account link', () => {
-  assert.equal(account.normalizeInvite(''), '');
-  assert.equal(account.normalizeInvite('abcd efgh'), 'ABCD-EFGH');
-  assert.equal(account.inviteLink('abcd-efgh'), 'https://plenum.sh/account/?invite=ABCD-EFGH');
-  assert.throws(() => account.normalizeInvite('short'), /8-character/);
-  assert.throws(() => account.normalizeInvite('', { required: true }), /invite code/);
-});
-
-test('sign-in codes are 8 digits, and a 6-digit code still works during the cutover', () => {
-  assert.equal(account.OTP_LENGTH, 8);
-  assert.equal(account.OTP_TTL_S, 60);
-  assert.equal(account.normalizeCode('1234 5678'), '12345678');
-  assert.equal(account.normalizeCode('123456'), '123456');
-  assert.throws(() => account.normalizeCode('12345'), /code from the email/);
 });
 
 test('verifyCode saves user_id, maps active/offline states, and signOut uses scope=local', async () => {
@@ -119,7 +76,7 @@ test('verifyCode saves user_id, maps active/offline states, and signOut uses sco
   });
 
   await account.sendCode('A@Example.com ');
-  const s1 = await account.verifyCode('A@Example.com', '1234-5678');
+  const s1 = await account.verifyCode('A@Example.com', '123-456');
   assert.deepEqual(s1, { signedIn: true, userId: 'user-a', email: 'a@example.com', active: false });
 
   activeVal = true;
@@ -167,12 +124,32 @@ test('concurrent accessToken calls coalesce into one refresh request', async () 
     throw new Error(`unexpected ${url}`);
   });
 
-  await account.verifyCode('b@example.com', '87654321');
+  await account.verifyCode('b@example.com', '654321');
   nowExpired = true;
   refreshCalls = 0;
   const [t1, t2, t3] = await Promise.all([account.accessToken(), account.accessToken(), account.accessToken()]);
   assert.equal(refreshCalls, 1, 'refresh coalesced');
   assert.deepEqual([t1, t2, t3], ['fresh-tok', 'fresh-tok', 'fresh-tok']);
   await account.signOut();
+});
+test('upgradeUrl hands out a signed-in plenum.sh link, else the plain page', async () => {
+  account._setFetch(async () => { throw new Error('offline'); });
+  assert.equal(await account.upgradeUrl(), 'https://plenum.sh/account/'); // offline: the plain page
+  let reply = jsonRes(200, { url: 'https://plenum.sh/account/#handoff=abc&email=me%40example.com&intent=upgrade' });
+  const seen = [];
+  account._setFetch(async (url, init) => {
+    seen.push(url);
+    if (url.includes('/auth/v1/verify')) {
+      return jsonRes(200, { access_token: 'h.eyJzdWIiOiJ1MSJ9.s', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com' } });
+    }
+    return reply;
+  });
+  await account.verifyCode('me@example.com', '123456');
+  assert.match(await account.upgradeUrl(), /^https:\/\/plenum\.sh\/account\/#handoff=abc/);
+  assert.ok(seen.some((u) => u.endsWith('/functions/v1/web-handoff')));
+  reply = jsonRes(200, { url: 'https://evil.example/#handoff=abc' });
+  assert.equal(await account.upgradeUrl(), 'https://plenum.sh/account/');
+  reply = jsonRes(404, {});
+  assert.equal(await account.upgradeUrl(), 'https://plenum.sh/account/');
 });
 });

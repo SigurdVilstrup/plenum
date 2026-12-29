@@ -9,7 +9,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-agents-'));
 
 test('missing file gives defaults', () => {
   assert.deepEqual(getAgentSettings(tmp()), {
-    version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never', readSecrets: 'never', merge: 'never', mergeCommits: 'never',
+    version: 1, run: true, create: true, remove: 'allow', writeSetup: 'never', readSecrets: 'never',
   });
 });
 
@@ -35,18 +35,4 @@ test('set ignores unknown keys and invalid values', () => {
   const home = tmp();
   const s = setAgentSettings({ remove: 'ask', run: 0, nope: true }, home);
   assert.deepEqual(s, { ...defaultAgentSettings(), run: false });
-});
-
-test('merge defaults to never and accepts allow', () => {
-  const home = tmp();
-  assert.equal(getAgentSettings(home).merge, 'never');
-  assert.equal(setAgentSettings({ merge: 'allow' }, home).merge, 'allow');
-  assert.equal(getAgentSettings(home).merge, 'allow');
-});
-
-test('mergeCommits defaults to never and accepts allow', () => {
-  const home = tmp();
-  assert.equal(getAgentSettings(home).mergeCommits, 'never');
-  assert.equal(setAgentSettings({ mergeCommits: 'allow' }, home).mergeCommits, 'allow');
-  assert.equal(getAgentSettings(home).mergeCommits, 'allow');
 });

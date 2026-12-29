@@ -284,7 +284,6 @@ When the resources are valid, Start runs them instead of `run`. If the block is 
 | `lane.status` | Compact board summary (`detail: true` for commits, branches, and dirty files); with `resources`, each running lane lists its `resources` and `instances` lists who runs what; `usage: true` adds memory and CPU per lane: what Plenum started, other processes working in the lane folder (consoles, servers an agent ran), and Docker containers tied to the lane |
 | `lane.logs` | Tail a lane's run log |
 | `lane.remove` | Remove a lane |
-| `lane.finish` | Merge a lane into the team branch and remove it (off by default; squash only unless merge commits are allowed; never pushes) |
 | `shared.status` / `up` / `down` / `logs` | Inspect, start, stop, and read logs for `shared:` infrastructure |
 | `secrets.get` | Read `env.from` values (only when Expose secret values to agents is Allow and the key has Agents can read on) |
 | `manifest.reference` | Return the authoritative `.plenum/lane.yaml` schema and env contract |

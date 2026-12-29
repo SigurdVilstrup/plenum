@@ -31,9 +31,17 @@ test('forced start is refused whatever the settings, for any truthy force', () =
   assert.equal(refusal('lane.up', { lane: 1, force: false }, d), null);
 });
 
-test('lane.remove with force passes the gate; the MCP server never forces it itself', () => {
-  assert.equal(refusal('lane.remove', { lane: 1, force: true }, d), null);
-  assert.equal(refusal('lane.remove', { lane: 1, force: true }, { ...d, remove: 'never' }), 'Refused: removing lanes is turned off for agents.' + TAIL);
+const FORCE_REMOVE = "Refused: agents can't remove a lane with force, because that discards uncommitted work. Ask the user to remove this lane from the Plenum board.";
+
+test('forced remove is refused for any truthy force under defaults', () => {
+  for (const force of [true, 'true', 1]) {
+    assert.equal(refusal('lane.remove', { lane: 1, force }, d), FORCE_REMOVE);
+  }
+  assert.equal(refusal('lane.remove', { lane: 1, force: false }, d), null);
+});
+
+test('force message wins over the turned-off message', () => {
+  assert.equal(refusal('lane.remove', { lane: 1, force: true }, { ...d, remove: 'never' }), FORCE_REMOVE);
   assert.match(refusal('lane.up', { lane: 1, force: true }, { ...d, run: false }), /can't start a lane with force/);
 });
 
@@ -46,26 +54,4 @@ test('shared.up and shared.down are gated by settings.run', () => {
   assert.equal(refusal('lane.logs', {}, { ...d, run: false }), null);
   assert.equal(refusal('shared.logs', {}, { ...d, run: false }), null);
   assert.equal(refusal('manifest.reference', {}, { ...d, run: false }), null);
-});
-
-test('lane.finish refused when merge is never', () => {
-  assert.match(refusal('lane.finish', { lane: 1 }, { ...d, remove: 'allow' }), /merging lanes .*turned off/);
-});
-
-test('lane.finish refused when remove is never even if merge is allow', () => {
-  assert.match(refusal('lane.finish', { lane: 1 }, { ...d, merge: 'allow', remove: 'never' }), /removing lanes .*turned off/);
-});
-
-test('lane.finish allowed when both allow', () => {
-  assert.equal(refusal('lane.finish', { lane: 1 }, { ...d, merge: 'allow', remove: 'allow' }), null);
-});
-
-test('lane.finish merge mode is refused unless merge commits are allowed', () => {
-  const ok = { ...d, merge: 'allow', remove: 'allow' };
-  const msg = 'Refused: agents can only squash lanes. Keeping lane history (merge commits) is turned off for agents.' + TAIL;
-  assert.equal(refusal('lane.finish', { lane: 1, mode: 'merge' }, ok), msg);
-  assert.equal(refusal('lane.finish', { lane: 1, mode: 'merge' }, { ...ok, mergeCommits: undefined }), msg);
-  assert.equal(refusal('lane.finish', { lane: 1, mode: 'merge' }, { ...ok, mergeCommits: 'allow' }), null);
-  assert.equal(refusal('lane.finish', { lane: 1, mode: 'squash' }, ok), null);
-  assert.equal(refusal('lane.finish', { lane: 1 }, ok), null);
 });

@@ -187,9 +187,7 @@ export async function start() {
   return starting;
 }
 
-export async function sendCode(email, invite, opts) { await account.sendCode(email, invite, opts); }
-export async function createInvite() { return account.createInvite(); }
-export function inviteLink(code) { return account.inviteLink(code); }
+export async function sendCode(email) { await account.sendCode(email); }
 export async function verifyCode(email, code) {
   lifecycleSeq += 1;
   starting = null;
@@ -198,6 +196,8 @@ export async function verifyCode(email, code) {
   await free.forgetDevice(); // a fresh sign-in is a fresh device, even on a Mac removed earlier
   return start();
 }
+export const upgradeUrl = () => account.upgradeUrl();
+
 export async function signOut() {
   lifecycleSeq += 1;
   starting = null;

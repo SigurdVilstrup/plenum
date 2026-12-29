@@ -58,7 +58,6 @@ export function defaultPrefs() {
     resourcesBudgetBytes: null,
     showLaneResources: false,
     laneRunStrip: defaultLaneRunStrip(),
-    laneReminders: true,
   };
 }
 
@@ -101,7 +100,7 @@ const ENUMS = {
   cloneProtocol: ['https', 'ssh'],
 };
 const ABS_PATHS = ['editorPath', 'terminalPath', 'shellPath', 'cloneDefaultPath', 'lastCloneDir', 'diffToolPath', 'mergeToolPath'];
-const BOOLS = ['reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts', 'showLaneResources', 'laneReminders'];
+const BOOLS = ['reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts', 'showLaneResources'];
 
 export function getPrefs(userDataDir) {
   const raw = read(userDataDir);

@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { git, gitOk } from './run.mjs';
-import { toolName } from './commit-check.mjs';
 import { loadManifest, resourceSummary } from '../lane/manifest.mjs';
 import { laneStatus } from '../lane/status.mjs';
 import { baselineOwner, canonicalPath, getInstances, getProc, getLastTest, getResourceHints, getResourceNotices, getSelection, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
@@ -14,7 +13,6 @@ import { BASELINE_KEY, LEGACY_TEAM_BRANCH_KEY, TEAM_BRANCH_KEY, manifestPath } f
 import { probeOrigin, originSummaryFromUrl } from './remote-health.mjs';
 import { peekSquashConflict } from './conflict.mjs';
 import { autoPullInfo, configuredBranches, followInfo } from './follow.mjs';
-import { worktreeCreatedAt, ageHours } from './lane-age.mjs';
 
 /** SHA-256 of trimmed lowercase email for Gravatar (empty if no email). */
 export function emailAvatarHash(email) {
@@ -43,6 +41,29 @@ export function isLanePrepared(manifest, lanePath, isPrimary = false) {
     if (!fs.existsSync(dest)) return false;
   }
   return true;
+}
+
+const AGENT_TOOLS = [
+  ['claude', 'Claude'],
+  ['cursor', 'Cursor'],
+  ['copilot', 'Copilot'],
+  // Specific product names before vendor domains (openai.com would steal Codex).
+  ['codex', 'Codex'],
+  ['chatgpt', 'GPT'],
+  ['openai', 'OpenAI'],
+  ['anthropic', 'Anthropic'],
+  ['gemini', 'Gemini'],
+  ['muse', 'Muse'],
+  ['windsurf', 'Windsurf'],
+  ['cascade', 'Windsurf'],
+  ['devin', 'Devin'],
+  ['aider', 'Aider'],
+  ['gpt', 'GPT'],
+];
+
+function toolName(text) {
+  const hay = String(text || '').toLowerCase();
+  return AGENT_TOOLS.find(([k]) => hay.includes(k))?.[1] ?? null;
 }
 
 export function classifyAuthorship(name, email, body) {
@@ -141,7 +162,6 @@ export function resolveGitDirFs(worktreePath) {
 /** Resolve repo toplevel + porcelain worktrees (cheap allowlist for WIP file IPC). */
 export async function listWorktrees(repoPath) {
   const opened = path.resolve(repoPath);
-  if (!fs.existsSync(opened)) throw new Error(`Folder not found: ${opened}`);
   if (fs.existsSync(path.join(opened, '.git'))) {
     try {
       const realOpened = fs.realpathSync.native(opened);
@@ -538,7 +558,7 @@ async function hasBranchReflogWork(branch, cwd) {
   }
 }
 
-/** Squash and rebase merges are caught by isTreeLanded.
+/** ponytail: cherry misses rewritten squash; upgrade is host PR API.
  *  Empty cherry means "no unique commits" - that is both a fresh lane and a
  *  fully-merged one. Reflog must show real work before we call it merged. */
 async function isPatchMerged(branch, teamRef, cwd, { ahead = null } = {}) {
@@ -549,17 +569,6 @@ async function isPatchMerged(branch, teamRef, cwd, { ahead = null } = {}) {
     if (!lines.every((l) => l.startsWith('-'))) return false;
     if (lines.length > 0) return true;
     return hasBranchReflogWork(branch, cwd);
-  } catch {
-    return false;
-  }
-}
-
-/** True when merging the branch into teamRef would change nothing (squash, rebase or edited merges). */
-export async function isTreeLanded(branch, teamRef, cwd) {
-  try {
-    const out = await git(['merge-tree', '--write-tree', teamRef, branch], cwd);
-    const tree = (await git(['rev-parse', `${teamRef}^{tree}`], cwd)).trim();
-    return out.split(/\n/)[0].trim() === tree;
   } catch {
     return false;
   }
@@ -1211,15 +1220,11 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       const trustedAhead = batchedAb != null ? ahead : null;
       const merged = await isPatchMerged(branch, team, tree.path, { ahead: teamRef === team ? trustedAhead : null })
         || (teamRef !== team && await isPatchMerged(branch, teamRef, tree.path, { ahead: trustedAhead }));
-      const landed = merged || (ahead > 0
-        && (await isTreeLanded(branch, team, tree.path)
-          || (teamRef !== team && await isTreeLanded(branch, teamRef, tree.path))));
-      readiness = landed ? 'safe' : 'unmerged';
+      readiness = merged ? 'safe' : 'unmerged';
       readinessCache.set(branch, readiness);
     }
     const detached = !branch;
     const prepared = isLanePrepared(manifest, tree.path, index === 0);
-    const createdAt = index === 0 ? null : worktreeCreatedAt(tree.path);
     return {
       index,
       name: branch ?? '(detached)',
@@ -1243,8 +1248,6 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       tool: tip?.tool ?? null,
       authorName: tip?.name ?? '',
       head: tree.head,
-      createdAt: createdAt ? createdAt.toISOString() : null,
-      ageHours: ageHours(createdAt),
       testState: laneTestState(tree.path, tree.head, dirtyFiles),
       prepared,
       // Saved resource selection (null = owns everything), so a stopped lane's strip can show it.

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, screen, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, protocol, screen, shell } from 'electron';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'node:fs';
@@ -33,9 +33,6 @@ import * as supervisor from './lane/supervisor.mjs';
 import { sampleUsage } from './lane/usage.mjs';
 import { enrichPortConflicts, killListeners, normalizePorts } from './lane/port-kill.mjs';
 import * as terminal from './lane/terminal.mjs';
-import { planReminders, reminderKey, snooze } from './lane/reminders.mjs';
-import { loadReminderState, saveReminderState } from './lane/reminders-store.mjs';
-import { createReminderSweep, notificationFor, revealWindow } from './lane/reminder-sweep.mjs';
 import { doctor, acceptManifest, writeManifest, appendEnvFromKey, renameEnvFromKey, migrateResources } from './lane/doctor.mjs';
 import { getManifest } from './lane/manifest.mjs';
 import * as secrets from './lane/secrets.mjs';
@@ -58,7 +55,6 @@ import { env as brandEnv, runHome } from './paths.mjs';
 import { createUpdater } from './updates.mjs';
 import { ensureLauncher, ensureManPage, launcherPath, pathStatus, linkOnPath } from './agents/launcher.mjs';
 import { agentsHome, getAgentSettings, setAgentSettings } from './agents/settings.mjs';
-import * as approvals from './agents/approvals.mjs';
 import { listClients, previewAdd, addClient, removeClient } from './agents/clients.mjs';
 import { starPlenumRepo, hasStarredPlenumRepo } from './github-star.mjs';
 import {
@@ -197,10 +193,9 @@ function createWindow() {
       fs.writeFileSync(windowStatePath(), JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() }));
     } catch { /* next launch uses defaults */ }
   });
-  return win;
 }
 
-// plenum://signin?code=12345678 from the sign-in email (via plenum.sh/open). It only fills the sign-in
+// plenum://signin?code=123456 from the sign-in email (via plenum.sh/open). It only fills the sign-in
 // window while it waits for a code; the code is verified against the email typed there.
 // Packaged builds declare plenum:// in Info.plist and claim it at launch. Dev runs can't: every dev
 // Electron shares one bundle id, so macOS would hand the link to whichever Electron it finds first.
@@ -210,7 +205,7 @@ app.on('open-url', (e, url) => {
   try {
     const u = new URL(url);
     const code = u.searchParams.get('code') || '';
-    if (u.hostname !== 'signin' || !/^\d{6}(\d{2})?$/.test(code) || !win) return;
+    if (u.hostname !== 'signin' || !/^\d{6}$/.test(code) || !win) return;
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -300,11 +295,6 @@ app.whenReady().then(async () => {
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
   createWindow();
-  // Opening Plenum again shows the window, and opens a new one if it was closed (macOS keeps the app running).
-  app.on('second-instance', () => revealWindow({ win, createWindow, app, then() {} }));
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
   // Adopt what already runs (CLI, a previous session) and bring it in line with the recipe.
   // Projects restored from last session share slots with the CLI too.
   for (const t of tabs.listTabs().tabs) if (t.kind === 'project') rememberProject(t.root, t.repos);
@@ -355,16 +345,9 @@ app.whenReady().then(async () => {
   );
   cleanupTimer = setInterval(runCleanup, cleanupIntervalMs);
   cleanupTimer.unref();
-  setTimeout(() => { runReminderSweep(); setInterval(runReminderSweep, 15 * 60_000).unref(); }, 30_000).unref();
-  try {
-    unmarkAppRunning = approvals.markAppRunning();
-    approvals.prune();
-    try { fs.watch(approvals.approvalsDir(), { persistent: false }, scanRemoveRequests); } catch { /* the interval covers it */ }
-    setInterval(scanRemoveRequests, 3000).unref();
-    scanRemoveRequests();
-  } catch (err) {
-    console.error('agent requests not watched:', err);
-  }
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
 });
 
 app.on('window-all-closed', () => {
@@ -375,7 +358,6 @@ let quitCleanupDone = false;
 app.on('will-quit', (e) => {
   if (quitCleanupDone) return;
   quitCleanupDone = true;
-  unmarkAppRunning();
   updates?.stop();
   if (cleanupTimer) { clearInterval(cleanupTimer); cleanupTimer = null; }
   terminal.destroyAll();
@@ -398,75 +380,6 @@ function activePath() {
   const { tabs: list, activeId } = tabs.listTabs();
   return list.find((t) => t.id === activeId)?.path ?? null;
 }
-
-// Hours since a lane's worktree was created before it is flagged; PLENUM_REMINDER_AFTER_H shortens it for testing.
-const reminderAfterH = (() => {
-  const raw = process.env.PLENUM_REMINDER_AFTER_H;
-  const n = raw == null || raw.trim() === '' ? NaN : Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : 12;
-})();
-
-function showTabForRoot(root) {
-  const { tabs: list } = tabs.listTabs();
-  const tab = list.find((t) => t.path === root) || list.find((t) => t.repos?.includes(root));
-  if (!tab) return;
-  tabs.selectTab(tab.id);
-  if (tab.kind === 'project' && tab.path !== root) tabs.selectRepo(tab.id, root);
-}
-
-// Held until dismissed so the click handler survives garbage collection.
-const liveNotifications = new Set();
-
-function notifyOldLanes(lanes) {
-  if (!Notification.isSupported()) return;
-  const n = new Notification(notificationFor(lanes, reminderAfterH));
-  liveNotifications.add(n);
-  for (const ev of ['close', 'failed']) n.on(ev, () => liveNotifications.delete(n));
-  n.on('click', () => {
-    liveNotifications.delete(n);
-    try {
-      showTabForRoot(lanes[0].root);
-      revealWindow({
-        win,
-        createWindow,
-        app,
-        then: (w) => { try { w.webContents.send('lane.remind', { root: lanes[0].root, path: lanes[0].path }); } catch { /* window gone */ } },
-      });
-    } catch { /* tab or window closed meanwhile */ }
-  });
-  n.show();
-}
-
-const runReminderSweep = createReminderSweep({
-  enabled: () => getPrefs(prefsDir()).laneReminders !== false,
-  openRoots: () => tabs.openRoots(),
-  loadBoard,
-  loadState: () => loadReminderState(prefsDir()),
-  saveState: (s) => saveReminderState(prefsDir(), s),
-  notify: notifyOldLanes,
-  onSwept: (root) => sendRemindersChanged(root),
-  afterH: reminderAfterH,
-});
-
-function sendRemindersChanged(root) {
-  if (!win || win.isDestroyed()) return;
-  try { win.webContents.send('repo.changed', { root, reason: 'reminders' }); } catch { /* window gone */ }
-}
-
-ipcMain.handle('reminders.list', async (_e, rootArg) => {
-  const root = tabRoot(rootArg);
-  if (!root) throw new Error('No repository open.');
-  if (getPrefs(prefsDir()).laneReminders === false) return [];
-  const board = await loadBoard(root, { tier: 'local' });
-  return planReminders({ boards: [{ root, lanes: board.lanes || [], teamBranch: board.teamBranch }], state: loadReminderState(prefsDir()), now: Date.now(), afterH: reminderAfterH }).due;
-});
-ipcMain.handle('reminders.snooze', (_e, rootArg, lanePath, until) => {
-  const root = tabRoot(rootArg);
-  if (!root) throw new Error('No repository open.');
-  const key = reminderKey(root, lanePath);
-  saveReminderState(prefsDir(), snooze(loadReminderState(prefsDir()), key, Number(until)));
-  sendRemindersChanged(root);
-});
 
 ipcMain.handle('tabs.list', () => tabs.listTabs());
 ipcMain.handle('tabs.open', async (_e, repoPath) => {
@@ -562,127 +475,6 @@ ipcMain.handle('app.update.check', () => updates?.check('manual') || null);
 ipcMain.handle('app.update.download', () => updates?.download() || null);
 ipcMain.handle('app.update.install', () => updates?.install() || null);
 ipcMain.handle('app.update.act', () => updates?.act() || null);
-// Agents can ask the user to remove a lane that isn't safe to remove; the user decides in the Remove sheet.
-let unmarkAppRunning = () => {};
-const requestFirstSeen = new Map();
-const requestNotified = new Set();
-let requestSig = '';
-let scanningRequests = false;
-
-/** Pending requests that match a non-primary lane on an open board. Requests for lanes already gone are marked removed. */
-async function pendingRemoveRequests(onlyRoot) {
-  const now = Date.now();
-  const out = [];
-  const roots = new Map(tabs.openRoots().map((r) => [supervisor.canonicalPath(r), r]));
-  for (const r of approvals.list()) {
-    if (r.status !== 'pending') continue;
-    const first = requestFirstSeen.get(r.id) ?? now;
-    requestFirstSeen.set(r.id, first);
-    if (now - Math.min(first, r.createdAt) >= approvals.EXPIRY_MS) continue;
-    const root = roots.get(r.root);
-    if (!root || (onlyRoot && root !== onlyRoot)) continue;
-    const board = await loadBoard(root, { tier: 'local' }).catch(() => null);
-    if (!board) continue;
-    const lane = board.lanes.find((l) => supervisor.canonicalPath(l.path) === r.path);
-    if (!lane) { approvals.decide(r.id, 'removed'); continue; }
-    if (lane.isPrimary) continue;
-    out.push({ id: r.id, root, path: lane.path, branch: lane.branch, reason: approvals.sanitizeReason(r.reason), dirty: lane.dirty || 0, readiness: lane.readiness, running: Boolean(lane.running) });
-  }
-  return out;
-}
-
-const forRenderer = ({ id, root, path: p, branch, reason }) => ({ id, root, path: p, branch, reason });
-
-const quickRemovable = (req) => !req.dirty && !req.running;
-
-function showRemoveRequest(req) {
-  try {
-    showTabForRoot(req.root);
-    revealWindow({ win, createWindow, app, then: (w) => { try { w.webContents.send('agents.removeRequest', forRenderer(req)); } catch { /* window gone */ } } });
-  } catch { /* tab or window closed meanwhile */ }
-}
-
-/** Remove a clean, stopped lane straight from the notification, after checking it is still the lane that was shown. */
-async function removeFromNotification(req) {
-  await boardCoord.withMutation(req.root, async () => {
-    // A notification can outlive its request: act only while the request is still open.
-    const open = approvals.read(req.id);
-    if (!open || open.status !== 'pending' || Date.now() - open.createdAt >= approvals.EXPIRY_MS) return;
-    const board = await loadBoard(req.root, { tier: 'local' });
-    const lane = board.lanes.find((l) => l.path === req.path);
-    if (!lane) { approvals.decide(req.id, 'removed'); return; }
-    const same = lane.branch === req.branch && (!open.head || !lane.head || lane.head === open.head);
-    if (lane.isPrimary || !same || !quickRemovable({ dirty: lane.dirty, running: lane.running })) throw new Error('Lane changed.');
-    terminal.markStopping(req.root, lane.path);
-    await ops.removeLane(req.root, lane.index, { force: lane.readiness !== 'safe', expectPath: lane.path, cleanOnly: true });
-    approvals.decide(req.id, 'removed');
-    terminal.destroy(req.root, lane.path);
-    undo.rememberLane(req.root, lane);
-  });
-  try { win?.webContents.send('repo.changed', { root: req.root }); } catch { /* window gone */ }
-  scanRemoveRequests();
-}
-
-function notifyRemoveRequest(req) {
-  if (!Notification.isSupported()) return;
-  const files = req.dirty === 1 ? '1 uncommitted file' : req.dirty ? `${req.dirty} uncommitted files` : '';
-  const risks = [files, req.readiness === 'unmerged' ? 'not merged into the team branch' : ''].filter(Boolean).join(', ');
-  const actions = quickRemovable(req) ? [{ type: 'button', text: 'Remove' }, { type: 'button', text: 'Decline' }] : [{ type: 'button', text: 'Decline' }];
-  const n = new Notification({
-    title: `An agent asks to remove ${approvals.sanitizeReason(req.branch) || 'a lane'}`,
-    body: [path.basename(req.root), risks, req.reason ? `Agent says: “${req.reason}”` : ''].filter(Boolean).join(' · '),
-    // Remove from the notification only when nothing uncommitted would go with the folder; otherwise review in the sheet.
-    actions,
-  });
-  n.on('action', (_e, index) => {
-    liveNotifications.delete(n);
-    const action = actions[index]?.text;
-    if (action === 'Decline') { approvals.decide(req.id, 'dismissed'); scanRemoveRequests(); }
-    if (action === 'Remove') removeFromNotification(req).catch(() => showRemoveRequest(req));
-  });
-  liveNotifications.add(n);
-  for (const ev of ['close', 'failed']) n.on(ev, () => liveNotifications.delete(n));
-  n.on('click', () => {
-    liveNotifications.delete(n);
-    showRemoveRequest(req);
-  });
-  n.show();
-}
-
-async function scanRemoveRequests() {
-  if (scanningRequests) return;
-  scanningRequests = true;
-  try {
-    approvals.prune();
-    const reqs = await pendingRemoveRequests();
-    for (const r of reqs) {
-      if (requestNotified.has(r.id)) continue;
-      requestNotified.add(r.id);
-      notifyRemoveRequest(r);
-    }
-    const sig = reqs.map((r) => r.id).sort().join(',');
-    if (sig !== requestSig) {
-      requestSig = sig;
-      for (const root of tabs.openRoots()) {
-        try { win?.webContents.send('repo.changed', { root, reason: 'agent-requests' }); } catch { /* window gone */ }
-      }
-    }
-  } catch { /* retried on the next tick */ } finally {
-    scanningRequests = false;
-  }
-}
-
-ipcMain.handle('agents.requests', async (_e, rootArg) => {
-  const root = tabRoot(rootArg);
-  return root ? (await pendingRemoveRequests(root)).map(forRenderer) : [];
-});
-ipcMain.handle('agents.decide', (_e, id, outcome) => {
-  if (!approvals.validId(id) || (outcome !== 'removed' && outcome !== 'dismissed')) throw new Error('Invalid request.');
-  approvals.decide(id, outcome);
-  scanRemoveRequests();
-  return true;
-});
-
 ipcMain.handle('agents.get', () => ({ settings: getAgentSettings(), launcher: { path: launcherPath(), ...pathStatus() }, clients: listClients() }));
 ipcMain.handle('agents.setSettings', (_e, partial) => setAgentSettings(partial));
 ipcMain.handle('agents.preview', (_e, id) => previewAdd(id));
@@ -1258,11 +1050,11 @@ ipcMain.handle('secrets.remove', async (_e, payload) => {
 });
 ipcMain.handle('team.status', () => team.status());
 ipcMain.handle('team.start', () => team.start());
-ipcMain.handle('team.sendCode', (_e, payload) => team.sendCode(payload?.email ?? payload, payload?.invite, { create: Boolean(payload?.create) }));
-ipcMain.handle('team.createInvite', () => team.createInvite());
-ipcMain.handle('team.inviteLink', (_e, code) => team.inviteLink(code));
+ipcMain.handle('team.sendCode', (_e, email) => team.sendCode(email));
 ipcMain.handle('team.verifyCode', (_e, payload) => team.verifyCode(payload?.email, payload?.code));
 ipcMain.handle('team.signOut', () => team.signOut());
+// Opened here so the sign-in link never passes through the renderer.
+ipcMain.handle('team.openUpgrade', async () => { await shell.openExternal(await team.upgradeUrl()); });
 ipcMain.handle('team.call', (_e, payload) => team.call(payload?.method, payload?.args));
 ipcMain.handle('team.devices', () => team.devices());
 ipcMain.handle('team.removeDevice', (_e, id) => team.removeDevice(id));
