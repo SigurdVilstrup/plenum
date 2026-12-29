@@ -11203,16 +11203,16 @@ const SETTINGS_PAGES = {
       <div class="list">
         ${settingsRow('warning-circle', 'Force push', '', 'Used after a rejected push and from Force push', optionGroup('forcePushMode', [['lease', 'With lease'], ['force', 'Force']], p.forcePushMode === 'force' ? 'force' : 'lease', { label: 'Force push' }), 'With lease rewrites origin but refuses if someone else moved it. Force overwrites origin even if it moved.')}
       </div>
-      <div class="group-head">Lane run strip<small>Start stays on the strip. Off moves actions into ⋯. Frontend links and Data mode only hide.</small></div>
+      <div class="group-head">Lane run strip<small>Start stays on the strip. Off moves an action into the ⋯ menu. Frontend links and Data mode only hide.</small></div>
       <div class="list col-pref-list">
         ${settingsRow('play', 'Start / Stop', '', 'Always on the strip', '<span class="hint">Always</span>', 'Primary run control — not hideable.')}
         ${normalizeLaneRunStrip(p.laneRunStrip).map((c) => {
           const meta = LANE_RUN_STRIP_META[c.id] || { label: c.id, icon: 'list', tip: '' };
-          const offDetail = (c.id === 'dataMode' || c.id === 'frontendLinks') ? 'Hidden' : 'In ⋯';
+          const offDetail = (c.id === 'dataMode' || c.id === 'frontendLinks') ? 'Hidden' : 'In the ⋯ menu';
           const sw = `<button class="switch${c.on ? ' on' : ''}" type="button" role="switch" aria-checked="${c.on}" aria-label="Show ${esc(meta.label)} on the run strip" data-lane-run-strip="${c.id}"></button>`;
           return settingsRow(meta.icon, meta.label, '', c.on ? 'On the strip' : offDetail, sw, meta.tip);
         }).join('')}
-        ${settingsRow('arrow-counter-clockwise', 'Default strip', '', 'Start · Test · Services · ⋯', '<button class="btn" type="button" data-lane-run-strip-reset>Reset</button>', 'Restores Test and Services on the strip; Terminal, Resources, and Finish in ⋯.')}
+        ${settingsRow('arrow-counter-clockwise', 'Default strip', '', 'Start, Test, Services; the rest in the ⋯ menu', '<button class="btn" type="button" data-lane-run-strip-reset>Reset</button>', 'Restores Test and Services on the strip; Terminal, Resources, and Finish in ⋯.')}
       </div>
       <div class="group-head">Tabs</div>
       <div class="list">
