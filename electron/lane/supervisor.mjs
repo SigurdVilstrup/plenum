@@ -2378,10 +2378,11 @@ export function laneLogSources(root, laneOrPath) {
 }
 
 /**
- * Stop the Plenum-started baseline. Lanes that use it (`dependentsOf`) are stopped first, so none is
+ * Stop the shared baseline. Lanes that use it (`dependentsOf`) are stopped first, so none is
  * left running against a backend that is gone; Protected, shared infra and other lanes stay.
- * Only rows Plenum started (`startedBy: 'plenum'`, not external) are stopped; with none →
- * `{ refused: 'not-plenum' }` before any lane is touched.
+ * Plenum stops rows it started or you started (app, CLI or MCP); one that was already running
+ * outside Plenum (external) is left alone. With nothing to stop → `{ refused: 'not-plenum' }`
+ * before any lane is touched.
  * `lanes` = the lane paths the user confirmed; any other dependent → `{ confirm: [...] }`, nothing stops.
  * Dependents are checked again after the lanes stop: a lane that started meanwhile → `{ confirm }`
  * with the new list, the baseline left running.
@@ -2389,15 +2390,85 @@ export function laneLogSources(root, laneOrPath) {
 export async function stopBaseline(root, { lanes = [] } = {}) {
   const top = absRoot(root);
   const base = canonicalPath(baselineOwner(top));
+  return stopWithDependents(top, {
+    lanes,
+    reason: 'baseline-stop',
+    pick: (data) => Object.entries(data.instances)
+      .filter(([k, r]) => instanceOwnerOf(k) === base && !r.external)
+      .map(([k]) => k),
+  });
+}
+
+/**
+ * Stop Infrastructure and everything that runs on it: the lanes using it (Protected included),
+ * then the shared baseline and any other instance that needs it, then the infra itself.
+ * - Top-level `shared:` → every running lane and instance depends on it; `sharedDown` runs last.
+ * - `shared: true` resources → their instances plus whatever needs them, directly or not.
+ * Same confirm contract as `stopBaseline`. External rows stay: with nothing Plenum may stop →
+ * `{ refused: 'external' }`.
+ */
+export async function stopInfra(root, { lanes = [] } = {}) {
+  const top = absRoot(root);
+  const manifest = loadManifestSync(top);
+  const legacy = Boolean(sharedConfig(manifest));
+  const base = canonicalPath(baselineOwner(top));
+  const pick = (data) => {
+    const live = Object.entries(data.instances).filter(([, r]) => !r.external);
+    if (legacy) return live.map(([k]) => k);
+    const keys = new Set(live.filter(([k, r]) => r.shared && instanceOwnerOf(k) !== base).map(([k]) => k));
+    for (let grew = keys.size > 0; grew;) {
+      grew = false;
+      for (const [k, r] of live) {
+        if (!keys.has(k) && Object.values(r.needs ?? {}).some((n) => keys.has(n?.key))) { keys.add(k); grew = true; }
+      }
+    }
+    return [...keys];
+  };
+  const runningLanes = legacy ? () => parseWorktreePathsSync(top).filter((p) => getProc(top, p)?.running) : null;
+  const res = await stopWithDependents(top, { lanes, reason: 'infra-stop', pick, runningLanes, refused: legacy ? null : 'external' });
+  if (legacy && !res.confirm && !res.refused) await sharedDown(top);
+  return res;
+}
+
+/**
+ * Start a recipe's `shared: true` resources (Infrastructure) without a lane, in need order, each
+ * waited to ready. Marked started by you, so idle cleanup leaves them running. A top-level
+ * `shared:` starts through `sharedUp` instead. Returns `{ started }` or `{ resource, key, error }`.
+ */
+export async function startInfra(root) {
+  const top = canonicalPath(absRoot(root));
+  const manifest = loadManifestSync(top);
+  if (!usesResources(manifest)) throw new Error('.plenum/lane.yaml declares no shared resources.');
+  const secrets = await resolveManifestSecrets(top, manifest);
+  await waitForIdleReconcile(top);
+  // Protected owning everything plans every shared instance with no baseline in between.
+  const desired = planFrom(top, manifest, readReg(top), { path: top, slot: 0, owned: null });
+  const started = [];
+  for (const step of diffState(desired, getInstances(top))) {
+    const inst = desired.instances[step.key];
+    if (step.op !== 'start' || !inst?.shared) continue;
+    const s = await startInstance(top, instanceSpec(manifest, inst, 'user', secrets), { wait: true });
+    if (s && s.state !== 'ready') return { resource: inst.resource, key: inst.key, error: s.error || `${inst.resource} did not become ready` };
+    started.push(inst.key);
+  }
+  notifyStatus(top, 'instance');
+  return { started };
+}
+
+/**
+ * Stop `pick(data)` instance keys after the active lanes that depend on them (planner `uses`, plus
+ * `runningLanes()` when given). Lanes stop first, Protected last; instances stop dependents first.
+ */
+async function stopWithDependents(top, { lanes, reason, pick, runningLanes = null, refused = 'not-plenum' }) {
   const manifest = loadManifestSync(top);
   const confirmed = new Set(lanes.map((l) => canonicalPath(l)));
   const state = () => {
     const data = readReg(top);
-    const keys = Object.entries(data.instances)
-      .filter(([k, r]) => instanceOwnerOf(k) === base && r.startedBy === 'plenum' && !r.external)
-      .map(([k]) => k).sort();
+    const keys = pick(data).sort();
     const desired = usesResources(manifest) ? planFrom(top, manifest, data) : { uses: {} };
-    return { keys, dependents: [...new Set(keys.flatMap((k) => dependentsOf(desired, k)))].sort() };
+    const deps = new Set(keys.flatMap((k) => dependentsOf(desired, k)));
+    if (runningLanes) for (const p of runningLanes()) deps.add(p);
+    return { keys, dependents: [...deps].sort() };
   };
   // Drain in-flight reconcile/cleanup before reading dependents, then run `down` outside
   // `reconcileChains` so `down(Protected)` -> `reconcile` never deadlocks on our own promise.
@@ -2406,24 +2477,28 @@ export async function stopBaseline(root, { lanes = [] } = {}) {
     if (liveReconcile(readReg(top).reconcile)) await waitForRemoteReconcile(top);
   }
   const first = state();
-  if (!first.keys.length) return { refused: 'not-plenum' };
+  if (refused && !first.keys.length) return { refused };
   if (first.dependents.some((l) => !confirmed.has(l))) return { confirm: first.dependents };
-  for (const l of first.dependents) await down(top, l);
+  const prot = canonicalPath(top);
+  // Protected last: by then nothing borrows from it, so its stop has no lanes to move.
+  for (const l of [...first.dependents.filter((p) => p !== prot), ...first.dependents.filter((p) => p === prot)]) {
+    await down(top, l, { confirm: true });
+  }
 
   const prev = reconcileChains.get(top) ?? Promise.resolve();
   const run = prev.catch(() => {}).then(async () => {
     // Hold the repo's reconcile claim from the re-check through the stops: a CLI/MCP `up` in
-    // another process cannot bind a lane to this baseline in between.
+    // another process cannot bind a lane to these instances in between.
     const id = crypto.randomUUID();
-    await claimReconcile(top, id, 'baseline-stop');
+    await claimReconcile(top, id, reason);
     const beat = setInterval(() => { saveReconcile(top, id, 'beat').catch(() => {}); }, reconcileHeartbeatMs());
     beat.unref?.();
     try {
       const again = state();
       if (again.dependents.length) return { confirm: again.dependents, lanes: first.dependents };
       const stopped = [];
-      for (const k of again.keys) {
-        const r = await stopInstance(top, k);
+      for (const k of reverseDepOrder(again.keys, readReg(top).instances)) {
+        const r = await stopInstance(top, k, { user: true });
         if (r?.removed) stopped.push(k);
       }
       return { lanes: first.dependents, stopped };
@@ -3660,10 +3735,11 @@ async function killInstance(root, key, row) {
 }
 
 /**
- * Stop a Plenum-started instance. `startedBy: 'user'` → `{ refused: 'user-started' }`;
- * an external (adopted) instance is only forgotten → `{ removed: true, external: true }`.
+ * Stop a Plenum-started instance. `startedBy: 'user'` → `{ refused: 'user-started' }` unless
+ * `user: true` (the user asked for it); an external (adopted) instance is only forgotten →
+ * `{ removed: true, external: true }`.
  */
-export async function stopInstance(top, key) {
+export async function stopInstance(top, key, { user = false } = {}) {
   const root = absRoot(top);
   const k = normInstanceKey(String(key));
   let row = null;
@@ -3678,7 +3754,7 @@ export async function stopInstance(top, key) {
       outcome = { removed: true, external: true };
       return;
     }
-    if (cur.startedBy === 'user') { outcome = { refused: 'user-started' }; return; }
+    if (cur.startedBy === 'user' && !user) { outcome = { refused: 'user-started' }; return; }
     row = cur;
   });
   if (outcome?.external) {

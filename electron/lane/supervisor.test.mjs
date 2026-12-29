@@ -653,6 +653,15 @@ test('supervised shared runs long-lived in primary with clean env, waits for rea
     await supervisor.down(root, 1);
     assert.equal((await supervisor.sharedStatus(root)).running, true);
     assert.equal(supervisor.getProc(root, 2)?.running, true);
+
+    // Stopping infrastructure asks for the lanes still on it, then stops them before shared.
+    const lane2 = supervisor.getProc(root, 2).worktreePath;
+    assert.deepEqual(await supervisor.stopInfra(root, { lanes: [] }), { confirm: [supervisor.canonicalPath(lane2)] });
+    assert.equal((await supervisor.sharedStatus(root)).running, true, 'nothing stopped without confirmation');
+    const done = await supervisor.stopInfra(root, { lanes: [lane2] });
+    assert.deepEqual(done.lanes, [supervisor.canonicalPath(lane2)]);
+    assert.equal(supervisor.getProc(root, 2)?.running ?? false, false, 'lane stopped');
+    assert.equal((await supervisor.sharedStatus(root)).running, false, 'shared stopped');
   } finally {
     for (const k of ['PLENUM_LANE', 'PLENUM_OFFSET', 'APP_ONLY']) delete process.env[k];
     await supervisor.down(root, 1).catch(() => {});

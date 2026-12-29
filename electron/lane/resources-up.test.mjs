@@ -670,22 +670,123 @@ test('stopBaseline holds the repo reconcile claim while it stops the baseline, s
   }
 });
 
-test('stopBaseline refuses a baseline Plenum did not start (user or adopted): no lane is stopped', async () => {
+test('stopBaseline refuses a baseline that was already running outside Plenum: no lane is stopped', async () => {
   const f = await fixture();
   try {
     const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
     const bslot = reg(f).slots[supervisor.baselineOwner(f.root)];
     const baseKey = supervisor.instanceKey(supervisor.baselineOwner(f.root), 'backend');
-    for (const mark of [{ startedBy: 'user' }, { startedBy: 'user', external: true }]) {
-      const data = reg(f);
-      Object.assign(data.instances[baseKey], mark);
-      fs.writeFileSync(supervisor.registryPathFor(f.root), JSON.stringify(data));
-      const res = await supervisor.stopBaseline(f.root, { lanes: [f.lanes.a] });
-      assert.deepEqual(res, { refused: 'not-plenum' }, JSON.stringify(mark));
-      assert.equal(await isPortFree(f.port('api', bslot)), false, 'baseline keeps running');
-      assert.equal(await isPortFree(f.port('web', a.portSlot)), false, 'lane not stopped');
-      assert.ok(supervisor.getInstances(f.root)[baseKey], 'row kept');
+    const data = reg(f);
+    Object.assign(data.instances[baseKey], { startedBy: 'user', external: true });
+    fs.writeFileSync(supervisor.registryPathFor(f.root), JSON.stringify(data));
+    const res = await supervisor.stopBaseline(f.root, { lanes: [f.lanes.a] });
+    assert.deepEqual(res, { refused: 'not-plenum' });
+    assert.equal(await isPortFree(f.port('api', bslot)), false, 'baseline keeps running');
+    assert.equal(await isPortFree(f.port('web', a.portSlot)), false, 'lane not stopped');
+    assert.ok(supervisor.getInstances(f.root)[baseKey], 'row kept');
+  } finally {
+    await cleanup(f);
+  }
+});
+
+test('stopBaseline stops a baseline you started, after its lanes', async () => {
+  const f = await fixture();
+  try {
+    const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
+    const bslot = reg(f).slots[supervisor.baselineOwner(f.root)];
+    const baseKey = supervisor.instanceKey(supervisor.baselineOwner(f.root), 'backend');
+    const data = reg(f);
+    data.instances[baseKey].startedBy = 'user';
+    fs.writeFileSync(supervisor.registryPathFor(f.root), JSON.stringify(data));
+    const res = await supervisor.stopBaseline(f.root, { lanes: [f.lanes.a] });
+    assert.deepEqual(res, { lanes: [f.lanes.a], stopped: [baseKey] });
+    assert.equal(await isPortFree(f.port('api', bslot)), true, 'baseline stopped');
+    assert.equal(await isPortFree(f.port('web', a.portSlot)), true, 'lane stopped first');
+  } finally {
+    await cleanup(f);
+  }
+});
+
+test('stopInfra: asks for every lane on it (Protected included), then stops lanes, the baseline and the infra in that order', async () => {
+  const f = await fixture();
+  try {
+    await supervisor.up(f.root, f.root, { wait: true });
+    const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
+    const b = await supervisor.up(f.root, f.lanes.b, { wait: true });
+    const bslot = reg(f).slots[supervisor.baselineOwner(f.root)];
+    const infraKey = supervisor.instanceKey(f.root, 'infra');
+    const baseKey = supervisor.instanceKey(supervisor.baselineOwner(f.root), 'backend');
+    const dbPid = (await get(f.port('db', 0))).pid;
+
+    const ask = await supervisor.stopInfra(f.root, { lanes: [f.lanes.a] });
+    assert.deepEqual(ask, { confirm: [f.root, f.lanes.a, f.lanes.b].sort() });
+    assert.equal((await get(f.port('db', 0))).pid, dbPid, 'nothing stopped without confirmation');
+
+    const webPids = [f.root, f.lanes.a, f.lanes.b].map((l) => supervisor.getInstances(f.root)[supervisor.instanceKey(l, 'web')].pid);
+    const basePid = supervisor.getInstances(f.root)[baseKey].pid;
+    const seen = [];
+    supervisor.setStatusListener(() => seen.push({ db: alive(dbPid), base: alive(basePid), webs: webPids.some(alive) }));
+    let done;
+    try {
+      done = await supervisor.stopInfra(f.root, { lanes: [f.root, f.lanes.a, f.lanes.b] });
+    } finally {
+      supervisor.setStatusListener(null);
     }
+    assert.equal(seen.filter((x) => !x.db && (x.base || x.webs)).length, 0, `nothing runs without infra: ${JSON.stringify(seen)}`);
+    assert.equal(seen.filter((x) => !x.base && x.webs).length, 0, `no lane web without its baseline: ${JSON.stringify(seen)}`);
+    assert.deepEqual(done.lanes, [f.root, f.lanes.a, f.lanes.b].sort());
+    assert.deepEqual(done.stopped, [baseKey, infraKey]);
+    for (const port of [f.port('db', 0), f.port('api', 0), f.port('api', bslot), f.port('web', a.portSlot), f.port('web', b.portSlot)]) {
+      assert.equal(await isPortFree(port), true, `port ${port} free`);
+    }
+    assert.deepEqual(supervisor.getInstances(f.root), {});
+
+    // Starting a lane again starts infra first.
+    const again = await supervisor.up(f.root, f.lanes.b, { wait: true });
+    assert.equal(again.state, 'ready', again.error);
+    assert.equal(await isPortFree(f.port('db', 0)), false, 'infra back');
+  } finally {
+    await cleanup(f);
+  }
+});
+
+test('stopInfra leaves infra that was already running outside Plenum alone', async () => {
+  const f = await fixture();
+  try {
+    await supervisor.up(f.root, f.lanes.b, { wait: true });
+    await supervisor.down(f.root, f.lanes.b);
+    const infraKey = supervisor.instanceKey(f.root, 'infra');
+    const data = reg(f);
+    Object.assign(data.instances[infraKey], { startedBy: 'user', external: true });
+    fs.writeFileSync(supervisor.registryPathFor(f.root), JSON.stringify(data));
+    assert.deepEqual(await supervisor.stopInfra(f.root, { lanes: [] }), { refused: 'external' });
+    assert.equal(await isPortFree(f.port('db', 0)), false);
+  } finally {
+    await cleanup(f);
+  }
+});
+
+test('startInfra starts only the shared resources, marked started by you, and idle cleanup keeps them', async () => {
+  const f = await fixture();
+  try {
+    const res = await supervisor.startInfra(f.root);
+    const infraKey = supervisor.instanceKey(f.root, 'infra');
+    assert.deepEqual(res, { started: [infraKey] });
+    const rows = supervisor.getInstances(f.root);
+    assert.deepEqual(Object.keys(rows), [infraKey]);
+    assert.equal(rows[infraKey].startedBy, 'user');
+    assert.equal(await isPortFree(f.port('db', 0)), false);
+    const prev = process.env.PLENUM_IDLE_GRACE_MS;
+    process.env.PLENUM_IDLE_GRACE_MS = '0';
+    try {
+      await supervisor.cleanupTick(f.root);
+      await sleep(20);
+      await supervisor.cleanupTick(f.root);
+    } finally {
+      if (prev == null) delete process.env.PLENUM_IDLE_GRACE_MS; else process.env.PLENUM_IDLE_GRACE_MS = prev;
+    }
+    assert.ok(supervisor.getInstances(f.root)[infraKey], 'infra you started stays up');
+    assert.deepEqual(await supervisor.startInfra(f.root), { started: [] }, 'already running: nothing to start');
   } finally {
     await cleanup(f);
   }

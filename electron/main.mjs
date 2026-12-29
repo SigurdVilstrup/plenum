@@ -1596,20 +1596,35 @@ ipcMain.handle('lane.instanceLogs', (_e, ...args) => withRoot(async (root, idx, 
   if (!src?.some((s) => s.key === key)) return null;
   return supervisor.readLogs(root, key);
 }, ...args));
+/** Lane paths → `{ path, name }` for a confirm sheet, matched on canonical paths (/var vs /private/var). */
+async function laneNames(root, paths) {
+  const { trees } = await listWorktrees(root);
+  const branchOf = new Map(trees.map((t) => [supervisor.canonicalPath(t.path), t.branch]));
+  return paths.map((p) => ({ path: p, name: branchOf.get(p) || path.basename(p) }));
+}
 ipcMain.handle('baseline.stop', (_e, ...args) => withRoot(async (root, opts) => {
   const lanes = Array.isArray(opts?.lanes) ? opts.lanes.map(String) : [];
   const res = await supervisor.stopBaseline(root, { lanes });
   if (res.refused) return { refused: res.refused };
-  if (res.confirm) {
-    // Names for the sheet, matched on canonical paths (a symlinked /var vs /private/var still finds the branch).
-    const { trees } = await listWorktrees(root);
-    const branchOf = new Map(trees.map((t) => [supervisor.canonicalPath(t.path), t.branch]));
-    return {
-      confirm: res.confirm.map((p) => ({ path: p, name: branchOf.get(p) || path.basename(p) })),
-      stoppedLanes: res.lanes ?? [],
-    };
-  }
+  if (res.confirm) return { confirm: await laneNames(root, res.confirm), stoppedLanes: res.lanes ?? [] };
   return { ...(await boardCoord.load(root, { tier: 'light' })), stoppedLanes: res.lanes };
+}, ...args));
+ipcMain.handle('infra.stop', (_e, ...args) => withRoot(async (root, opts) => {
+  const lanes = Array.isArray(opts?.lanes) ? opts.lanes.map(String) : [];
+  const res = await supervisor.stopInfra(root, { lanes });
+  if (res.refused) return { refused: res.refused };
+  if (res.confirm) return { confirm: await laneNames(root, res.confirm), stoppedLanes: res.lanes ?? [] };
+  return { ...(await boardCoord.load(root, { tier: 'light' })), stoppedLanes: res.lanes };
+}, ...args));
+ipcMain.handle('infra.start', (_e, ...args) => withRoot(async (root) => {
+  try {
+    const res = await supervisor.startInfra(root);
+    if (res.error) return { sharedError: true, message: `${res.resource} failed to start: ${res.error}` };
+    return boardCoord.load(root, { tier: 'light' });
+  } catch (e) {
+    if (e.code === 'SECRETS_MISSING') return { missingSecrets: e.missingKeys ?? [], message: e.message || String(e) };
+    throw e;
+  }
 }, ...args));
 ipcMain.handle('lane.applyMigrations', (_e, ...args) => withRoot(async (root, idx) => {
   await supervisor.applyLaneMigrations(root, idx);

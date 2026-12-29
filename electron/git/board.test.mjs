@@ -360,7 +360,7 @@ test('loadBoard: resources recipe carries the resource tree and a stopped lane\'
 
     const board = await loadBoard(root, { tier: 'light' });
     assert.deepEqual(board.resourceTree, {
-      infra: { resources: ['infra'], state: 'stopped' },
+      infra: { resources: ['infra'], state: 'stopped', external: false },
       protected: { index: 0, sharing: false, lanes: [] },
       baseline: null,
       lanes: [1],

@@ -29,7 +29,7 @@ test('legacy recipe (no resources) and invalid resources → null', () => {
 test('nothing running: the tree still has its shape, every lane plain under Infrastructure', () => {
   const t = tree({ lanes: [lane(0), lane(1), lane(2)], instances: {} });
   assert.deepEqual(t, {
-    infra: { resources: ['infra'], state: 'stopped' },
+    infra: { resources: ['infra'], state: 'stopped', external: false },
     protected: { index: 0, sharing: false, lanes: [] },
     baseline: null,
     lanes: [1, 2],
@@ -43,11 +43,18 @@ test('isolated Protected with a baseline: web-only lanes nest under the Plenum-s
     instances: Object.fromEntries([row(TOP, 'infra', { shared: true }), row(TOP, 'backend', { startedBy: 'user' }), row(BASE, 'backend')]),
   });
   assert.deepEqual(t, {
-    infra: { resources: ['infra'], state: 'running' },
+    infra: { resources: ['infra'], state: 'running', external: false },
     protected: { index: 0, sharing: false, lanes: [] },
     baseline: { resources: ['backend'], state: 'running', startedBy: 'plenum', lanes: [1, 2] },
     lanes: [3, 4],
   });
+});
+
+test('Infrastructure reads external only when every infra row was already running outside Plenum', () => {
+  const ext = tree({ lanes: [lane(0)], instances: Object.fromEntries([row(TOP, 'infra', { shared: true, external: true })]) });
+  assert.equal(ext.infra.external, true);
+  const own = tree({ lanes: [lane(0)], instances: Object.fromEntries([row(TOP, 'infra', { shared: true, startedBy: 'user' })]) });
+  assert.equal(own.infra.external, false);
 });
 
 test('sharing on with Protected running: borrowers nest under Protected, no baseline', () => {

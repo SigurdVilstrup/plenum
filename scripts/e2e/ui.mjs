@@ -27,7 +27,7 @@ function playwright() {
  * Launch Plenum on `repo` and connect over CDP.
  * @returns {Promise<{ page, browser, pid, click, eval, screenshot, stop }>}
  */
-export async function launchUi({ repo = REPO, build = true, theme = 'dark' } = {}) {
+export async function launchUi({ repo = REPO, build = true, theme = 'dark', prefs = {} } = {}) {
   // Something else already on the CDP port would be driven (and its pid is not ours to stop): refuse.
   const taken = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`, { signal: AbortSignal.timeout(1000) }).then(() => true, () => false);
   if (taken || !(await isPortFree(CDP_PORT))) throw new Error(`CDP port ${CDP_PORT} is already in use; quit whatever holds it first`);
@@ -38,7 +38,7 @@ export async function launchUi({ repo = REPO, build = true, theme = 'dark' } = {
   }
   fs.rmSync(USER_DATA, { recursive: true, force: true });
   fs.mkdirSync(USER_DATA, { recursive: true });
-  fs.writeFileSync(path.join(USER_DATA, 'prefs.json'), JSON.stringify({ version: 3, theme, tourDone: true }, null, 2));
+  fs.writeFileSync(path.join(USER_DATA, 'prefs.json'), JSON.stringify({ version: 3, theme, tourDone: true, ...prefs }, null, 2));
 
   const electron = createRequire(path.join(REPO_ROOT, 'package.json'))('electron'); // path to the binary
   const log = fs.openSync(path.join(E2E, 'ui.log'), 'w');

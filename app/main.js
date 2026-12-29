@@ -1695,7 +1695,7 @@ function endOp(tabId, act) {
 }
 
 /** These acts also busy the action button itself (spinner). Strip still shows for all board ops. */
-const INLINE_BUSY_ACTS = new Set(['shared.up', 'shared.down', 'shared.restart', 'up', 'down', 'test', 'stash', 'stashPop', 'stashApply', 'stashDrop', 'stashClear', 'commit', 'stage', 'unstage', 'pull', 'push', 'forcePush']);
+const INLINE_BUSY_ACTS = new Set(['shared.up', 'shared.down', 'shared.restart', 'infra.up', 'infra.down', 'baseline.down', 'up', 'down', 'test', 'stash', 'stashPop', 'stashApply', 'stashDrop', 'stashClear', 'commit', 'stage', 'unstage', 'pull', 'push', 'forcePush']);
 
 function ensureOpStrip(host) {
   let clip = document.getElementById('op-strip-clip');
@@ -3249,7 +3249,7 @@ function runStateTitle(rs) {
 
 /** Infra holds the panel strip only while the user stays on the lane they targeted it from. */
 function infraTargeted(b = state.board) {
-  return Boolean(b?.shared?.configured) && state.infraFor === `${b.root}#${state.selectedLane}`;
+  return Boolean(b?.shared?.configured || b?.resourceTree?.infra) && state.infraFor === `${b.root}#${state.selectedLane}`;
 }
 
 function targetInfra() {
@@ -3274,18 +3274,29 @@ const TREE_STATE_LABEL = { running: 'Running', starting: 'Starting…', failed: 
 const TREE_META_CLS = { running: 'ok', starting: 'warn', failed: 'bad' };
 
 /** Infrastructure root for a recipe whose infra is `shared: true` resources (no top-level `shared:`). */
-function resInfraRowHTML(infra, hasKids) {
+function resInfraRowHTML(infra, on, hasKids) {
   const rs = infra.state;
   const names = infra.resources.join(' · ');
   const mem = state.prefs.showLaneResources && state.board?.root
     ? sharedMemHTML(state.laneUsageByRoot.get(state.board.root))
     : '';
-  return `<div class="lane-block infra-root${hasKids ? ' has-kids' : ''}" data-res-infra>
-    <div class="lane-row infra-row" title="${esc(`Infrastructure · ${TREE_STATE_LABEL[rs]}\nShared by every lane: ${names}`)}">
+  return `<div class="lane-block infra-root${hasKids ? ' has-kids' : ''}${on ? ' selected' : ''}" data-res-infra>
+    <button class="lane-row infra-row${on ? ' selected' : ''}" type="button" data-infra aria-pressed="${on}" title="${esc(`Infrastructure · ${TREE_STATE_LABEL[rs]}${infra.external ? ' outside Plenum' : ''}\nShared by every lane: ${names}`)}">
       <span class="mark infra ${rs}">${iconHTML('plugs-connected')}${runBadgeHTML(rs)}</span>
       <span class="lane-main"><span class="name">Infrastructure</span><span class="meta ${TREE_META_CLS[rs] || ''}">${esc(names)}</span>${mem}</span>
-    </div>
+    </button>
+    ${on ? `<div class="lane-run">${resInfraPowerHTML(infra)}</div>` : ''}
   </div>`;
+}
+
+function resInfraPowerHTML(infra) {
+  const rs = infra.state;
+  if (infra.external) {
+    const tip = 'Plenum stops only what it started';
+    return `<span class="lane-run-tip" title="${tip}"><button class="iconbtn power" type="button" disabled aria-label="Stop infrastructure (${tip})">${iconHTML('power')}</button></span>`;
+  }
+  if (rs === 'stopped') return `<button class="iconbtn power" type="button" data-infra-act="up" data-busy-act="infra.up" title="Stopped · Start" aria-label="Start infrastructure" aria-pressed="false">${iconHTML('power')}</button>`;
+  return `<button class="iconbtn power ${POWER_TONE[rs] || ''}" type="button" data-infra-act="down" data-busy-act="infra.down" title="${esc(RUN_STATE_LABEL[rs])} · Stop" aria-label="Stop infrastructure" aria-pressed="true">${iconHTML('power')}</button>`;
 }
 
 /** The Plenum-started baseline (e.g. `backend`): lanes that borrow it nest under this row. */
@@ -3295,8 +3306,8 @@ function baselineRowHTML(base, on, cls) {
   const icons = state.board?.manifestSummary?.resourceIcons || {};
   // plenum = Plenum started it for lanes; user = you started it (app, CLI or MCP); external = it was already running.
   const by = { plenum: 'started by Plenum', user: 'started by you' }[base.startedBy] || 'already running outside Plenum';
-  const canStop = base.startedBy === 'plenum' && rs !== 'stopped';
-  const stopTip = base.startedBy !== 'plenum' ? 'Plenum stops only what it started' : 'Already stopped';
+  const canStop = base.startedBy !== 'external' && rs !== 'stopped';
+  const stopTip = base.startedBy === 'external' ? 'Plenum stops only what it started' : 'Already stopped';
   const sub = rs === 'running' ? `shared · ${by}` : `${TREE_STATE_LABEL[rs]} · ${by}`;
   const title = `Shared ${name} · ${TREE_STATE_LABEL[rs]}\nOne copy Plenum starts from the main checkout for every lane that doesn’t change it.`;
   return `<div class="lane-block tree-parent${cls}${on ? ' selected' : ''}" data-baseline-row>
@@ -3308,7 +3319,7 @@ function baselineRowHTML(base, on, cls) {
       </span>
     </button>
     ${on ? `<div class="lane-run">${canStop
-    ? `<button class="iconbtn power ${POWER_TONE[rs] || ''}" type="button" data-baseline-act="down" title="Stop the shared ${esc(name)}" aria-label="Stop the shared ${esc(name)}" aria-pressed="true">${iconHTML('power')}</button>`
+    ? `<button class="iconbtn power ${POWER_TONE[rs] || ''}" type="button" data-baseline-act="down" data-busy-act="baseline.down" title="Stop the shared ${esc(name)}" aria-label="Stop the shared ${esc(name)}" aria-pressed="true">${iconHTML('power')}</button>`
     : `<span class="lane-run-tip" title="${esc(stopTip)}"><button class="iconbtn power" type="button" disabled aria-label="Stop ${esc(name)} (${esc(stopTip)})">${iconHTML('power')}</button></span>`}</div>` : ''}
   </div>`;
 }
@@ -3357,27 +3368,30 @@ function resourceTreeHTML({ b, tree, selected, q, primaryBlockFor, visibleLanes,
     items.push((cls) => laneRowHTML(l, b, selected, { infraOn: taken, treeCls: cls, sub: subOf(l) }));
   }
   const showInfra = tree.infra && (!q || 'infrastructure'.includes(q) || tree.infra.resources.some((n) => n.toLowerCase().includes(q)));
-  const rootHTML = legacyRootFor(items.length > 0) || (showInfra ? resInfraRowHTML(tree.infra, items.length > 0) : '');
+  const rootHTML = legacyRootFor(items.length > 0) || (showInfra ? resInfraRowHTML(tree.infra, infraOn, items.length > 0) : '');
   return rootHTML + items.map((fn, i) => fn(rootHTML ? ` infra-kid${i === items.length - 1 ? ' last' : ''}` : ' rootless')).join('');
 }
 
 /** Stop the baseline: when lanes use it, a confirm names them (they stop first). */
 async function stopBaselineFlow() {
   const base = state.board?.resourceTree?.baseline;
-  if (!base || base.startedBy !== 'plenum') return;
+  if (!base || base.startedBy === 'external') return;
   const name = base.resources.join(' · ') || 'baseline';
-  const tabId = state.store.activeId;
   const root = state.board?.root;
   const go = async (lanes) => {
+    const tabId = beginOp('baseline.down');
+    if (!tabId) return;
     let res;
     try {
       res = await invoke('baseline.stop', ...pin({ lanes: lanes.map((l) => l.path) }));
     } catch {
       refresh().catch(() => {}); // invoke already toasted the error
       return;
+    } finally {
+      endOp(tabId, 'baseline.down');
     }
     if (res?.refused) {
-      toast(`The shared ${name} was not started by Plenum, so Plenum won’t stop it.`, 'warn');
+      toast(`The shared ${name} was already running outside Plenum, so Plenum won’t stop it.`, 'warn');
       refresh().catch(() => {});
       return;
     }
@@ -3411,7 +3425,7 @@ function askBaselineStop(name, lanes, go) {
     .filter((r) => r.source === 'own').map((r) => r.name)))]) || 'web';
   openSheet(`
     <form class="modal baseline-stop" role="dialog" aria-labelledby="bl-stop-title">
-      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Started by Plenum for your lanes</div>
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}${state.board?.resourceTree?.baseline?.startedBy === 'user' ? 'Started by you' : 'Started by Plenum for your lanes'}</div>
       <h1 id="bl-stop-title">Stop the shared ${esc(name)}?</h1>
       <p>${n === 1 ? 'This lane uses' : `These ${n} lanes use`} it. They stop first, so none keeps running without its ${esc(name)}. ${n === 1 ? 'Its' : 'Their'} ${esc(ownNames)} ${/ and /.test(ownNames) ? 'stop' : 'stops'}; ${n === 1 ? 'its' : 'their'} code and logs stay. Protected and Infrastructure keep running.</p>
       <div class="list" data-bl-lanes>${list}</div>
@@ -3422,6 +3436,100 @@ function askBaselineStop(name, lanes, go) {
     </form>`);
   const form = el.sheetLayer.querySelector('form.baseline-stop');
   form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    closeSheet();
+    await go(lanes);
+  });
+}
+
+/** Start a resource recipe's Infrastructure (its `shared: true` resources) without a lane. */
+async function startInfraFlow() {
+  const tabId = beginOp('infra.up');
+  if (!tabId) return;
+  const root = state.board?.root;
+  try {
+    const res = await invoke('infra.start', ...pin());
+    if (res?.missingSecrets) {
+      if (state.store.activeId === tabId) showMissingSecretsSheet(res);
+      refresh().catch(() => {});
+      return;
+    }
+    if (res?.sharedError) {
+      if (state.store.activeId === tabId) openSharedErrorSheet(res.message || 'Infrastructure failed');
+      refresh().catch(() => {});
+      return;
+    }
+    if (settleBoard(tabId, root, res)) toast('Infrastructure ready', 'ok');
+  } catch {
+    refresh().catch(() => {}); // invoke already toasted the error
+  } finally {
+    endOp(tabId, 'infra.up');
+  }
+}
+
+/** What runs on Infrastructure and stops with it: running lanes using it, and the shared backend. */
+function infraDependents(b = state.board) {
+  const legacy = Boolean(b?.shared?.configured);
+  const lanes = (b?.lanes || [])
+    .filter((l) => l.running && (legacy || (l.resources || []).some((r) => r.source === 'shared')))
+    .map((l) => ({ path: l.path, name: l.name }));
+  const base = b?.resourceTree?.baseline;
+  const backend = base && base.state !== 'stopped' && base.startedBy !== 'external' ? (base.resources.join(' · ') || 'backend') : null;
+  return { lanes, backend };
+}
+
+/** Stop Infrastructure: what runs on it (lanes, Protected's stack, the shared backend) stops first. */
+async function stopInfraFlow() {
+  const root = state.board?.root;
+  const go = async (lanes) => {
+    const tabId = beginOp('infra.down');
+    if (!tabId) return;
+    let res;
+    try {
+      res = await invoke('infra.stop', ...pin({ lanes: lanes.map((l) => l.path) }));
+    } catch {
+      refresh().catch(() => {}); // invoke already toasted the error
+      return;
+    } finally {
+      endOp(tabId, 'infra.down');
+    }
+    if (res?.refused) {
+      toast('Infrastructure was already running outside Plenum, so Plenum won’t stop it.', 'warn');
+      refresh().catch(() => {});
+      return;
+    }
+    if (res?.confirm) {
+      // A lane started using it since the sheet opened: ask again with the current list.
+      await refresh().catch(() => {});
+      askInfraStop({ lanes: res.confirm, backend: infraDependents().backend }, go);
+      return;
+    }
+    if (settleBoard(tabId, root, res)) {
+      const n = res.stoppedLanes?.length || 0;
+      toast(n ? `Stopped infrastructure and ${n} lane${n === 1 ? '' : 's'}` : 'Stopped infrastructure', 'ok');
+    }
+  };
+  const deps = infraDependents();
+  if (!deps.lanes.length && !deps.backend) { await go([]); return; }
+  askInfraStop(deps, go);
+}
+
+function askInfraStop({ lanes, backend }, go) {
+  const rows = [...lanes.map((l) => l.name), ...(backend ? [`Shared ${backend}`] : [])];
+  const list = rows.map((name) => `<div class="list-row compact"><div class="name">${esc(name)}</div></div>`).join('');
+  const n = rows.length;
+  openSheet(`
+    <form class="modal infra-stop" role="dialog" aria-labelledby="infra-stop-title">
+      <div class="eyebrow warn">${iconHTML('warning-circle', 'sm')}Runs on Infrastructure</div>
+      <h1 id="infra-stop-title">Stop infrastructure?</h1>
+      <p>${n === 1 ? 'This needs' : `These ${n} need`} it, so ${n === 1 ? 'it stops' : 'they stop'} first. Code and logs stay. Starting a lane later starts infrastructure again.</p>
+      <div class="list">${list}</div>
+      <div class="row-end">
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn danger" type="submit">${n === 1 ? 'Stop both' : `Stop all ${n + 1}`}</button>
+      </div>
+    </form>`);
+  el.sheetLayer.querySelector('form.infra-stop').addEventListener('submit', async (e) => {
     e.preventDefault();
     closeSheet();
     await go(lanes);
@@ -3570,14 +3678,14 @@ function sharedCanStop(sh) {
 }
 
 function sharedToggleBtnHTML(sh) {
-  if (sharedCanStop(sh)) return `<button class="iconbtn power ${POWER_TONE[infraRunState(sh)] || 'on'}" type="button" data-shared-act="down" title="Stop infrastructure" aria-label="Stop infrastructure" aria-pressed="true">${iconHTML('power')}</button>`;
+  if (sharedCanStop(sh)) return `<button class="iconbtn power ${POWER_TONE[infraRunState(sh)] || 'on'}" type="button" data-shared-act="down" data-busy-act="infra.down" title="Stop infrastructure" aria-label="Stop infrastructure" aria-pressed="true">${iconHTML('power')}</button>`;
   if (sh.external) return `<button class="iconbtn power" type="button" disabled title="Started outside Plenum — set shared.stop in lane.yaml to stop it from here" aria-label="Infrastructure running outside Plenum">${iconHTML('power')}</button>`;
   return sharedStartBtnHTML(sh);
 }
 
 function sharedStartBtnHTML(sh) {
   const label = sharedStartLabel(sh);
-  return `<button class="iconbtn power" type="button" data-shared-act="up" title="${label}" aria-label="${label}" aria-pressed="false">${iconHTML('power')}</button>`;
+  return `<button class="iconbtn power" type="button" data-shared-act="up" data-busy-act="shared.up" title="${label}" aria-label="${label}" aria-pressed="false">${iconHTML('power')}</button>`;
 }
 
 function infraTitle(sh) {
@@ -4045,10 +4153,10 @@ function paintPanel() {
   const primaryRs = laneRunState(primary);
   const sh = b.shared;
   const infraVisible = Boolean(sh?.configured) && (!q || 'infrastructure'.includes(q) || 'shared'.includes(q) || String(sh.command || '').toLowerCase().includes(q));
-  const infraOn = infraVisible && infraTargeted(b);
+  const tree = b.resourceTree;
+  const infraOn = (infraVisible || Boolean(tree?.infra)) && infraTargeted(b);
   const kids = [...(primaryVisible ? [0] : []), ...visibleLanes.map((l) => l.index)];
   const treeCls = (idx) => (infraVisible ? ` infra-kid${idx === kids.at(-1) ? ' last' : ''}` : '');
-  const tree = b.resourceTree;
   const baselineOn = Boolean(tree) && baselineTargeted(b);
   const primaryStrip = primarySelected && !infraOn && !baselineOn;
   const primaryRowCls = primaryStrip ? ' selected' : (primarySelected ? ' current' : '');
@@ -4233,6 +4341,12 @@ function paintPanel() {
   bindAgentRequests(el.panel);
   el.panel.querySelector('[data-infra]')?.addEventListener('click', () => targetInfra());
   el.panel.querySelector('[data-baseline]')?.addEventListener('click', () => targetBaseline());
+  el.panel.querySelector('[data-infra-act]')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget.dataset.infraAct === 'up') startInfraFlow();
+    else stopInfraFlow();
+  });
   el.panel.querySelector('[data-baseline-act="down"]')?.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -5916,7 +6030,7 @@ const PULL_PHASE_LABEL = {
 function setActionBusy(act, on) {
   // A lane op only spins its own lane's buttons (the terminal drawer can show another lane).
   const lane = on ? state.opsByTab.get(state.store.activeId)?.lane : null;
-  document.querySelectorAll(`[data-act="${act}"]`).forEach((btn) => {
+  document.querySelectorAll(`[data-act="${act}"], [data-busy-act="${act}"]`).forEach((btn) => {
     const owner = btn.closest('[data-run-lane]')?.dataset.runLane;
     if (lane != null && owner != null && Number(owner) !== lane) return;
     btn.classList.toggle('busy', on);
@@ -6177,8 +6291,9 @@ async function handleSharedAction(act) {
     paint();
     return;
   }
+  if (act === 'down') { stopInfraFlow(); return; }
   const sh = state.board?.shared;
-  if (sh?.external && !(act === 'down' && sharedCanStop(sh)) && (act === 'up' || act === 'down' || act === 'restart')) {
+  if (sh?.external && (act === 'up' || act === 'restart')) {
     toast('Started outside Plenum — manage externally', 'warn');
     return;
   }

@@ -32,7 +32,9 @@ export function buildResourceTree({ resources, valid = true, protectedMode = 'is
   const nested = new Set([...underBase, ...underProt]);
 
   return {
-    infra: shared.length ? { resources: shared, state: groupState(infraRows) } : null,
+    infra: shared.length
+      ? { resources: shared, state: groupState(infraRows), external: infraRows.length > 0 && infraRows.every((r) => r.external) }
+      : null,
     protected: { index: primary?.index ?? 0, sharing, lanes: underProt },
     baseline: baseRows.length || underBase.length
       ? {

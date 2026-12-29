@@ -3,6 +3,7 @@
 // lanes nested → the full-stack lane. Stopping the baseline asks first and names the lanes; Cancel stops nothing,
 // confirming stops those lanes, then the baseline. A resource lane's terminal shows one tab per instance log.
 // (b) `protected: shared` with Protected running backend: the borrowing lanes nest under Protected.
+// (c) Infrastructure's power button: Stop asks and names the lanes on it, then stops them and infra; Start brings it back.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -54,7 +55,9 @@ export default async function U3() {
     && JSON.stringify(tree.baseline.lanes) === JSON.stringify([idx(alpha.path), idx(beta.path)].sort())
     && JSON.stringify(tree.lanes) === JSON.stringify([idx(gamma.path)]));
 
-  let ui = await launchUi();
+  // The terminal is off in the lane strip by default; this scenario reads instance logs from it.
+  const prefs = { laneRunStrip: [{ id: 'terminal', on: true }] };
+  let ui = await launchUi({ prefs });
   const shots = [];
   const shot = async (name) => { shots.push(await ui.screenshot(`U3-${name}.png`)); };
   const panelShot = async (name) => {
@@ -177,7 +180,7 @@ export default async function U3() {
   }, t2?.protected.sharing === true && JSON.stringify(t2.protected.lanes) === JSON.stringify([idx(alpha.path), idx(beta.path)].sort())
     && t2.baseline === null && JSON.stringify(t2.lanes) === JSON.stringify([idx(gamma.path)])) && ok;
 
-  ui = await launchUi({ build: false });
+  ui = await launchUi({ build: false, prefs });
   try {
     await waitFor(() => ui.eval(() => document.querySelectorAll('[data-section="lanes"] .tree-kid2').length === 2), { timeoutMs: 30_000, label: 'nested under Protected' });
     await ui.page.waitForTimeout(400);
@@ -199,6 +202,44 @@ export default async function U3() {
     await ui.page.locator('.panel').first().screenshot({ path: fileL });
     shots.push(fileL);
     ok = record('U3', '(b) DOM: alpha and beta nest under Protected; gamma stays at the top level', { rendered: fmt(rows) }, match) && ok;
+
+    // ---- (c) Infrastructure power: stop asks and names what runs on it, then stops all of it; Start brings infra back ----
+    await theme(ui, 'dark');
+    await ui.click('[data-infra]');
+    await waitFor(() => ui.eval(() => Boolean(document.querySelector('[data-infra-act="down"]'))), { label: 'infra stop button' });
+    const btn = await ui.eval(() => document.querySelector('[data-infra-act="down"]').className);
+    await panelShot('infra-strip-dark');
+    await theme(ui, 'light');
+    await panelShot('infra-strip-light');
+    await theme(ui, 'dark');
+    await ui.click('[data-infra-act="down"]');
+    await waitFor(() => ui.eval(() => Boolean(document.querySelector('form.infra-stop'))), { label: 'infra stop confirm' });
+    const sheet = await ui.eval(() => ({
+      title: document.querySelector('form.infra-stop h1')?.textContent,
+      rows: [...document.querySelectorAll('form.infra-stop .list .name')].map((n) => n.textContent.trim()),
+      submit: document.querySelector('form.infra-stop [type=submit]')?.textContent.trim(),
+    }));
+    await shot('infra-stop-sheet');
+    await ui.click('form.infra-stop [type=submit]');
+    await waitFor(async () => await isPortFree(portFor('db', 0)) && !Object.keys(registry()?.instances ?? {}).length, { timeoutMs: 30_000, label: 'infra stopped' });
+    // The row stays selected after the stop, so Start is right there.
+    await waitFor(() => ui.eval(() => Boolean(document.querySelector('[data-infra-act="up"]'))), { label: 'infra start button' });
+    const afterInfraStop = {
+      protectedApi: await isPortFree(portFor('api', 0)), alphaWeb: await isPortFree(portFor('web', alpha.slot)), betaWeb: await isPortFree(portFor('web', beta.slot)),
+      instances: Object.keys((registry()?.instances ?? {})),
+    };
+    ok = record('U3', '(c) Infrastructure power: the confirm names main, alpha and beta; confirming stops them and the infra', { btn, sheet, afterInfraStop },
+      /\bpower\b/.test(btn) && /\bon\b/.test(btn) && sheet.title === 'Stop infrastructure?' && sheet.rows.join() === 'main,feat/alpha,feat/beta'
+      && afterInfraStop.protectedApi && afterInfraStop.alphaWeb && afterInfraStop.betaWeb && afterInfraStop.instances.length === 0) && ok;
+
+    await panelShot('after-infra-stop');
+    await ui.click('[data-infra-act="up"]');
+    await waitFor(async () => !(await isPortFree(portFor('db', 0))), { timeoutMs: 30_000, label: 'infra started' });
+    await waitFor(() => ui.eval(() => Boolean(document.querySelector('[data-infra-act="down"]'))), { timeoutMs: 20_000, label: 'infra reads running' });
+    const infraRow = (registry()?.instances ?? {})[sup.instanceKey(top(), 'infra')];
+    await panelShot('infra-started');
+    ok = record('U3', '(c) Infrastructure power: Start runs infra on its own, started by you', { startedBy: infraRow?.startedBy, instances: Object.keys((registry()?.instances ?? {})) },
+      infraRow?.startedBy === 'user' && Object.keys((registry()?.instances ?? {})).length === 1) && ok;
   } finally {
     record('U3', 'screenshots', { screenshots: shots }, shots.length > 0);
     await ui.stop();
