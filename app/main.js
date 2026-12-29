@@ -212,7 +212,7 @@ const state = {
   accounts: null,
   secrets: { root: null, loading: false, data: null, error: null, editingKey: null },
   /** Plenum account: sign-in form + loaded Vault and Skills module status. */
-  team: { status: null, email: '', code: '', codeSent: false, busy: false, error: '', resendAt: 0 },
+  team: { status: null, email: '', invite: '', code: '', codeSent: false, busy: false, error: '', resendAt: 0, codeExpiresAt: 0 },
   repoBoards: new Map(),
   repoBoardErrors: new Map(),
   setup: null,
@@ -1565,6 +1565,18 @@ async function shareLink() {
     first = ((id.local?.name || id.global?.name || '').trim().split(/\s+/)[0] || '').slice(0, 40);
   } catch { /* no name: plain link */ }
   copyText('https://plenum.sh/' + (first ? `?from=${encodeURIComponent(first)}` : ''), first ? `link (headline says “with ${first}”)` : 'link');
+}
+
+async function copyAccountInvite() {
+  closePalette();
+  if (!state.team.status?.signedIn) { openTeamSignIn(); return; }
+  try {
+    const invite = await invoke('team.createInvite');
+    const link = await invoke('team.inviteLink', invite.code);
+    await copyText(link, 'invite link');
+  } catch (err) {
+    toast(cleanIpcError(err, 'Couldn’t make an invite'), 'bad');
+  }
 }
 
 async function copyText(text, what) {
@@ -6813,6 +6825,7 @@ function confirmSheet({ title, body = '', confirm = 'OK', danger = false, eyebro
 function closeSheet() {
   sheetSeq += 1;
   closeSelectMenus();
+  stopTeamResendTimer();
   el.sheetLayer.classList.remove('open');
   el.sheetLayer.innerHTML = '';
 }
@@ -13787,11 +13800,12 @@ function accountPageHTML() {
   const head = `<h1>Account</h1><p class="lede">Your Plenum account. Your git name and email are under <button class="linkbtn" type="button" data-page-link="accounts">Git &amp; hosts</button>.</p>`;
   if (!st) return `${head}<div class="list">${settingsRow('user', 'Account', '', '<span class="sheet-checking"><i class="btn-spin" aria-hidden="true"></i>Checking…</span>')}</div>`;
   if (!st.signedIn) {
-    return `${head}<div class="list">${settingsRow('user', 'Not signed in', '', 'Sign in to see your Macs and keep your git conventions in sync. We email you a 6-digit code.', '<button class="btn primary" type="button" data-team-signin>Sign in…</button>')}</div>`;
+    return `${head}<div class="list">${settingsRow('user', 'Not signed in', '', 'Sign in to see your Macs and keep your git conventions in sync. New accounts need an invite.', '<button class="btn primary" type="button" data-team-signin>Sign in…</button>')}</div>`;
   }
   const signOut = '<button class="btn" type="button" data-team-signout>Sign out</button>';
   const badge = st.offline ? '<span class="status warn"><i></i>Offline</span>' : '<span class="status on"><i></i>Signed in</span>';
   const who = settingsRow('user', 'Account', '', esc(st.email || ''), `<span class="row-actions">${badge}${signOut}</span>`);
+  const inviteRow = settingsRow('users-three', 'Invite someone', '', 'Copy a one-time link. It works once and expires in 14 days.', '<button class="btn" type="button" data-team-invite>Copy invite link</button>');
   const c = accountConventions();
   const convRow = c ? settingsRow('sliders-horizontal', 'Conventions', '', conventionsSummary(c), '<button class="btn" type="button" data-page-link="conventions">Open</button>') : '';
   const note = st.offline && st.phase === 'loaded' && st.version ? `Offline. Using version ${st.version}. Sync resumes when you’re back online.` : '';
@@ -13804,7 +13818,7 @@ function accountPageHTML() {
     const msg = st.error?.message || (st.offline ? 'Vault & skills load when you’re back online.' : 'Vault & skills aren’t available right now.');
     extra = settingsRow('warning-circle', 'Vault &amp; skills not loaded', '', esc(msg), '<button class="btn" type="button" data-team-retry>Retry</button>');
   }
-  return `${head}<div class="list">${who}${convRow}${extra}</div>
+  return `${head}<div class="list">${who}${inviteRow}${convRow}${extra}</div>
     ${note ? `<p class="team-note">${esc(note)}</p>` : ''}
     ${devicesHTML()}
     ${st.phase === 'loaded' ? `<p class="team-foot">Version ${esc(String(st.version))} · signature checked</p>` : ''}`;
@@ -13934,20 +13948,24 @@ function teamSignInBodyHTML() {
   if (!t.codeSent) {
     return `${top}
       <h1 id="team-signin-title">Sign in to Plenum</h1>
-      <p>See your Macs and keep your git conventions in sync. We email you a 6-digit code.</p>
+      <p>See your Macs and keep your git conventions in sync. We email you an 8-digit code. A new account needs an invite.</p>
       <form data-team-email>
         <input class="input" name="email" type="email" value="${esc(t.email)}" placeholder="you@example.com" aria-label="Email" autocomplete="email" required />
+        <input class="input" name="invite" value="${esc(t.invite || '')}" placeholder="Invite code, if you have one" aria-label="Invite code" autocomplete="off" spellcheck="false" />
         <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Sending…' : 'Send code'}</button>
       </form>${err}
       <p class="team-signin-links"><button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
   }
   const wait = Math.max(0, Math.ceil((t.resendAt - Date.now()) / 1000));
+  const left = Math.max(0, Math.ceil((t.codeExpiresAt - Date.now()) / 1000));
+  const expired = t.codeSent && left <= 0;
   return `${top}
     <h1 id="team-signin-title">Check your email</h1>
     <p>Enter the code sent to <strong>${esc(t.email)}</strong></p>
+    <p class="team-otp-timer" data-team-otp-timer>${expired ? 'Code expired' : `Expires in ${left}s`}</p>
     <form data-team-code>
-      <label class="team-otp">${otpCells(t.code)}<input name="code" value="${esc(t.code || '')}" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="6-digit code" spellcheck="false" required /></label>
-      <button class="btn primary team-signin-go" type="submit"${t.busy ? ' disabled' : ''}>${t.busy ? 'Signing in…' : 'Sign in'}</button>
+      <label class="team-otp">${otpCells(t.code)}<input name="code" value="${esc(t.code || '')}" inputmode="numeric" autocomplete="one-time-code" maxlength="8" aria-label="8-digit code" spellcheck="false" required${expired ? ' disabled' : ''} /></label>
+      <button class="btn primary team-signin-go" type="submit"${t.busy || expired ? ' disabled' : ''}>${t.busy ? 'Signing in…' : 'Sign in'}</button>
     </form>${err}
     <p class="team-signin-links"><button class="linkbtn" type="button" data-team-other>Use another email</button> · <button class="linkbtn" type="button" data-team-resend${wait ? ' disabled' : ''}>${wait ? `Resend in ${wait}s` : 'Resend code'}</button> · <button class="linkbtn" type="button" data-team-close>Cancel</button></p>`;
 }
@@ -13955,8 +13973,12 @@ function teamSignInBodyHTML() {
 /** Code from an "Open in Plenum" email link. Ignored unless sign-in is waiting for one. */
 function fillTeamCode(code) {
   const t = state.team;
-  if (!/^\d{6}$/.test(String(code)) || t.status?.signedIn || !t.codeSent || t.busy) {
+  if (!/^\d{6}(\d{2})?$/.test(String(code)) || t.status?.signedIn || !t.codeSent || t.busy) {
     if (!t.status?.signedIn) toast('Request a code in Plenum first, then open the link.');
+    return;
+  }
+  if (t.codeExpiresAt && Date.now() >= t.codeExpiresAt) {
+    toast('That code has expired. Ask for a new one.');
     return;
   }
   if (!el.sheetLayer.querySelector('.team-signin')) openTeamSignIn();
@@ -13988,8 +14010,10 @@ function renderTeamSignIn() {
     emailForm.addEventListener('submit', (e) => {
       e.preventDefault();
       t.email = emailForm.elements.email.value.trim();
+      t.invite = emailForm.elements.invite.value.trim();
+      t.codeExpiresAt = Date.now() + 60_000;
       run(async () => {
-        await invoke('team.sendCode', t.email);
+        await invoke('team.sendCode', { email: t.email, invite: t.invite });
         t.code = '';
         t.codeSent = true;
         t.resendAt = Date.now() + 30_000;
@@ -14001,6 +14025,7 @@ function renderTeamSignIn() {
   if (codeForm) {
     const input = codeForm.elements.code;
     const submit = () => run(async () => {
+      if (Date.now() >= t.codeExpiresAt) throw new Error('That code has expired. Ask for a new one.');
       t.status = await invoke('team.verifyCode', { email: t.email, code: input.value });
       t.codeSent = false;
       t.code = '';
@@ -14011,11 +14036,11 @@ function renderTeamSignIn() {
     });
     codeForm.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
     input.addEventListener('input', () => {
-      const digits = input.value.replace(/\D/g, '').slice(0, 6);
+      const digits = input.value.replace(/\D/g, '').slice(0, 8);
       if (digits !== input.value) input.value = digits;
       t.code = digits;
       paintOtp(input);
-      if (digits.length === 6 && !t.busy) submit();
+      if (digits.length === 8 && !t.busy && Date.now() < t.codeExpiresAt) submit();
     });
     input.addEventListener('focus', () => paintOtp(input));
     input.addEventListener('blur', () => paintOtp(input));
@@ -14025,24 +14050,42 @@ function renderTeamSignIn() {
     }
   }
   box.querySelector('[data-team-other]')?.addEventListener('click', () => {
-    t.codeSent = false; t.code = ''; t.error = '';
+    t.codeSent = false; t.code = ''; t.error = ''; t.codeExpiresAt = 0;
     renderTeamSignIn();
   });
   const resendBtn = box.querySelector('[data-team-resend]');
   if (resendBtn) {
-    resendBtn.addEventListener('click', () => run(async () => {
-      await invoke('team.sendCode', t.email);
-      t.resendAt = Date.now() + 30_000;
-      toast('New code sent.', 'ok');
-    }));
+    resendBtn.addEventListener('click', () => {
+      const prevExpiry = t.codeExpiresAt;
+      t.codeExpiresAt = Date.now() + 60_000;
+      run(async () => {
+        try {
+          await invoke('team.sendCode', { email: t.email, invite: t.invite });
+        } catch (err) {
+          t.codeExpiresAt = prevExpiry;
+          throw err;
+        }
+        t.resendAt = Date.now() + 30_000;
+        toast('New code sent.', 'ok');
+      });
+    });
     const tick = () => {
       if (!resendBtn.isConnected) { stopTeamResendTimer(); return; }
       const wait = Math.max(0, Math.ceil((t.resendAt - Date.now()) / 1000));
-      resendBtn.disabled = wait > 0 || t.busy;
-      resendBtn.textContent = wait > 0 ? `Resend in ${wait}s` : 'Resend code';
-      if (wait <= 0) stopTeamResendTimer();
+      const left = Math.max(0, Math.ceil((t.codeExpiresAt - Date.now()) / 1000));
+      const expired = left <= 0;
+      resendBtn.disabled = (wait > 0 && !expired) || t.busy;
+      resendBtn.textContent = wait > 0 && !expired ? `Resend in ${wait}s` : 'Resend code';
+      const timer = box.querySelector('[data-team-otp-timer]');
+      if (timer) timer.textContent = expired ? 'Code expired' : `Expires in ${left}s`;
+      const codeInput = box.querySelector('[data-team-code] input');
+      const go = box.querySelector('.team-signin-go');
+      if (codeInput) codeInput.disabled = expired || t.busy;
+      if (go) go.disabled = expired || t.busy;
+      if (expired && wait <= 0) stopTeamResendTimer();
     };
-    if (t.resendAt > Date.now()) teamResendTimer = setInterval(tick, 1000);
+    tick();
+    if (t.codeExpiresAt > Date.now() || t.resendAt > Date.now()) teamResendTimer = setInterval(tick, 1000);
   }
 }
 
@@ -14055,6 +14098,7 @@ function bindTeam(root) {
     t.busy = false; renderSettings();
   };
   root.querySelector('[data-team-signin]')?.addEventListener('click', openTeamSignIn);
+  root.querySelector('[data-team-invite]')?.addEventListener('click', () => copyAccountInvite());
   root.querySelector('[data-team-retry]')?.addEventListener('click', () => run(async () => { t.status = await invoke('team.start'); }));
   root.querySelectorAll('[data-device-remove]').forEach((b) => b.addEventListener('click', async () => {
     const name = b.dataset.deviceName || 'this Mac';
@@ -15415,9 +15459,9 @@ function closeSettings() {
   }
 }
 
-/** Six boxes drawn over one real input, so paste and one-time-code autofill still work. */
+/** Eight boxes drawn over one real input, so paste and one-time-code autofill still work. */
 function otpCells(code = '') {
-  return `<span class="team-otp-cells" aria-hidden="true">${Array.from({ length: 6 }, (_, i) => `<i>${esc(code[i] || '')}</i>`).join('')}</span>`;
+  return `<span class="team-otp-cells" aria-hidden="true">${Array.from({ length: 8 }, (_, i) => `<i>${esc(code[i] || '')}</i>`).join('')}</span>`;
 }
 
 function paintOtp(input) {
@@ -15425,7 +15469,7 @@ function paintOtp(input) {
   const focused = document.activeElement === input;
   input.parentElement.querySelectorAll('.team-otp-cells i').forEach((c, i) => {
     c.textContent = v[i] || '';
-    c.classList.toggle('on', focused && i === Math.min(v.length, 5));
+    c.classList.toggle('on', focused && i === Math.min(v.length, 7));
   });
 }
 
@@ -15611,7 +15655,8 @@ function paletteCommands() {
     { id: 'new-tab', label: 'New Tab', run: openNewTab, match: ['recent', 'clone'] },
     { id: 'open', label: 'Open Repository…', run: openRepo },
     { id: 'quickstart', label: 'Quick start: what are lanes?', run: openQuickStart },
-    { id: 'share', label: 'Share Plenum: copy a link for a friend', run: shareLink, match: ['invite', 'friend', 'colleague', 'recommend'] },
+    { id: 'share', label: 'Share Plenum: copy a link for a friend', run: shareLink, match: ['friend', 'colleague', 'recommend'] },
+    { id: 'invite', label: 'Invite someone to Plenum', run: copyAccountInvite, when: !!state.team.status?.signedIn, match: ['invite', 'invitation'] },
     { id: 'feedback', label: 'Feedback…', run: () => { closePalette(); openFeedbackSheet(); }, match: ['tell me', 'report', 'feedback'] },
     { id: 'settings', label: 'Settings…', run: () => openSettings() },
     { id: 'lane-settings', label: 'Lane: edit lane.yaml…', run: () => openSettings('lane'), when: !!state.board, match: ['manifest', 'lane.yaml', 'run command', 'ports'] },

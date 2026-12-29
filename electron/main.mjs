@@ -200,7 +200,7 @@ function createWindow() {
   return win;
 }
 
-// plenum://signin?code=123456 from the sign-in email (via plenum.sh/open). It only fills the sign-in
+// plenum://signin?code=12345678 from the sign-in email (via plenum.sh/open). It only fills the sign-in
 // window while it waits for a code; the code is verified against the email typed there.
 // Packaged builds declare plenum:// in Info.plist and claim it at launch. Dev runs can't: every dev
 // Electron shares one bundle id, so macOS would hand the link to whichever Electron it finds first.
@@ -210,7 +210,7 @@ app.on('open-url', (e, url) => {
   try {
     const u = new URL(url);
     const code = u.searchParams.get('code') || '';
-    if (u.hostname !== 'signin' || !/^\d{6}$/.test(code) || !win) return;
+    if (u.hostname !== 'signin' || !/^\d{6}(\d{2})?$/.test(code) || !win) return;
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -1256,7 +1256,9 @@ ipcMain.handle('secrets.remove', async (_e, payload) => {
 });
 ipcMain.handle('team.status', () => team.status());
 ipcMain.handle('team.start', () => team.start());
-ipcMain.handle('team.sendCode', (_e, email) => team.sendCode(email));
+ipcMain.handle('team.sendCode', (_e, payload) => team.sendCode(payload?.email ?? payload, payload?.invite));
+ipcMain.handle('team.createInvite', () => team.createInvite());
+ipcMain.handle('team.inviteLink', (_e, code) => team.inviteLink(code));
 ipcMain.handle('team.verifyCode', (_e, payload) => team.verifyCode(payload?.email, payload?.code));
 ipcMain.handle('team.signOut', () => team.signOut());
 ipcMain.handle('team.call', (_e, payload) => team.call(payload?.method, payload?.args));

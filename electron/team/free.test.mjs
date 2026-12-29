@@ -52,7 +52,7 @@ function server() {
 test('registers this Mac with a lane count, syncs conventions, survives offline edits', async () => {
   const s = server();
   s.conv = { data: { branchPattern: 'sv/<topic>', mergeMode: 'squash' }, version: 3 };
-  await account.verifyCode('a@x.com', '123456');
+  await account.verifyCode('a@x.com', '12345678');
   let removed = 0;
   await free.start('user-a', { countLanes: () => 2, notify: () => {}, onRemoved: () => { removed += 1; } });
 
@@ -91,7 +91,7 @@ test('lane rule syncs, reaches the MCP file, and fields from newer Macs survive 
   const s = server();
   s.conv = { data: { newLane: 'branch', fromNewerMac: 'keep me' }, version: 1 };
   free.stop();
-  await account.verifyCode('a@x.com', '123456');
+  await account.verifyCode('a@x.com', '12345678');
   await free.start('user-a', { countLanes: () => 0 });
   assert.equal(free.conventions().newLane, 'branch');
   assert.deepEqual(readLanePolicy(account.teamDir()), { newLane: 'branch', laneInstruction: '' });

@@ -4220,7 +4220,7 @@ body.is-row-resizing * {
   border: 1px solid var(--hairline-strong); border-radius: var(--radius-sm); background: var(--surface-1);
   font: 600 18px/1 var(--mono); font-style: normal; color: var(--ink);
 }
-.team-otp-cells i:nth-child(3) { margin-right: 8px; }
+.team-otp-cells i:nth-child(4) { margin-right: 8px; }
 .team-otp-cells i.on { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
 .team-otp input {
   position: absolute; inset: 0; width: 100%; opacity: 0; border: 0; padding: 0;
@@ -4244,7 +4244,7 @@ body.is-row-resizing * {
 /* Plenum Team sign-in: a centred card over the window, opened from the account button. */
 .sheet-layer.open:has(.team-signin) { align-items: center; padding-bottom: 80px; }
 .modal.team-signin {
-  position: relative; width: 380px; padding: 32px 28px 22px; text-align: center;
+  position: relative; width: 420px; padding: 32px 28px 22px; text-align: center;
   border-top: 1px solid var(--hairline-strong); border-radius: var(--radius-lg);
 }
 .team-signin-close { position: absolute; top: 10px; right: 10px; }
@@ -4253,8 +4253,9 @@ body.is-row-resizing * {
 .modal.team-signin > p { margin: 0 0 20px; }
 .team-signin form { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
 .team-signin .team-otp { align-self: center; }
-.team-signin .team-otp-cells i { width: 42px; height: 52px; font-size: 22px; }
-.team-signin .team-otp-cells { gap: 8px; }
+.team-signin .team-otp-cells i { width: 36px; height: 48px; font-size: 20px; }
+.team-signin .team-otp-cells { gap: 6px; }
+.team-otp-timer { margin: -8px 0 16px; font-size: 12px; color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
 .team-signin-go { justify-content: center; }
 .team-signin .team-error { color: var(--danger); margin: 12px 0 0; }
 .modal.team-signin > p.team-signin-links { margin: 16px 0 0; font-size: 12px; color: var(--ink-tertiary); }
