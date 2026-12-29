@@ -78,11 +78,6 @@ import {
   normalizeGraphRefPriority,
 } from './lib/graph-refs.js';
 import {
-  FAME_CATEGORIES,
-  filterAwardsByCategories,
-  normalizeFameCategories,
-} from './lib/fame-categories.js';
-import {
   planCleanup,
   resolveCleanupCandidate,
   orderCleanupActions,
@@ -12850,21 +12845,50 @@ function bindRepos(root) {
 /** Agents page view-only bits: preview lines and restart notes per client, and the PATH command. */
 const agentsView = { lines: {}, restart: {}, linkCmd: '' };
 
-/* Statistics: read-only numbers from git history (electron/git/stats.mjs), plus local identity grouping. */
+/* Statistics: read-only numbers from git history (electron/git/stats.mjs), plus local identity grouping.
+ * Needs a signed-in account. Everyone (the whole repo) and Just you are open to every account;
+ * comparing contributors side by side comes with Pro. */
+const STATS_RANGES = [['6M', 26], ['1Y', 52], ['All', Infinity]];
 const statsView = {
   scope: 'protected',
+  who: 'all',
+  range: '6M',
+  log: false,
+  picked: new Set(),
   data: null,
   root: null,
   loading: false,
   saving: false,
   error: null,
+  noIdentity: false,
   seq: 0,
-  fameCatsOpen: false,
   combining: false,
   selected: new Set(),
   combineName: '',
   combineNameEdited: false,
 };
+
+/** out (signed out) | free | pro | unknown (status not read yet). */
+function statsPlan() {
+  const st = state.team.status;
+  if (!st) return 'unknown';
+  if (!st.signedIn) return 'out';
+  return st.active === true ? 'pro' : 'free';
+}
+
+/** Your git identity plus the Plenum account email, so "Just you" finds work and personal addresses. */
+function statsMe() {
+  const id = statsIdentity();
+  const emails = [id.email, state.team.status?.email].map((e) => String(e || '').trim().toLowerCase()).filter(Boolean);
+  return { emails: [...new Set(emails)], names: id.name ? [id.name] : [] };
+}
+
+function personIsMe(p, me) {
+  const emails = new Set(me.emails);
+  if ((p.emails || []).some((e) => emails.has(String(e).toLowerCase()))) return true;
+  const names = new Set(me.names.map((x) => x.toLowerCase()));
+  return (p.identities || []).some((i) => !i.email && names.has(String(i.name).toLowerCase()));
+}
 
 function resetStatsCombine() {
   statsView.combining = false;
@@ -12923,12 +12947,14 @@ async function loadStats() {
   const tab = activeTab();
   if (!tab) return;
   const path = tab.path;
-  const scope = statsView.scope;
+  const { scope, who } = statsView;
   const seq = ++statsView.seq;
-  const switching = statsView.data?.root !== path || statsView.data?.scope !== scope;
+  const switching = statsView.data?.root !== path || statsView.data?.scope !== scope || statsView.data?.who !== who;
   statsView.root = path;
   statsView.loading = true;
+  statsView.noIdentity = false;
   if (switching) {
+    if (statsView.data?.root !== path) statsView.picked.clear();
     statsView.data = null;
     statsView.error = null;
     resetStatsCombine();
@@ -12936,11 +12962,23 @@ async function loadStats() {
   if (!state.identity) {
     try { state.identity = await invoke('git.identity.get'); } catch { /* leave prior */ }
   }
+  if (!state.team.status) {
+    try { state.team.status = await invoke('team.status'); } catch { /* shown as still reading */ }
+  }
+  const me = who === 'me' ? statsMe() : null;
+  if (statsPlan() === 'out' || (me && !me.emails.length && !me.names.length)) {
+    if (statsView.seq !== seq) return;
+    statsView.noIdentity = Boolean(me);
+    statsView.data = null;
+    statsView.loading = false;
+    rerenderStats();
+    return;
+  }
   rerenderStats();
   try {
-    const data = await invoke('stats.get', path, scope);
+    const data = await invoke('stats.get', path, scope, me ? { me } : {});
     if (statsView.seq !== seq || statsView.root !== path) return;
-    statsView.data = { ...data, overrideRoot: data.root, root: path };
+    statsView.data = { ...data, who, overrideRoot: data.root, root: path };
     statsView.error = null;
   } catch (e) {
     if (statsView.seq !== seq || statsView.root !== path) return;
@@ -12957,8 +12995,12 @@ async function loadStats() {
 function rerenderStats() {
   if (!(state.settings.open && state.settings.page === 'statistics')) return;
   const top = el.settingsBody.scrollTop;
+  // Every control re-renders the page; put focus back on the same control so the keyboard doesn't lose its place.
+  const active = document.activeElement;
+  const attr = active && el.settingsBody.contains(active) ? [...active.attributes].find((a) => a.name.startsWith('data-stats-')) : null;
   renderSettings();
   el.settingsBody.scrollTop = top;
+  if (attr) el.settingsBody.querySelector(`[${attr.name}="${CSS.escape(attr.value)}"]`)?.focus();
 }
 
 function syncCombineBarState(root) {
@@ -12999,26 +13041,31 @@ function bindStats(root) {
     resetStatsCombine();
     loadStats();
   }));
-  root.querySelectorAll('[data-stats-fame]').forEach((b) => b.addEventListener('click', () => {
-    const v = b.dataset.statsFame;
-    if ((state.prefs.statsFame || 'mine') === v) return;
-    setPref({ statsFame: v });
+  root.querySelectorAll('[data-stats-who]').forEach((b) => b.addEventListener('click', () => {
+    if (statsView.who === b.dataset.statsWho) return;
+    statsView.who = b.dataset.statsWho;
+    resetStatsCombine();
+    loadStats();
+  }));
+  root.querySelectorAll('[data-stats-range]').forEach((b) => b.addEventListener('click', () => {
+    statsView.range = b.dataset.statsRange;
     rerenderStats();
   }));
-  root.querySelector('[data-fame-cats-toggle]')?.addEventListener('click', () => {
-    statsView.fameCatsOpen = !statsView.fameCatsOpen;
+  root.querySelectorAll('[data-stats-scale]').forEach((b) => b.addEventListener('click', () => {
+    statsView.log = b.dataset.statsScale === 'log';
     rerenderStats();
-  });
-  root.querySelectorAll('[data-fame-cat]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const id = b.dataset.fameCat;
-      const cur = new Set(normalizeFameCategories(state.prefs.statsFameCategories));
-      if (cur.has(id)) cur.delete(id);
-      else cur.add(id);
-      setPref({ statsFameCategories: normalizeFameCategories([...cur]) });
-      rerenderStats();
-    });
-  });
+  }));
+  root.querySelectorAll('[data-stats-pick]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.statsPick;
+    if (statsView.picked.has(k)) statsView.picked.delete(k);
+    else statsView.picked.add(k);
+    rerenderStats();
+  }));
+  root.querySelectorAll('[data-stats-upgrade]').forEach((b) => b.addEventListener('click', () => {
+    invoke('team.openUpgrade').catch(() => toast('Could not open the browser', 'error'));
+  }));
+  root.querySelector('[data-stats-signin]')?.addEventListener('click', () => openTeamSignIn());
+  root.querySelector('[data-stats-identity]')?.addEventListener('click', () => openSettings('accounts'));
   root.querySelector('[data-stats-combine-start]')?.addEventListener('click', () => {
     if ((statsView.data?.people?.length || 0) < 2) return;
     resetStatsCombine();
@@ -13088,16 +13135,10 @@ function bindStats(root) {
   });
 }
 
-// Award id -> [icon, token colour]. Only design-system colours: agent, human, lane 2-4.
-const AWARD_LOOK = {
-  ai: ['robot', '--agent'], fav: ['heart', '--agent'], human: ['hand-heart', '--human'],
-  lines: ['keyboard', '--lane-2'], weekend: ['coffee', '--lane-2'], fixes: ['bandaids', '--lane-2'], streak: ['calendar-check', '--lane-2'],
-  night: ['moon-stars', '--lane-4'], day: ['fire', '--lane-4'], file: ['files', '--lane-4'],
-  early: ['sun-horizon', '--lane-3'], deleted: ['hammer', '--lane-3'], biggest: ['bomb', '--lane-3'],
-};
-
 // Human is the app's human blue, agents follow in order, so a tool keeps its colour on every chart.
 const STAT_COLORS = ['var(--human)', 'var(--agent)', 'var(--lane-2)', 'var(--lane-3)', 'var(--lane-4)', 'var(--ink-tertiary)', 'var(--ink-subtle)'];
+// Contributor lines on the growth chart; the repo total is ink.
+const PICK_COLORS = ['var(--human)', 'var(--lane-2)', 'var(--lane-3)', 'var(--lane-4)', 'var(--agent)', 'var(--ink-tertiary)'];
 
 function statsIdentity() {
   const id = state.identity;
@@ -13107,186 +13148,265 @@ function statsIdentity() {
   return { name: String(pick.name || '').trim(), email: String(pick.email || '').trim().toLowerCase() };
 }
 
-function awardIsMine(a, me) {
-  if (a.scope === 'repo') return false;
-  if (me.email) {
-    const emails = Array.isArray(a.emails) && a.emails.length ? a.emails : (a.email ? [a.email] : []);
-    if (emails.some((e) => String(e).trim().toLowerCase() === me.email)) return true;
-  }
-  if (me.name && a.who && a.who === me.name) return true;
-  return false;
+const statNum = (x) => Number(x).toLocaleString();
+const statShort = (x) => (x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e3 ? `${(x / 1e3).toFixed(x >= 1e4 ? 0 : 1)}k` : String(Math.round(x)));
+const statWeekLabel = (k) => {
+  const [y, m, d] = k.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: '2-digit' });
+};
+
+/** Least-squares line through log(size): weekly growth rate and months to double, or null when it isn't growing. */
+function statsGrowthFit(vals) {
+  const pts = vals.map((v, i) => [i, v]).filter(([, v]) => v > 0);
+  if (pts.length < 8) return null;
+  const mx = pts.reduce((a, [x]) => a + x, 0) / pts.length;
+  const my = pts.reduce((a, [, v]) => a + Math.log(v), 0) / pts.length;
+  const b = pts.reduce((a, [x, v]) => a + (x - mx) * (Math.log(v) - my), 0) / pts.reduce((a, [x]) => a + (x - mx) ** 2, 0);
+  if (!(b > 0.0005)) return null;
+  return { curve: vals.map((_, i) => Math.exp(my + b * (i - mx))), months: Math.log(2) / b / 4.345, perMonth: Math.exp(b * 4.345) - 1 };
 }
 
-function awardRowHTML(a) {
-  const [ic, col] = AWARD_LOOK[a.id] || ['sparkle', '--ink-subtle'];
-  const row = settingsRow(ic, esc(a.title), a.who ? esc(a.who) : '', `${esc(a.stat)}<small class="quip">${esc(a.quip)}</small>`);
-  return row.replace('<svg class="icon "', `<svg class="icon" style="color:var(${col})"`);
+/** Lines over time: one line per series, linear or log, hover a week for its numbers. */
+function statsLineChartHTML(weeks, series, { log, label }) {
+  const W = 1000;
+  const H = 200;
+  const all = series.flatMap((s) => s.vals).filter((v) => v > 0);
+  if (!all.length) return '';
+  let lo = 0;
+  let hi = Math.max(...all);
+  let ticks;
+  if (log) {
+    lo = 10 ** Math.floor(Math.log10(Math.min(...all)));
+    hi *= 1.3;
+    ticks = [];
+    for (let e = Math.log10(lo); e <= Math.ceil(Math.log10(hi)); e++) for (const m of [1, 3]) if (m * 10 ** e <= hi) ticks.push(m * 10 ** e);
+  } else {
+    const step0 = 10 ** Math.floor(Math.log10(Math.max(1, hi) / 4));
+    const step = [1, 2, 5, 10].find((x) => hi / (x * step0) <= 4) * step0;
+    hi = Math.ceil((hi * 1.05) / step) * step;
+    ticks = Array.from({ length: Math.round(hi / step) + 1 }, (_, i) => i * step);
+  }
+  const x = (i) => (weeks.length < 2 ? W / 2 : (i / (weeks.length - 1)) * W);
+  const y = (v) => (log
+    ? H - ((Math.log10(Math.max(v, lo)) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo))) * H
+    : H - (Math.max(v, 0) / hi) * H);
+  const pct = (v) => `${((y(v) / H) * 100).toFixed(2)}%`;
+  const grid = ticks.map((v) => `<line x1="0" x2="${W}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" class="grid"/>`).join('');
+  const lines = series.map((s) => {
+    const first = Math.max(0, s.vals.findIndex((v) => v > 0));
+    const d = s.vals.slice(first).map((v, i) => `${i ? 'L' : 'M'}${x(first + i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+    const area = s.area ? `<path d="${d}L${x(weeks.length - 1)},${H}L${x(first)},${H}Z" style="fill:${s.color}" class="area"/>` : '';
+    return `${area}<path d="${d}" style="stroke:${s.color}" class="line${s.dash ? ' dash' : ''}"/>`;
+  }).join('');
+  const colW = W / Math.max(1, weeks.length - 1);
+  const hover = weeks.map((w, i) => `<rect x="${(x(i) - colW / 2).toFixed(1)}" y="0" width="${colW.toFixed(1)}" height="${H}" class="hit"><title>${esc(`Week of ${statWeekLabel(w.week)}\n${series.filter((s) => !s.dash).map((s) => `${s.name}: ${statNum(Math.round(s.vals[i]))}`).join('\n')}`)}</title></rect>`).join('');
+  const yLabels = ticks.map((v) => `<span style="top:${pct(v)}">${statShort(v)}</span>`).join('');
+  const mid = weeks[Math.floor((weeks.length - 1) / 2)];
+  return `<div class="stat-line"><div class="ylab" aria-hidden="true">${yLabels}</div>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">${grid}${lines}${hover}</svg></div>
+    <div class="axis stat-line-axis"><span>${esc(statWeekLabel(weeks[0].week))}</span><span>${esc(statWeekLabel(mid.week))}</span><span>this week</span></div>`;
+}
+
+function statsSegHTML(attr, opts, cur, label) {
+  return `<div class="option-row" role="group" aria-label="${label}">${opts.map(([v, t]) =>
+    `<button class="option${cur === v ? ' on' : ''}" type="button" aria-pressed="${cur === v}" data-${attr}="${v}">${t}</button>`).join('')}</div>`;
 }
 
 function statsPageHTML() {
   const s = statsView.data;
-  const scope = `<div class="option-row" role="group" aria-label="Scope">${[['protected', 'Team tip'], ['all', 'All branches']].map(([v, t]) =>
-    `<button class="option${statsView.scope === v ? ' on' : ''}" type="button" aria-pressed="${statsView.scope === v}" data-stats-scope="${v}">${t}</button>`).join('')}</div>`;
+  const plan = statsPlan();
+  if (plan === 'out') {
+    return `<h1>Statistics</h1><p class="lede">How this repository grows, who and what writes it, and when. Read from git history on this Mac.</p>
+      <div class="list">${settingsRow('user-circle-dashed', 'Sign in to see statistics', '', 'A free Plenum account is enough.', '<button class="btn primary" type="button" data-stats-signin>Sign in</button>')}</div>`;
+  }
+  const pro = plan === 'pro';
+  const tab = activeTab();
+  const stripped = (state.team.status?.conventions?.agentTrailers || 'keep') !== 'keep';
   const lede = s
-    ? `${s.scope === 'all' ? 'Every local and remote branch' : `Commits on <span class="mono">${esc(s.teamRef)}</span>, the team tip`} in ${esc(activeTab()?.title || 'this repository')}.${s.truncated ? ' Newest 20,000 commits only.' : ''}`
-    : (statsView.loading ? 'Reading history…' : (statsView.error ? 'Couldn’t read this history.' : 'No statistics yet.'));
-  const head = `<h1>Statistics</h1><p class="lede">${lede}</p>${scope}`;
+    ? `${s.scope === 'all' ? 'Every local and remote branch' : `Commits on <span class="mono">${esc(s.teamRef)}</span>, the team tip`} in ${esc(tab?.title || 'this repository')}${s.who === 'me' ? ', yours only' : ''}.${s.truncated ? ` Newest ${statNum(s.limit)} commits only.` : ''}`
+    : (statsView.loading || plan === 'unknown' ? 'Reading history…' : (statsView.error ? 'Couldn’t read this history.' : 'No statistics yet.'));
+  const controls = `<div class="stat-controls">${statsSegHTML('stats-scope', [['protected', 'Team tip'], ['all', 'All branches']], statsView.scope, 'Scope')}${statsSegHTML('stats-who', [['all', 'Everyone'], ['me', 'Just you']], statsView.who, 'Whose commits')}${statsSegHTML('stats-range', STATS_RANGES.map(([k]) => [k, k]), statsView.range, 'Range')}</div>`;
+  const head = `<h1>Statistics</h1><p class="lede">${lede}</p>${controls}`;
+  if (statsView.noIdentity) {
+    return `${head}<div class="list">${settingsRow('user', 'Who are you in git?', '', 'Set your git name and email to see only your commits.', '<button class="btn" type="button" data-stats-identity>Open Accounts</button>')}</div>`;
+  }
   if (!s) {
-    if (statsView.loading) return head;
+    if (statsView.loading || plan === 'unknown') return head;
     if (statsView.error) {
       return `${head}<div class="list">${settingsRow('warning-circle', 'Couldn’t load statistics', '', esc(statsView.error), `<button class="btn" type="button" data-stats-retry>Retry</button>`)}</div>`;
     }
     return `${head}<p class="lede stat-empty">Open a repository with commits to see statistics.</p>`;
   }
-  if (!s.commits) return `${head}<p class="lede stat-empty">No commits here yet.</p>`;
+  if (!s.commits) {
+    return `${head}<p class="lede stat-empty">${s.who === 'me' ? `No commits from you here. Plenum looked for ${esc(statsMe().emails.join(', ') || statsMe().names.join(', '))}.` : 'No commits here yet.'}</p>`;
+  }
   const softError = statsView.error && !statsView.loading
     ? `<div class="list">${settingsRow('warning-circle', 'Couldn’t refresh statistics', '', esc(statsView.error), `<button class="btn" type="button" data-stats-retry>Retry</button>`)}</div>`
     : '';
 
-  const n = (x) => Number(x).toLocaleString();
+  const n = statNum;
   const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
   const date = (unix) => new Date(unix * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-  const color = (tool) => STAT_COLORS[Math.max(0, s.weekly.tools.indexOf(tool))] || STAT_COLORS.at(-1);
-  const agentCommits = s.kinds.assisted + s.kinds.agent + s.kinds.mixed;
+  const me = statsMe();
+  const mine = s.who === 'me';
+  const span = STATS_RANGES.find(([k]) => k === statsView.range)?.[1] ?? 26;
+  const weeks = s.weeks.slice(-Math.min(span, s.weeks.length));
+  const rangeName = { '6M': 'in 6 months', '1Y': 'in a year', All: 'since the first commit' }[statsView.range];
+  const scaleCtl = statsSegHTML('stats-scale', [['linear', 'Linear'], ['log', 'Log']], statsView.log ? 'log' : 'linear', 'Scale');
 
-  // Hero: how much of this history had an AI hand in it, split by tool.
-  const totals = s.weekly.tools.map((t) => [t, s.weekly.totals[t] || 0]);
-  const hero = `<section class="stat-hero">
-    <div class="big">${pct(agentCommits, s.commits)}<small>%</small></div>
-    <div class="what">of ${n(s.commits)} commits had an AI hand in them
-      <small>${agentCommits === s.commits ? 'Every single one. Respect.' : agentCommits === 0 ? 'Pure human. Suspiciously pure.' : `${n(s.commits - agentCommits)} were typed by humans alone.`}</small></div>
-    <div class="split" role="img" aria-label="Commits by tool">${totals.map(([t, v]) => `<i style="width:${(v / s.commits) * 100}%;background:${color(t)}" title="${esc(t)}: ${n(v)}"></i>`).join('')}</div>
-    <div class="legend">${totals.map(([t, v]) => `<span><i style="background:${color(t)}"></i>${t === 'Human' ? '' : aiToolPillIconHTML(t)}${esc(t === 'Human' ? 'No AI' : t)} <b>${n(v)}</b> · ${pct(v, s.commits)}%</span>`).join('')}</div>
-  </section>`;
+  // Lines of code over time. Exact only on the team tip, where today's count anchors the history.
+  let growth;
+  let chartUpsell = false; // one Upgrade button per page
+  if (!s.anchored && !mine) {
+    growth = `<div class="group-head">Lines of code<small>Measured on the team tip, because branches overlap. Switch Scope to Team tip to see it.</small></div>`;
+  } else if (weeks.filter((w) => w.week >= s.firstWeek).length < 2) {
+    growth = `<div class="group-head">Lines of code<small>Shows once there are two weeks of history.</small></div>`;
+  } else {
+    // Weeks before the first commit would only pad the line and skew the trend.
+    const lineWeeks = weeks.filter((w) => w.week >= s.firstWeek);
+    const total = lineWeeks.map((w) => w.size);
+    const change = total.at(-1) - (lineWeeks[0].size - (lineWeeks[0].added - lineWeeks[0].deleted));
+    const fit = mine ? null : statsGrowthFit(total);
+    const pickable = !mine && pro ? s.people.filter((p) => p.weekNet) : [];
+    const picked = pickable.filter((p) => statsView.picked.has(p.key));
+    const offset = s.weeks.length - lineWeeks.length;
+    const series = [
+      { name: mine ? 'Your net lines' : 'Repository', vals: total.map((v) => Math.max(0, v)), color: 'var(--ink-muted)', area: true },
+      ...picked.map((p, i) => ({ name: p.name, vals: p.weekNet.slice(offset).map((v) => Math.max(0, v)), color: PICK_COLORS[i % PICK_COLORS.length] })),
+      ...(fit ? [{ name: 'Trend', vals: fit.curve, color: 'var(--ink-tertiary)', dash: true }] : []),
+    ];
+    const kpis = `<div class="stat-kpis">
+      <span><b>${total.at(-1) < 0 ? '−' : ''}${n(Math.abs(total.at(-1)))}</b> ${mine ? 'net lines from you' : 'lines'}</span>
+      <span><b class="${change >= 0 ? 'up' : ''}">${change >= 0 ? '+' : '−'}${n(Math.abs(change))}</b> ${rangeName}</span>
+      ${fit ? `<span><b>${fit.months < 10 ? fit.months.toFixed(1) : Math.round(fit.months)}</b> months to double · +${Math.round(fit.perMonth * 100)}% a month</span>` : ''}
+    </div>`;
+    const legend = series.length > 1
+      ? `<div class="legend">${series.map((x) => `<span><i style="background:${x.color}${x.dash ? ';height:2px' : ''}"></i>${esc(x.dash && fit ? `Trend · doubles every ${fit.months < 10 ? fit.months.toFixed(1) : Math.round(fit.months)} months` : x.name)}</span>`).join('')}</div>`
+      : '';
+    const picker = pickable.length > 1
+      ? `<div class="option-row stat-pick" role="group" aria-label="Compare contributors">${pickable.map((p) =>
+        `<button class="option${statsView.picked.has(p.key) ? ' on' : ''}" type="button" aria-pressed="${statsView.picked.has(p.key)}" data-stats-pick="${esc(p.key)}" title="${esc((p.emails || []).join(', '))}">${esc(p.name)}</button>`).join('')}</div>`
+      : (!mine && !pro && s.people.length > 1 && (chartUpsell = true)
+        ? `<p class="stat-upsell">Compare contributors on this chart with Pro. <button class="btn" type="button" data-stats-upgrade>Upgrade</button></p>`
+        : '');
+    const note = statsView.log
+      ? 'On a log scale steady growth is a straight line; steeper means faster.'
+      : 'Switch to Log to see whether growth is speeding up or slowing down.';
+    growth = `<div class="group-head stat-head"><div>Lines of code<small>Lines added minus lines removed. Lockfiles and generated files left out.${s.truncated ? ' Counted from the oldest loaded commit.' : ''}</small></div>
+      <div class="stat-head-ctl">${scaleCtl}</div></div>
+      ${picker}
+      <div class="stat-chart">${kpis}${statsLineChartHTML(lineWeeks, series, { log: statsView.log, label: `Lines of code, ${statsView.log ? 'log' : 'linear'} scale` })}${legend}<p class="stat-note">${note}</p></div>`;
+  }
 
   const facts = `<div class="list stat-facts">${[
-    settingsRow('git-commit', 'Commits', '', `${n(s.merges)} merges · since ${date(s.first)}`, `<span class="stat-num"><b>${n(s.commits)}</b></span>`),
-    settingsRow('plus', 'Lines', '', `−${n(s.deleted)} removed`, `<span class="stat-num"><b>+${n(s.added)}</b></span>`),
-    settingsRow('user', 'Contributors', '', '', `<span class="stat-num"><b>${n(s.people.length)}</b></span>`),
-    settingsRow('clock', 'Per active day', '', `${n(s.activeDays)} active day${s.activeDays === 1 ? '' : 's'}`, `<span class="stat-num"><b>${s.perActiveDay.toFixed(1)}</b></span>`),
+    settingsRow('git-commit', 'Commits', '', `${n(s.activeDays)} active day${s.activeDays === 1 ? '' : 's'} · since ${date(s.first)}${s.merges ? ` · ${n(s.merges)} merge${s.merges === 1 ? '' : 's'}` : ''}`, `<span class="stat-num"><b>${n(s.commits)}</b></span>`),
+    settingsRow('plus', 'Net lines', '', `+${n(s.added)} −${n(s.deleted)} · lockfiles and generated files left out`, `<span class="stat-num"><b>${s.added - s.deleted < 0 ? '−' : ''}${n(Math.abs(s.added - s.deleted))}</b></span>`),
+    ...(mine ? [] : [settingsRow('users-three', 'Contributors', '', s.agentCommits ? `${n(s.agentCommits)} commits by agents and bots aren’t counted as people` : '', `<span class="stat-num"><b>${n(s.people.length)}</b></span>`)]),
   ].join('')}</div>`;
 
-  // Hall of fame: yours + repo by default; everyone is opt-in; categories are configurable (#106).
-  const fameMode = state.prefs.statsFame === 'all' ? 'all' : 'mine';
-  const fameCats = normalizeFameCategories(state.prefs.statsFameCategories);
-  const fameCatSet = new Set(fameCats);
-  const me = statsIdentity();
-  const shownAwards = filterAwardsByCategories(s.awards, fameCats);
-  const mine = shownAwards.filter((a) => awardIsMine(a, me));
-  const repoAwards = shownAwards.filter((a) => a.scope === 'repo');
-  const others = shownAwards.filter((a) => a.scope === 'person' && !awardIsMine(a, me));
-  const fameToggle = `<div class="option-row" role="group" aria-label="Hall of fame">${[['mine', 'Yours + repo'], ['all', 'Everyone']].map(([v, t]) =>
-    `<button class="option${fameMode === v ? ' on' : ''}" type="button" aria-pressed="${fameMode === v}" data-stats-fame="${v}">${t}</button>`).join('')}
-    <button class="option${statsView.fameCatsOpen ? ' on' : ''}" type="button" aria-pressed="${statsView.fameCatsOpen}" data-fame-cats-toggle>Categories</button></div>`;
-  const fameCatsPanel = statsView.fameCatsOpen
-    ? `<div class="fame-cats" role="group" aria-label="Hall of fame categories">${FAME_CATEGORIES.map((c) =>
-      `<button class="option${fameCatSet.has(c.id) ? ' on' : ''}" type="button" aria-pressed="${fameCatSet.has(c.id)}" data-fame-cat="${c.id}" title="${c.scope === 'repo' ? 'Repo title' : 'Person title'}">${esc(c.title)}</button>`).join('')}</div>`
-    : '';
-  const block = (title, detail, list) => list.length
-    ? `<div class="group-head">${title}<small>${detail}</small></div><div class="list">${list.map(awardRowHTML).join('')}</div>`
-    : '';
-  const awards = (mine.length || repoAwards.length || (fameMode === 'all' && others.length))
-    ? `${fameToggle}${fameCatsPanel}
-      ${block('Your titles', me.email || me.name ? `Matched to ${esc(me.email || me.name)}.` : 'Set a git email in Accounts to claim titles.', mine)}
-      ${block('The repo', 'About the history, not a person.', repoAwards)}
-      ${fameMode === 'all' ? block('Everyone else', 'Competitive titles across contributors.', others) : ''}`
-    : `<div class="group-head">Hall of fame<small>Nothing earned yet on this history${fameCats.length < FAME_CATEGORIES.length ? ' with the selected categories' : ''}.</small></div>${fameToggle}${fameCatsPanel}`;
-
-  // Agents over time: one stacked bar per week, last 52 weeks.
-  const wk = s.weekly.weeks;
-  const wmax = Math.max(1, ...wk.map((w) => Object.values(w.counts).reduce((x, y) => x + y, 0)));
+  // Commits per week by tool. AI credit is a floor: tools that leave no trace, and stripped credit lines, don't show.
+  const color = (tool) => STAT_COLORS[Math.max(0, s.tools.indexOf(tool))] || STAT_COLORS.at(-1);
+  const wmax = Math.max(1, ...weeks.map((w) => Object.values(w.counts).reduce((a, b) => a + b, 0)));
   const ww = 10;
-  const stacked = wk.map((w, i) => {
+  const bars = weeks.map((w, i) => {
     let y = 70;
-    return s.weekly.tools.map((t) => {
+    return s.tools.map((t) => {
       const v = w.counts[t] || 0;
       if (!v) return '';
       const h = (v / wmax) * 68;
       y -= h;
-      return `<rect x="${i * ww}" y="${y.toFixed(1)}" width="${ww - 2}" height="${h.toFixed(1)}" style="fill:${color(t)}"><title>${s.weekly.unit === 'day' ? '' : 'Week of '}${w.week}: ${esc(t)} ${v}</title></rect>`;
+      return `<rect x="${i * ww}" y="${y.toFixed(1)}" width="${ww - 2}" height="${h.toFixed(1)}" style="fill:${color(t)}"><title>Week of ${esc(statWeekLabel(w.week))}: ${esc(t === 'Human' ? 'No AI credit' : t)} ${v}</title></rect>`;
     }).join('');
   }).join('');
-  const over = s.weekly.tools.length < 2 ? '' : `<div class="stat-chart"><svg viewBox="0 0 ${wk.length * ww} 70" preserveAspectRatio="none" role="img" aria-label="Commits per ${s.weekly.unit} by tool, last ${wk.length} ${s.weekly.unit}s">${stacked}</svg>
-    <div class="axis"><span>${esc(wk[0].week)}</span><span>busiest ${s.weekly.unit} ${wmax}</span><span>${s.weekly.unit === 'day' ? 'today' : 'this week'}</span></div>
-    <div class="legend">${s.weekly.tools.map((t) => `<span><i style="background:${color(t)}"></i>${esc(t === 'Human' ? 'No AI' : t)}</span>`).join('')}</div></div>`;
-
-  const max = Math.max(1, ...s.series.map((d) => d.n));
-  const bw = 6;
-  const bars = s.series.map((d, i) => {
-    const h = d.n ? Math.max(2, Math.round((d.n / max) * 60)) : 1;
-    return `<rect x="${i * bw}" y="${62 - h}" width="${bw - 1.5}" height="${h}" rx="1" class="${d.n ? '' : 'zero'}"><title>${d.day}: ${d.n} commit${d.n === 1 ? '' : 's'}</title></rect>`;
-  }).join('');
-  const daily = `<div class="stat-chart"><svg viewBox="0 0 ${s.series.length * bw} 64" preserveAspectRatio="none" role="img" aria-label="Commits per day, last ${s.series.length} days">${bars}</svg>
-    <div class="axis"><span>${esc(s.series[0].day)}</span><span>busiest day ${max}</span><span>today</span></div></div>`;
+  const aiLine = s.aiCommits
+    ? `At least ${pct(s.aiCommits, s.commits)}% of commits credit an AI tool.`
+    : 'No AI credit found in these commits.';
+  const floorNote = stripped && s.scope === 'protected'
+    ? ' Your AI co-author lines setting removes credit from commits made in Plenum, so the real share is higher.'
+    : ' Tools that leave no credit line aren’t counted.';
+  const perWeek = `<div class="group-head">Commits per week<small>${aiLine}${floorNote}</small></div>
+    <div class="stat-chart"><svg viewBox="0 0 ${weeks.length * ww} 70" preserveAspectRatio="none" role="img" aria-label="Commits per week by tool, ${esc(rangeName)}">${bars}</svg>
+    <div class="axis"><span>${esc(statWeekLabel(weeks[0].week))}</span><span>busiest week ${wmax}</span><span>this week</span></div>
+    ${s.tools.length > 1 ? `<div class="legend">${s.tools.map((t) => `<span><i style="background:${color(t)}"></i>${t === 'Human' ? '' : aiToolPillIconHTML(t)}${esc(t === 'Human' ? 'No AI credit' : t)} <b>${n(s.totals[t] || 0)}</b></span>`).join('')}</div>` : ''}</div>`;
 
   const bar = (v, of) => `<span class="bar"><i style="width:${of ? Math.max(1, Math.round((v / of) * 100)) : 0}%"></i></span>`;
-  const topLines = Math.max(1, ...s.people.map((p) => p.added));
-  const canCombine = s.people.length > 1;
-  const combining = statsView.combining && canCombine;
-  const busy = statsView.loading || statsView.saving;
-  const hasMerged = s.people.some((p) => p.groupKeys?.length >= 2);
-  const selCount = combining ? statsView.selected.size : 0;
-  const peopleHead = `<div class="group-head stat-people-head">
-    <div>Who writes the most code<small>Lines added, merges left out. Combined identities stay local to Plenum and never modify <span class="mono">.mailmap</span>.</small></div>
-    ${canCombine && !combining ? `<button class="btn" type="button" data-stats-combine-start${busy ? ' disabled' : ''}>Combine</button>` : ''}
-  </div>`;
-  const combineBar = combining ? `<div class="stat-combine-bar" role="region" aria-label="Combine contributors">
-    <div class="stat-combine-summary">
-      <span class="stat-combine-count">${selCount ? `${selCount} selected` : 'Pick 2 or more contributors'}</span>
-      <input class="input stat-combine-name" type="text" data-stats-combine-name value="${esc(statsView.combineName)}" placeholder="Combined display name" aria-label="Combined display name"${busy ? ' disabled' : ''} />
-    </div>
-    <div class="stat-combine-actions">
-      <button class="btn" type="button" data-stats-combine-cancel>Cancel</button>
-      <button class="btn primary" type="button" data-stats-combine-apply${selCount < 2 || !statsView.combineName.trim() || busy ? ' disabled' : ''}>${statsView.saving ? 'Combining…' : selCount >= 2 ? `Combine (${selCount})` : 'Combine'}</button>
-    </div>
-  </div>` : '';
-  const people = s.people.map((p) => {
-    const isMerged = Boolean(p.groupKeys?.length >= 2);
-    const isSelected = combining && statsView.selected.has(p.key);
-    const emails = Array.isArray(p.emails) ? p.emails : (p.email ? [p.email] : []);
-    const emailText = emails.length ? emails.join(', ') : 'No email';
-    const identities = Array.isArray(p.identities) ? p.identities : [];
-    const seenIdKeys = new Set(identities.map((id) => id.key));
-    const tooltipLines = identities.map((id) =>
-      `${id.name || 'Unknown'} ${id.email ? `<${id.email}>` : '(no email)'} · ${n(id.commits)}`);
-    for (const k of (p.groupKeys || [])) {
-      if (!seenIdKeys.has(k)) tooltipLines.push(`${k} · not in this scope`);
-    }
-    const emailTooltip = tooltipLines.length
-      ? tooltipLines.join('\n')
-      : (emails.length ? emails.join(', ') : 'No commit email');
-    const lead = combining
-      ? `<input type="checkbox" class="stat-person-check" data-stats-person-check="${esc(p.key)}"${isSelected ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="Select ${esc(p.name)}" />`
-      : iconHTML('user');
-    const meta = `${n(p.commits)} commit${p.commits === 1 ? '' : 's'}${p.withAgent ? ` · ${pct(p.withAgent, p.commits)}% with an agent` : ''}`;
-    const tail = !combining && isMerged
-      ? `<button class="btn stat-split-btn" type="button" data-stats-split="${esc(p.key)}"${busy ? ' disabled' : ''}>Split</button>`
-      : (hasMerged && !combining ? '<span class="stat-split-slot" aria-hidden="true"></span>' : '<span></span>');
-    return `<div class="list-row stat-person${combining ? ' combining' : ''}${isSelected ? ' selected' : ''}" data-stats-person-row="${esc(p.key)}">
-      ${lead}
-      <div class="name">
-        <div class="stat-person-title">
-          <span class="stat-person-name" title="${esc(p.name)}">${esc(p.name)}</span>
-          <span class="stat-person-email${emails.length ? ' mono' : ' empty'}" title="${esc(emailTooltip)}">${esc(emailText)}</span>
-          ${isMerged ? `<span class="stat-person-badge" title="${esc(emailTooltip)}">${p.groupKeys.length} merged</span>` : ''}
-        </div>
-        <small>${meta}</small>
-      </div>
-      <div class="detail">${bar(p.added, topLines)}</div>
-      <span class="stat-num"><b>+${n(p.added)}</b> −${n(p.deleted)}</span>
-      ${tail}
+  const topFile = Math.max(1, ...s.files.map((f) => f.commits));
+  const files = s.files.length
+    ? `<div class="group-head">Most-changed files<small>Files touched by the most commits. Often where bugs and design pressure collect.</small></div>
+      <div class="list">${s.files.map((f) => settingsRow('files', `<span class="mono stat-path" title="${esc(f.path)}">${esc(f.path.length > 44 ? `…${f.path.slice(-43)}` : f.path)}</span>`, `+${n(f.added)} −${n(f.deleted)}`, bar(f.commits, topFile), `<span class="stat-num"><b>${n(f.commits)}</b> commits</span>`)).join('')}</div>`
+    : '';
+
+  // Contributors: Pro lists everyone and can combine identities; other accounts see their own row.
+  let people = '';
+  if (!mine && s.people.length) {
+    const canCombine = pro && s.people.length > 1;
+    const combining = statsView.combining && canCombine;
+    const busy = statsView.loading || statsView.saving;
+    const rows = pro ? s.people : s.people.filter((p) => personIsMe(p, me));
+    const hasMerged = rows.some((p) => p.groupKeys?.length >= 2);
+    const selCount = combining ? statsView.selected.size : 0;
+    const peopleHead = `<div class="group-head stat-people-head">
+      <div>Contributors<small>${pro ? 'Combined identities stay in Plenum and never change <span class="mono">.mailmap</span>.' : 'Your own row. Pro lists every contributor.'}</small></div>
+      ${canCombine && !combining ? `<button class="btn" type="button" data-stats-combine-start${busy ? ' disabled' : ''}>Combine</button>` : ''}
     </div>`;
-  }).join('');
+    const combineBar = combining ? `<div class="stat-combine-bar" role="region" aria-label="Combine contributors">
+      <div class="stat-combine-summary">
+        <span class="stat-combine-count">${selCount ? `${selCount} selected` : 'Pick 2 or more contributors'}</span>
+        <input class="input stat-combine-name" type="text" data-stats-combine-name value="${esc(statsView.combineName)}" placeholder="Combined display name" aria-label="Combined display name"${busy ? ' disabled' : ''} />
+      </div>
+      <div class="stat-combine-actions">
+        <button class="btn" type="button" data-stats-combine-cancel>Cancel</button>
+        <button class="btn primary" type="button" data-stats-combine-apply${selCount < 2 || !statsView.combineName.trim() || busy ? ' disabled' : ''}>${statsView.saving ? 'Combining…' : selCount >= 2 ? `Combine (${selCount})` : 'Combine'}</button>
+      </div>
+    </div>` : '';
+    const topNet = Math.max(1, ...rows.map((p) => Math.abs(p.added - p.deleted)));
+    const personRow = (p) => {
+      const isMerged = Boolean(p.groupKeys?.length >= 2);
+      const isSelected = combining && statsView.selected.has(p.key);
+      const emails = Array.isArray(p.emails) ? p.emails : (p.email ? [p.email] : []);
+      const identities = Array.isArray(p.identities) ? p.identities : [];
+      const seenIdKeys = new Set(identities.map((id) => id.key));
+      const tooltipLines = identities.map((id) => `${id.name || 'Unknown'} ${id.email ? `<${id.email}>` : '(no email)'} · ${n(id.commits)}`);
+      for (const k of (p.groupKeys || [])) if (!seenIdKeys.has(k)) tooltipLines.push(`${k} · not in this scope`);
+      const emailTooltip = tooltipLines.length ? tooltipLines.join('\n') : (emails.length ? emails.join(', ') : 'No commit email');
+      const lead = combining
+        ? `<input type="checkbox" class="stat-person-check" data-stats-person-check="${esc(p.key)}"${isSelected ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="Select ${esc(p.name)}" />`
+        : iconHTML('user');
+      const meta = `${n(p.commits)} commit${p.commits === 1 ? '' : 's'} · ${pct(p.withAgent, p.commits)}% with AI credit`;
+      const tail = !combining && isMerged && pro
+        ? `<button class="btn stat-split-btn" type="button" data-stats-split="${esc(p.key)}"${busy ? ' disabled' : ''}>Split</button>`
+        : (hasMerged && !combining ? '<span class="stat-split-slot" aria-hidden="true"></span>' : '<span></span>');
+      const netLines = p.added - p.deleted;
+      return `<div class="list-row stat-person${combining ? ' combining' : ''}${isSelected ? ' selected' : ''}" data-stats-person-row="${esc(p.key)}">
+        ${lead}
+        <div class="name">
+          <div class="stat-person-title">
+            <span class="stat-person-name" title="${esc(p.name)}">${esc(p.name)}</span>
+            <span class="stat-person-email${emails.length ? ' mono' : ' empty'}" title="${esc(emailTooltip)}">${esc(emails.length ? emails.join(', ') : 'No email')}</span>
+            ${isMerged ? `<span class="stat-person-badge" title="${esc(emailTooltip)}">${p.groupKeys.length} merged</span>` : ''}
+          </div>
+          <small>${meta}</small>
+        </div>
+        <div class="detail">${bar(Math.abs(netLines), topNet)}</div>
+        <span class="stat-num" title="+${n(p.added)} −${n(p.deleted)}"><b>${netLines < 0 ? '−' : ''}${n(Math.abs(netLines))}</b> net</span>
+        ${tail}
+      </div>`;
+    };
+    const list = rows.map(personRow).join('')
+      || settingsRow('user', 'No commits from you here', '', `Plenum looked for ${esc(me.emails.join(', ') || me.names.join(', ') || 'your git identity')}.`);
+    const upsell = !pro && s.people.length > 1
+      ? settingsRow('users-three', 'Compare every contributor', '', `${n(s.people.length)} people committed here. Pro lists them side by side and can combine their identities.`, chartUpsell ? '' : '<button class="btn" type="button" data-stats-upgrade>Upgrade</button>')
+      : '';
+    people = `${peopleHead}${combineBar}<div class="list">${list}${upsell}</div>`;
+  }
 
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const hot = Math.max(1, ...s.heat.flat());
   const peak = s.heatPeak;
-  const peakLabel = peak
-    ? `${days[peak.day]} ${String(peak.hour).padStart(2, '0')}:00`
-    : '';
+  const peakLabel = peak ? `${days[peak.day]} ${String(peak.hour).padStart(2, '0')}:00` : '';
   const heatRead = peak
     ? `<p class="stat-heat-read">Peak slot <b>${peakLabel}</b> · ${n(peak.n)} commit${peak.n === 1 ? '' : 's'}. Darker cells are busier; outlined cell is the peak.</p>`
-    : `<p class="stat-heat-read">No commits on this history yet.</p>`;
+    : '';
   const heatGrid = `<div class="stat-heat" role="img" aria-label="Commits by weekday and hour${peak ? `, peak ${peakLabel}` : ''}">${s.heat.map((row, d) =>
     `<span class="d">${days[d]}</span>${row.map((v, h) => {
       const isPeak = peak && peak.day === d && peak.hour === h;
@@ -13294,16 +13414,16 @@ function statsPageHTML() {
     }).join('')}`).join('')}
     <span></span>${Array.from({ length: 24 }, (_, h) => `<span class="h">${h % 6 === 0 ? String(h).padStart(2, '0') : ''}</span>`).join('')}</div>`;
   const heatLegend = `<div class="stat-heat-legend" aria-hidden="true"><span>Quiet</span><span class="scale">${[0.05, 0.25, 0.5, 0.75, 1].map((a) => `<i style="--a:${a}"></i>`).join('')}</span><span>Busy</span></div>`;
-  const heat = `<div class="stat-heat-wrap">${heatRead}${heatGrid}${heatLegend}</div>`;
 
   return `${head}
     ${softError}
-    ${hero}${facts}
-    ${awards}
-    ${over ? `<div class="group-head">Agents over time<small>Commits per ${s.weekly.unit}, last ${wk.length} ${s.weekly.unit}s.</small></div>${over}` : ''}
-    <div class="group-head">Commits per day<small>Last ${s.series.length} days.</small></div>${daily}
-    ${peopleHead}${combineBar}<div class="list">${people}</div>
-    <div class="group-head">When it happens<small>Weekday × hour in your local time — denser cells mean more commits.</small></div>${heat}`;
+    ${growth}
+    ${facts}
+    ${perWeek}
+    ${files}
+    ${people}
+    <div class="group-head">When it happens<small>Weekday × hour in each author’s own time zone.</small></div>
+    <div class="stat-heat-wrap">${heatRead}${heatGrid}${heatLegend}</div>`;
 }
 
 const RESOURCES_POLL_MS = 5000;
@@ -13808,11 +13928,14 @@ function stopTeamResendTimer() {
 
 async function loadTeam() {
   const before = teamNavSig(state.team.status);
+  const planBefore = statsPlan();
   try { state.team.status = await invoke('team.status'); } catch { return; }
   if (!teamLoaded()) clearTeamPanelState();
   paintAccountBtn();
   if (!state.settings.open) return;
   const { page } = state.settings;
+  // Signing in or out, or a plan change, changes what Statistics may show.
+  if (page === 'statistics' && statsPlan() !== planBefore) loadStats();
   // Account pages show the status itself; elsewhere only the sidebar changes, so typing isn't interrupted.
   if (teamNavSig(state.team.status) === before) return;
   if (TEAM_PAGES.has(page) || page === 'account') renderSettings();

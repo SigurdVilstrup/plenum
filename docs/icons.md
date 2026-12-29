@@ -171,7 +171,7 @@ All icons added for resources and usage were vendored from `@phosphor-icons/core
 | Meaning | Icon |
 | --- | --- |
 | Agent / tool fallback | `robot` |
-| Hall of fame / sparkle awards, Skills (Settings → Personal) | `sparkle` (and award-specific marks in stats) |
+| Skills (Settings → Personal) | `sparkle` |
 
 ## Do not
 

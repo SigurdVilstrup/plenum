@@ -11,7 +11,7 @@ const c = (name, email, when, subject, files, body = '') => ({
   name, email, at: when, subject, body, files: new Map(Object.entries(files)),
 });
 
-test('computeStats: people, agents, days, heatmap', () => {
+test('computeStats: people, agents, weeks, heatmap', () => {
   const now = new Date(2026, 10, 12, 15).getTime();
   const s = computeStats([
     c('Ada', 'a@x.com', at(2026, 11, 12, 9), 'feat: a', { 'a.js': { added: 100, deleted: 10 } }),
@@ -22,47 +22,52 @@ test('computeStats: people, agents, days, heatmap', () => {
   assert.equal(s.commits, 4);
   assert.equal(s.merges, 2);
   assert.equal(s.added, 106);
+  assert.equal(s.activeDays, 4);
   assert.equal(s.people[0].name, 'Ada');
   assert.equal(s.people[0].commits, 2); // emails differ only by case
   assert.equal(s.people[0].withAgent, 1);
-  assert.deepEqual(s.tools.map((t) => t.tool).sort(), ['Claude', 'Human']);
-  assert.equal(s.kinds.assisted, 1);
-  assert.equal(s.series.length, 14); // young repo: two weeks of axis, not 90 empty days
-  assert.equal(s.series.at(-1).n, 1); // today
-  assert.equal(s.series.at(-1).day, '2026-11-12');
-  assert.equal(s.longestStreak, 3); // 10, 11, 12 Nov
+  assert.deepEqual(s.tools, ['Human', 'Claude']);
+  assert.equal(s.totals.Claude, 1);
+  assert.equal(s.aiCommits, 1);
+  assert.equal(s.weeks.length, 8); // young repo: still eight weeks of axis
+  assert.equal(s.weeks.at(-1).week, '2026-11-09');
+  assert.equal(s.weeks.at(-1).counts.Human, 2);
+  assert.equal(s.weeks.at(-1).size, 91); // counted up from zero without a tip size
   assert.equal(s.heat[3][9], 1); // Thu 12 Nov 09:00
-  assert.deepEqual(s.heatPeak, { day: 1, hour: 22, n: 1 }); // tied at 1: first cell in scan order (Tue 22:00)
-  assert.deepEqual(s.awards.map((a) => a.id), ['lines', 'streak']); // four small commits earn only 105 lines and a 3-day streak
-  assert.equal(s.awards.find((a) => a.id === 'lines').scope, 'person');
-  assert.equal(s.awards.find((a) => a.id === 'streak').scope, 'repo');
-  assert.equal(s.awards.find((a) => a.id === 'lines').email, 'a@x.com');
-  assert.deepEqual(s.weekly.tools, ['Human', 'Claude']);
-  assert.equal(s.weekly.unit, 'day'); // 12 days of history
-  assert.equal(s.weekly.weeks.length, 14); // never fewer than two weeks of axis
-  assert.equal(s.weekly.totals.Claude, 1);
-  assert.equal(s.weekly.weeks.at(-1).counts.Human, 1); // today, 12 Nov
-  assert.equal(s.series.length, 14);
+  assert.deepEqual(s.files.map((f) => f.path), ['a.js', 'b.js']);
+  assert.equal(s.people[0].weekNet.at(-1), 90);
 });
 
-test('awards: need two people and a real margin, then name the winner', () => {
+test('computeStats: generated files, bots, author time zone, tip size', () => {
   const now = new Date(2026, 10, 12, 15).getTime();
-  const many = (name, n, hour, subject, body = '') => Array.from({ length: n }, (_, i) =>
-    c(name, `${name}@x.com`, at(2026, 11, 2 + (i % 5), hour), subject, { 'a.js': { added: 40, deleted: 1 } }, body));
-  const crowd = [
-    ...many('Ada', 4, 23, 'fix: night', 'Co-Authored-By: Claude <noreply@anthropic.com>'),
-    ...many('Lin', 3, 10, 'feat: day'),
+  const s = computeStats([
+    { ...c('Ada', 'a@x.com', at(2026, 11, 12), 'feat: deps', { 'package-lock.json': { added: 5000, deleted: 0 }, 'web/dist/app.js': { added: 900, deleted: 0 }, 'a.js': { added: 10, deleted: 0 } }), ad: '2026-11-08 23:10:00 -0800' },
+    c('dependabot[bot]', '49699333+dependabot[bot]@users.noreply.github.com', at(2026, 11, 11), 'chore: bump', { 'b.js': { added: 1, deleted: 1 } }),
+    c('Copilot', '198982749+Copilot@users.noreply.github.com', at(2026, 11, 10), 'fix: x', { 'c.js': { added: 3, deleted: 0 } }),
+  ], { now, size: 500 });
+  assert.equal(s.added, 14);
+  assert.deepEqual(s.files.map((f) => f.path).sort(), ['a.js', 'b.js', 'c.js']);
+  assert.equal(s.people.length, 1);
+  assert.equal(s.agentCommits, 2);
+  assert.equal(s.totals.Copilot, 1);
+  assert.equal(s.heat[6][23], 1); // the author's Sunday 23:00, whatever this machine's zone
+  assert.equal(s.weeks.at(-1).size, 500);
+  assert.equal(s.weeks.at(-2).size, 500 - 13);
+  assert.equal(s.anchored, true);
+});
+
+test('computeStats: me keeps only your commits, through any email, name or combined identity', () => {
+  const commits = [
+    c('Ada', 'ada@work.com', at(2026, 11, 1), 'a', { 'a.js': { added: 3, deleted: 0 } }),
+    c('Ada L', 'ada@home.com', at(2026, 11, 2), 'b', { 'a.js': { added: 4, deleted: 0 } }),
+    c('Lin', 'l@x.com', at(2026, 11, 3), 'c', { 'a.js': { added: 50, deleted: 0 } }),
   ];
-  const award = (list, id) => computeStats(list, { now }).awards.find((x) => x.id === id);
-  assert.equal(award(crowd, 'night').who, 'Ada');
-  assert.equal(award(crowd, 'fixes').who, 'Ada');
-  assert.equal(award(crowd, 'ai').who, 'Ada');
-  assert.equal(award(crowd, 'human').who, 'Lin');
-  assert.equal(award(crowd, 'early'), undefined); // nobody committed before 09:00
-  assert.equal(award(many('Ada', 6, 23, 'fix: solo'), 'night'), undefined); // nobody to beat
-  assert.equal(award(many('Ada', 6, 23, 'fix: solo'), 'file').who, null); // repo-wide still shows
-  assert.equal(award(crowd, 'file').scope, 'repo');
-  assert.equal(award(crowd, 'night').scope, 'person');
+  assert.equal(computeStats(commits, { me: { emails: ['ADA@work.com'] } }).added, 3);
+  assert.equal(computeStats(commits, { me: { emails: [], names: ['ada l'] } }).added, 0); // has an email: names don't claim it
+  assert.equal(computeStats([...commits, c('Ada L', '', at(2026, 11, 4), 'd', { 'a.js': { added: 9, deleted: 0 } })], { me: { emails: [], names: ['Ada L'] } }).added, 9);
+  const grouped = computeStats(commits, { me: { emails: ['ada@work.com'] }, groups: [{ name: 'Ada', keys: ['ada@work.com', 'ada@home.com'] }] });
+  assert.equal(grouped.commits, 2);
+  assert.equal(grouped.people.length, 1);
 });
 
 test('heatPeak: empty and ties pick the first cell', () => {
@@ -73,19 +78,20 @@ test('heatPeak: empty and ties pick the first cell', () => {
   assert.deepEqual(heatPeak(heat), { day: 1, hour: 3, n: 2 });
 });
 
-test('computeStats: old history buckets by week and keeps 90 days', () => {
+test('computeStats: old history gets a week for every week since the first commit', () => {
   const now = new Date(2026, 10, 12, 15).getTime();
-  const s = computeStats([c('Ada', 'a@x.com', at(2026, 1, 5), 'feat: old', {}), c('Ada', 'a@x.com', at(2026, 11, 12), 'feat: new', {})], { now });
-  assert.equal(s.weekly.unit, 'week');
-  assert.equal(s.weekly.weeks.length, 52);
-  assert.equal(s.series.length, 90);
+  const s = computeStats([c('Ada', 'a@x.com', at(2025, 1, 6), 'feat: old', {}), c('Ada', 'a@x.com', at(2026, 11, 12), 'feat: new', {})], { now });
+  assert.equal(s.weeks[0].week, '2025-01-06');
+  assert.equal(s.firstWeek, '2025-01-06');
+  assert.equal(s.weeks.length, 97); // 6 Jan 2025 to 9 Nov 2026
 });
 
 test('computeStats: empty', () => {
   const s = computeStats([]);
   assert.equal(s.commits, 0);
   assert.equal(s.first, null);
-  assert.equal(s.perCalendarDay, 0);
+  assert.equal(s.weeks.length, 8);
+  assert.equal(s.heatPeak, null);
 });
 
 test('loadStats: protected scope ignores other branches, all scope sees them', async () => {
@@ -105,7 +111,9 @@ test('loadStats: protected scope ignores other branches, all scope sees them', a
   assert.equal(prot.teamRef, 'main');
   const all = await loadStats(dir, 'all');
   assert.equal(all.commits, 2);
-  assert.equal(all.tools.find((t) => t.tool === 'Claude').commits, 1);
+  assert.equal(all.totals.Claude, 1);
+  assert.equal(prot.weeks.at(-1).size, 2); // f.txt, measured at the tip
+  assert.equal(all.anchored, false);
   assert.equal(all.root, fs.realpathSync(dir));
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -121,7 +129,7 @@ test('computeStats: lists all contributors without 12-person cap and sorts deter
   assert.equal(s.people[14].name, 'Dev 01');
 });
 
-test('computeStats: groups identities locally, preserves off-scope groupKeys, and aggregates awards', () => {
+test('computeStats: groups identities locally and preserves off-scope groupKeys', () => {
   const now = new Date(2026, 10, 12, 15).getTime();
   const commits = [
     c('Sigurd', 'sigurd@work.com', at(2026, 11, 10, 23), 'feat: one', { 'a.js': { added: 60, deleted: 5 } }),
@@ -129,12 +137,7 @@ test('computeStats: groups identities locally, preserves off-scope groupKeys, an
     c('Sigurd V', 'sigurd@home.com', at(2026, 11, 12, 23), 'fix: three', { 'a.js': { added: 50, deleted: 10 } }),
     c('Ada', 'ada@x.com', at(2026, 11, 12, 10), 'feat: ada', { 'b.js': { added: 110, deleted: 0 } }),
   ];
-  // Before combining: Sigurd split across 2 entries; neither reaches NIGHT_MIN=3 alone.
-  const raw = computeStats(commits, { now });
-  assert.equal(raw.people.length, 3);
-  assert.equal(raw.awards.find((a) => a.id === 'night'), undefined);
-
-  // After combining: 1 Sigurd entry with 3 night commits, both emails, and Night owl award.
+  assert.equal(computeStats(commits, { now }).people.length, 3);
   const combined = computeStats(commits, {
     now,
     groups: [{ name: 'Sigurd Vilstrup', keys: ['sigurd@work.com', 'sigurd@home.com', 'sigurd@other.com'] }],
@@ -148,12 +151,9 @@ test('computeStats: groups identities locally, preserves off-scope groupKeys, an
   assert.deepEqual(sig.emails, ['sigurd@work.com', 'sigurd@home.com']);
   assert.deepEqual(sig.groupKeys, ['sigurd@work.com', 'sigurd@home.com', 'sigurd@other.com']);
   assert.equal(sig.identities.length, 2);
-  const night = combined.awards.find((a) => a.id === 'night');
-  assert.equal(night.who, 'Sigurd Vilstrup');
-  assert.deepEqual(night.emails, ['sigurd@work.com', 'sigurd@home.com']);
 });
 
-test('computeStats: empty-email authors do not collide with email keys and solo combined stops self-competition', () => {
+test('computeStats: empty-email authors do not collide with email keys', () => {
   const now = new Date(2026, 10, 12, 15).getTime();
   const commits = [
     c('a@x.com', '', at(2026, 11, 10, 23), 'feat: no email', { 'a.js': { added: 100, deleted: 0 } }),
@@ -169,7 +169,6 @@ test('computeStats: empty-email authors do not collide with email keys and solo 
     groups: [{ name: 'Ada', keys: ['a@x.com', 'name:a@x.com'] }],
   });
   assert.equal(merged.people.length, 1);
-  assert.equal(merged.awards.find((a) => a.id === 'lines'), undefined);
 });
 
 test('loadStats: passes groups from getGroups(top)', async () => {

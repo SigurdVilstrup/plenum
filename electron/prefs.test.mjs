@@ -62,13 +62,6 @@ test('setPrefs toggles tabFavicons', () => {
   assert.equal(setPrefs({ tabFavicons: true }, dir).tabFavicons, true);
 });
 
-test('setPrefs accepts statsFame mine|all', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
-  assert.equal(getPrefs(dir).statsFame, 'mine');
-  assert.equal(setPrefs({ statsFame: 'all' }, dir).statsFame, 'all');
-  assert.equal(setPrefs({ statsFame: 'nope' }, dir).statsFame, 'all');
-});
-
 test('forcePushMode defaults to lease and sanitizes', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   assert.equal(getPrefs(dir).forcePushMode, 'lease');
@@ -77,12 +70,13 @@ test('forcePushMode defaults to lease and sanitizes', () => {
   assert.equal(setPrefs({ forcePushMode: 'lease' }, dir).forcePushMode, 'lease');
 });
 
-test('statsFameCategories defaults to five and sanitizes', () => {
+test('retired hall of fame prefs are dropped', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
-  assert.deepEqual(getPrefs(dir).statsFameCategories, ['ai', 'lines', 'biggest', 'fav', 'streak']);
-  const p = setPrefs({ statsFameCategories: ['night', 'nope', 'night', 'file'] }, dir);
-  assert.deepEqual(p.statsFameCategories, ['night', 'file']);
-  assert.deepEqual(setPrefs({ statsFameCategories: [] }, dir).statsFameCategories, ['ai', 'lines', 'biggest', 'fav', 'streak']);
+  fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({ version: 4, statsFame: 'all', statsFameCategories: ['night'] }));
+  const p = getPrefs(dir);
+  assert.equal('statsFame' in p, false);
+  assert.equal('statsFameCategories' in p, false);
+  assert.equal('statsFame' in JSON.parse(fs.readFileSync(path.join(dir, 'prefs.json'), 'utf8')), false);
 });
 
 test('setPrefs clamps warmTabTtlMs', () => {
@@ -231,7 +225,6 @@ test('getPrefs migrates legacy all-on and v2 no-author default graph columns onc
   assert.equal(p.graphColumns.find((c) => c.id === 'author').on, true);
   assert.equal(p.graphColumns.find((c) => c.id === 'sha').on, false);
   assert.equal(p.version, 4);
-  assert.deepEqual(p.statsFameCategories, ['ai', 'lines', 'biggest', 'fav', 'streak']);
 
   // v2 default (author+sha off) upgrades to author on; v3 explicit author-off stays off.
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));

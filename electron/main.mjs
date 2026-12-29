@@ -805,10 +805,15 @@ ipcMain.handle('feedback.openInBrowser', (_e, dir) => openFeedbackInBrowser(asse
   showItemInFolder: (p) => shell.showItemInFolder(p),
 }));
 
-ipcMain.handle('stats.get', (_e, root, scope) => {
+// Statistics need a signed-in Plenum account. opts.me = { emails, names } shows only your own commits.
+ipcMain.handle('stats.get', (_e, root, scope, opts = {}) => {
+  if (!team.status().signedIn) throw new Error('Sign in to Plenum to see statistics.');
   const repo = root || activePath();
   const prefs = getPrefs(prefsDir());
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 20) : []);
+  const me = opts?.me ? { emails: list(opts.me.emails), names: list(opts.me.names) } : null;
   return loadStats(repo, scope, {
+    me,
     getGroups: (key) => prefs.repoOverrides?.[key]?.statsGroups
       || prefs.repoOverrides?.[repo]?.statsGroups
       || [],

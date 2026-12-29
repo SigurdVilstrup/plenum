@@ -57,7 +57,7 @@ const CREDIT = /^(co-authored-by|made-with|generated-with|generated-by|assisted-
 const AGENT_ONLY = /^(amp-thread-id|agent-logs-url):/i;
 
 /** The agent a co-author value credits, or null for a person. */
-function agentCoauthor(value) {
+export function agentCoauthor(value) {
   const m = /^(.*?)\s*<([^<>@\s]+)@([^<>\s]+)>\s*$/.exec(value);
   if (!m) return toolName(value); // "Made-with: Cursor", "Assisted-by: GLM-5.1 via Crush"
   const [, name, local, domain] = m;
@@ -73,7 +73,7 @@ function agentCoauthor(value) {
 
 /** The agent a credit line is for (a co-author or assisted-by trailer, a session link, or a
  * "Generated with <agent>" line), or null when the line is not agent credit. */
-function agentCredit(line) {
+export function agentCredit(line) {
   const l = line.trim();
   if (AGENT_ONLY.test(l)) return /^amp-/i.test(l) ? 'Amp' : 'Agent';
   const m = CREDIT.exec(l);

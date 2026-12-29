@@ -11,9 +11,31 @@ function git(args, cwd) {
 }
 
 test('classify assisted trailer', () => {
-  const a = classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: Claude <c@x.com>');
+  const a = classifyAuthorship('Sigurd', 's@x.com', 'Co-authored-by: Claude <noreply@anthropic.com>');
   assert.equal(a.kind, 'assisted');
   assert.equal(a.tool, 'Claude');
+});
+
+test('classify: agent authors need more than a name', () => {
+  const kind = (n, e, b = '') => { const a = classifyAuthorship(n, e, b); return a.tool ? `${a.kind}:${a.tool}` : a.kind; };
+  assert.equal(kind('Sigurd (aider)', 's@x.com'), 'agent:Aider');
+  assert.equal(kind('Copilot', '198982749+Copilot@users.noreply.github.com'), 'agent:Copilot');
+  assert.equal(kind('Copilot', '198982749+Copilot@users.noreply.github.com', 'Co-authored-by: Sigurd <s@x.com>'), 'mixed:Copilot');
+  assert.equal(kind('Cursor Agent', 'cursoragent@cursor.com'), 'agent:Cursor');
+  assert.equal(kind('devin-ai-integration[bot]', '158243242+devin-ai-integration[bot]@users.noreply.github.com'), 'agent:Devin');
+  assert.equal(kind('claude[bot]', '209825114+claude[bot]@users.noreply.github.com'), 'agent:Claude');
+  assert.equal(kind('Devin Smith', 'devin@smith.dev'), 'human'); // a person named after a tool
+  assert.equal(kind('Sigurd', 's@x.com', 'Co-authored-by: Amp Jensen <amp@jensen.dk>'), 'human');
+});
+
+test('classify: credit lines Plenum can strip also count', () => {
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', '🤖 Generated with [Claude Code](https://claude.com/claude-code)').tool, 'Claude');
+  assert.equal(classifyAuthorship('Sigurd', 's@x.com', 'Amp-Thread-ID: https://ampcode.com/threads/T-1').tool, 'Amp');
+});
+
+test('parseNumstat keeps the full path of a moved file', () => {
+  const m = parseNumstat('1\t2\tsrc/{old => new}/x.js\n3\t0\ta.js => b.js\n4\t0\t{lib => }/y.js\n');
+  assert.deepEqual([...m.keys()], ['src/new/x.js', 'b.js', 'y.js']);
 });
 
 test('classify Muse trailer', () => {

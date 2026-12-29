@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { git, gitOk } from './run.mjs';
-import { toolName } from './commit-check.mjs';
+import { agentCoauthor, agentCredit, toolName } from './commit-check.mjs';
 import { loadManifest, resourceSummary } from '../lane/manifest.mjs';
 import { laneStatus } from '../lane/status.mjs';
 import { baselineOwner, canonicalPath, getInstances, getProc, getLastTest, getResourceHints, getResourceNotices, getSelection, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
@@ -45,20 +45,29 @@ export function isLanePrepared(manifest, lanePath, isPrimary = false) {
   return true;
 }
 
+const CREDIT_KEY = /^(co-authored-by|made-with|generated-with|generated-by|assisted-by):/i;
+
+/** The agent that authored a commit, or null for a person. Needs more than a name: a vendor or noreply
+ * address, a [bot] account, or Aider's "(aider)" suffix, so a person called Devin stays a person. */
+export function authorAgent(name, email) {
+  const n = String(name || '').trim();
+  const e = String(email || '').trim();
+  if (/\(aider\)$/i.test(n)) return 'Aider';
+  if (e) return agentCoauthor(`${n} <${e}>`);
+  return /\[bot\]$/i.test(n) ? toolName(n) : null;
+}
+
+/** human | assisted (agent credit line) | agent (agent author) | mixed (agent author + human co-author).
+ * Reads the same credit lines Plenum can strip, so stats and the strip setting agree. */
 export function classifyAuthorship(name, email, body) {
-  const keys = ['co-authored-by:', 'made-with:', 'generated-with:', 'assisted-by:'];
-  const trailers = String(body || '')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => keys.some((k) => l.toLowerCase().startsWith(k)))
-    .map((l) => {
-      const lower = l.toLowerCase();
-      const key = keys.find((k) => lower.startsWith(k));
-      return l.slice(key.length).trim();
-    });
-  const authorTool = toolName(name) || toolName(email);
-  const agentTrailer = trailers.map(toolName).find(Boolean);
-  const humanTrailer = trailers.some((t) => !toolName(t));
+  let agentTrailer = null;
+  let humanTrailer = false;
+  for (const line of String(body || '').split(/\r?\n/)) {
+    const credit = agentCredit(line);
+    if (credit) agentTrailer ||= credit;
+    else if (CREDIT_KEY.test(line.trim())) humanTrailer = true;
+  }
+  const authorTool = authorAgent(name, email);
   if (authorTool && humanTrailer) return { kind: 'mixed', tool: authorTool };
   if (authorTool) return { kind: 'agent', tool: authorTool };
   if (agentTrailer) return { kind: 'assisted', tool: agentTrailer };
@@ -423,8 +432,10 @@ export function parseNumstat(text) {
     if (!rest.length) continue;
     let file = rest.join('\t');
     if (file.includes(' => ')) {
-      const right = file.split(' => ').pop();
-      file = right.replace(/^[^{]*\{/, '').replace(/\}[^}]*$/, '');
+      // "src/{old => new}/x.js" keeps the full new path; "old.js => new.js" keeps the new name.
+      file = file.includes('{')
+        ? file.replace(/\{([^{}]*) => ([^{}]*)\}/, '$2').replace(/\/{2,}/g, '/').replace(/^\//, '')
+        : file.split(' => ').pop();
     }
     const added = a === '-' ? 0 : Number(a) || 0;
     const deleted = d === '-' ? 0 : Number(d) || 0;

@@ -11,7 +11,6 @@ import {
   isLegacyDefaultGraphRefPriority,
   normalizeGraphRefPriority,
 } from './graph-ref-priority.mjs';
-import { DEFAULT_FAME_CATEGORIES, normalizeFameCategories } from './fame-categories.mjs';
 import { defaultLaneRunStrip, normalizeLaneRunStrip } from './lane-run-strip-pref.mjs';
 
 const TTL_MIN = 30_000;
@@ -43,8 +42,6 @@ export function defaultPrefs() {
     gravatar: true,
     tourDone: false,
     feedbackPrompts: true,
-    statsFame: 'mine',
-    statsFameCategories: [...DEFAULT_FAME_CATEGORIES],
     nudge: {},
     /** Stashed before quitAndInstall; consumed once on the next matching boot. */
     pendingWhatsNew: null,
@@ -96,7 +93,6 @@ const ENUMS = {
   terminal: ['terminal', 'iterm', 'windows-terminal', 'cmd', 'custom'],
   diffTool: ['internal', 'opendiff', 'vscode', 'cursor', 'windsurf'],
   mergeTool: ['internal', 'opendiff', 'vscode', 'cursor', 'windsurf'],
-  statsFame: ['mine', 'all'],
   forcePushMode: ['lease', 'force'],
   changesView: ['tree', 'path'],
   cloneProtocol: ['https', 'ssh'],
@@ -114,10 +110,11 @@ export function getPrefs(userDataDir) {
   delete merged.accent;
   delete merged.lightPalette;
   delete merged.openLaneInEditor;
+  delete merged.statsFame;
+  delete merged.statsFameCategories;
   if (!ENUMS.chroma.includes(merged.chroma)) merged.chroma = 'muted';
   if (!ENUMS.forcePushMode.includes(merged.forcePushMode)) merged.forcePushMode = 'lease';
   if (!ENUMS.changesView.includes(merged.changesView)) merged.changesView = 'tree';
-  merged.statsFameCategories = normalizeFameCategories(merged.statsFameCategories);
   const ver = Number(raw.version) || 1;
   // Collapse SHA on pre-#133 all-on prefs, and restore Author for v2 default prefs.
   const legacyGraph = isLegacyAllOnGraphColumns(raw.graphColumns)
@@ -131,7 +128,7 @@ export function getPrefs(userDataDir) {
     legacyRefPri ? defaultGraphRefPriority() : merged.graphRefPriority,
   );
   merged.laneRunStrip = normalizeLaneRunStrip(merged.laneRunStrip);
-  if (legacyGraph || legacyRefPri || ver < PREFS_VERSION || !Array.isArray(raw.statsFameCategories)) {
+  if (legacyGraph || legacyRefPri || ver < PREFS_VERSION || 'statsFame' in raw || 'statsFameCategories' in raw) {
     merged.version = PREFS_VERSION;
     write(merged, userDataDir);
   }
@@ -215,8 +212,6 @@ function sanitize(partial) {
       if (Array.isArray(v)) out[k] = normalizeGraphRefPriority(v);
     } else if (k === 'laneRunStrip') {
       if (Array.isArray(v)) out[k] = normalizeLaneRunStrip(v);
-    } else if (k === 'statsFameCategories') {
-      if (Array.isArray(v)) out[k] = normalizeFameCategories(v);
     } else if (k === 'resourcesBudgetBytes') {
       if (v === null) out[k] = null;
       else if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = Math.round(v);

@@ -4,10 +4,14 @@ import { classifyAuthorship, listWorktrees, parseNumstat, teamBranch, resolveTea
 import { sanitizeStatsGroups } from '../prefs.mjs';
 
 const DAY = 86400000;
+const MIN_WEEKS = 8;
+const PICKABLE = 12; // people who get a weekly series for the contributor picker
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const monday = (d) => { const m = new Date(d); m.setHours(12, 0, 0, 0); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return dayKey(m); };
-const WEEKS = 52;
-const DAILY_BELOW = 100; // days of history under which the agents chart buckets by day
+const monday = (d) => { const m = new Date(d); m.setHours(12, 0, 0, 0); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m; };
+
+// Lockfiles, minified bundles, source maps and vendored folders: lines nobody wrote by hand.
+const GENERATED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|composer\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|go\.sum|Podfile\.lock|Package\.resolved|flake\.lock)$|\.min\.(js|css)$|\.map$|(^|\/)(node_modules|vendor|dist)\//;
+export const isGenerated = (file) => GENERATED.test(file);
 
 /** Stable raw contributor key: lowercase email when present, otherwise `name:<lowercase>`. */
 export function rawAuthorKey(name, email) {
@@ -26,58 +30,90 @@ function buildGroupIndex(groups) {
   return map;
 }
 
+/** Matcher for "Just you": any of your emails, or a combined identity that holds one. Names only match
+ * commits without an email, so another "Your Name" with a different address isn't counted as you. */
+function meMatcher(me) {
+  if (!me) return null;
+  const emails = new Set((me.emails || []).map((e) => String(e).trim().toLowerCase()).filter(Boolean));
+  const names = new Set((me.names || []).map((n) => String(n).trim().toLowerCase()).filter(Boolean));
+  const keys = new Set([...emails, ...[...names].map((n) => `name:${n}`)]);
+  return (c, rawKey, grp) => keys.has(rawKey) || Boolean(grp?.groupKeys.some((k) => keys.has(k)));
+}
+
+/** Weekday (0 = Monday) and hour on the author's clock, read from %ai ("2026-11-12 09:00:00 +0100");
+ * commits without one fall back to this machine's clock. */
+function authorSlot(c) {
+  const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d):/.exec(c.ad || '');
+  if (m) return [(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12).getDay() + 6) % 7, Number(m[4])];
+  const d = new Date(c.at * 1000);
+  return [(d.getDay() + 6) % 7, d.getHours()];
+}
+
 /**
- * Pure: commits -> everything the Statistics page draws. Days and hours are local time.
- * commit: { name, email, at (unix s), subject, body, files: Map<path, {added, deleted}> }
+ * Pure: commits -> everything the Statistics page draws.
+ * commit: { name, email, at (unix s), ad (%ai, the author's local time), subject, body, files: Map<path, {added, deleted}> }
+ * size: lines in the tip today (generated files left out). With it, the weekly line count is exact going back;
+ * without it, it counts up from zero (your own net lines in "Just you").
  */
-export function computeStats(commits, { merges = 0, now = Date.now(), days = 90, groups = [] } = {}) {
-  const people = new Map();
+export function computeStats(commits, { merges = 0, now = Date.now(), groups = [], me = null, size = null } = {}) {
   const groupByRaw = buildGroupIndex(groups);
+  const isMe = meMatcher(me);
+  const people = new Map();
   const tools = new Map();
   const files = new Map();
-  const perDay = new Map();
-  const weekly = new Map(); // bucket key (day or monday) -> Map<tool, n>
-  const youngDays = commits.length ? Math.floor((now - Math.min(...commits.map((c) => c.at)) * 1000) / DAY) + 1 : 0;
-  const unit = youngDays <= DAILY_BELOW ? 'day' : 'week';
-  const bucket = (d) => (unit === 'day' ? dayKey(d) : monday(d));
+  const perDay = new Set();
+  const byWeek = new Map(); // monday key -> { counts: Map<tool, n>, added, deleted, people: Map<key, net> }
   const heat = Array.from({ length: 7 }, () => Array(24).fill(0));
   const kinds = { human: 0, assisted: 0, agent: 0, mixed: 0 };
+  let count = 0;
+  let agentCommits = 0;
   let added = 0;
   let deleted = 0;
   let first = Infinity;
   let last = 0;
-  let biggest = null;
 
   for (const c of commits) {
+    const rawKey = rawAuthorKey(c.name, c.email);
+    const grp = groupByRaw.get(rawKey);
+    if (isMe && !isMe(c, rawKey, grp)) continue;
+    count++;
     let a = 0;
     let d = 0;
     for (const [p, s] of c.files) {
+      if (isGenerated(p)) continue;
       a += s.added;
       d += s.deleted;
-      files.set(p, (files.get(p) || 0) + 1);
+      const f = files.get(p) || { path: p, commits: 0, added: 0, deleted: 0 };
+      f.commits++; f.added += s.added; f.deleted += s.deleted;
+      files.set(p, f);
     }
     added += a;
     deleted += d;
     const when = new Date(c.at * 1000);
-    const hour = when.getHours();
-    const dow = when.getDay();
     first = Math.min(first, c.at);
     last = Math.max(last, c.at);
-    perDay.set(dayKey(when), (perDay.get(dayKey(when)) || 0) + 1);
-    heat[(dow + 6) % 7][hour]++;
+    perDay.add(dayKey(when));
+    const [dow, hour] = authorSlot(c);
+    heat[dow][hour]++;
 
     const who = classifyAuthorship(c.name, c.email, c.body);
     kinds[who.kind]++;
     const tool = who.tool || 'Human';
-    const wk = weekly.get(bucket(when)) || new Map();
-    wk.set(tool, (wk.get(tool) || 0) + 1);
-    weekly.set(bucket(when), wk);
+    tools.set(tool, (tools.get(tool) || 0) + 1);
+    const wkKey = dayKey(monday(when));
+    const wk = byWeek.get(wkKey) || { counts: new Map(), added: 0, deleted: 0, people: new Map() };
+    wk.counts.set(tool, (wk.counts.get(tool) || 0) + 1);
+    wk.added += a;
+    wk.deleted += d;
+    byWeek.set(wkKey, wk);
 
-    const rawKey = rawAuthorKey(c.name, c.email);
-    const grp = groupByRaw.get(rawKey);
+    // Agent-authored commits and [bot] accounts count in the totals, not as people.
+    if (who.kind === 'agent' || who.kind === 'mixed' || /\[bot\]/i.test(`${c.name} ${c.email}`)) {
+      agentCommits++;
+      continue;
+    }
     const key = grp ? grp.key : rawKey;
     const cleanEmail = String(c.email || '').trim();
-    const cleanEmailLower = cleanEmail.toLowerCase();
     const p = people.get(key) || {
       key,
       name: grp ? grp.name : (String(c.name || '').trim() || cleanEmail || 'Unknown'),
@@ -85,109 +121,84 @@ export function computeStats(commits, { merges = 0, now = Date.now(), days = 90,
       emails: [],
       keys: grp ? [...grp.groupKeys] : [rawKey],
       groupKeys: grp ? [...grp.groupKeys] : null,
-      _emailSet: new Set(),
       _idMap: new Map(),
       commits: 0,
       added: 0,
       deleted: 0,
       withAgent: 0,
-      night: 0,
-      early: 0,
-      weekend: 0,
-      fixes: 0,
-      humanOnly: 0,
-      big: 0,
     };
     if (!p.email && cleanEmail) p.email = cleanEmail;
-    if (cleanEmail && !p._emailSet.has(cleanEmailLower)) {
-      p._emailSet.add(cleanEmailLower);
-      p.emails.push(cleanEmail);
-    }
-    const idEntry = p._idMap.get(rawKey) || { key: rawKey, name: String(c.name || '').trim(), email: cleanEmail, commits: 0 };
-    idEntry.commits++;
-    p._idMap.set(rawKey, idEntry);
+    if (cleanEmail && !p.emails.some((e) => e.toLowerCase() === cleanEmail.toLowerCase())) p.emails.push(cleanEmail);
+    const id = p._idMap.get(rawKey) || { key: rawKey, name: String(c.name || '').trim(), email: cleanEmail, commits: 0 };
+    id.commits++;
+    p._idMap.set(rawKey, id);
     p.commits++; p.added += a; p.deleted += d;
-    if (who.kind !== 'human') p.withAgent++; else p.humanOnly++;
-    if (hour >= 22 || hour < 5) p.night++;
-    else if (hour < 9) p.early++;
-    if (dow === 0 || dow === 6) p.weekend++;
-    if (/^fix\b/i.test(c.subject)) p.fixes++;
-    p.big = Math.max(p.big, a + d);
+    if (who.kind !== 'human') p.withAgent++;
     people.set(key, p);
-
-    const t = tools.get(tool) || { tool, commits: 0, added: 0, deleted: 0 };
-    t.commits++; t.added += a; t.deleted += d;
-    tools.set(tool, t);
-    if (!biggest || a + d > biggest.lines) biggest = { subject: c.subject, name: c.name, lines: a + d, at: c.at };
+    wk.people.set(key, (wk.people.get(key) || 0) + a - d);
   }
 
-  // Last `days` days, today included, zeros filled so the chart has a steady x axis.
-  const series = [];
-  const today = new Date(now);
-  today.setHours(12, 0, 0, 0);
-  for (let i = Math.min(days, Math.max(14, youngDays)) - 1; i >= 0; i--) {
-    const k = dayKey(new Date(today.getTime() - i * DAY));
-    series.push({ day: k, n: perDay.get(k) || 0 });
-  }
-
-  // Longest run of consecutive active days.
-  let longest = 0;
-  let run = 0;
-  let prev = null;
-  for (const k of [...perDay.keys()].sort()) {
-    const [y, m, dd] = k.split('-').map(Number);
-    const t = new Date(y, m - 1, dd, 12).getTime();
-    run = prev !== null && Math.round((t - prev) / DAY) === 1 ? run + 1 : 1;
-    longest = Math.max(longest, run);
-    prev = t;
-  }
-  const span = commits.length ? Math.max(1, Math.round((last - first) / 86400) + 1) : 0;
-  const top = (m, n, by) => [...m.values()].sort((x, y) => by(y) - by(x)).slice(0, n);
-  const allPeople = [...people.values()]
-    .map(({ _emailSet, _idMap, ...rest }) => ({
-      ...rest,
-      identities: [..._idMap.values()].sort((a, b) => b.commits - a.commits),
-    }))
-    .sort((x, y) => (y.added + y.deleted) - (x.added + x.deleted) || y.commits - x.commits || x.name.localeCompare(y.name));
-
-  // Agents over time: Human first, then the five busiest tools, the rest folded into Other.
-  const ranked = [...tools.values()].filter((t) => t.tool !== 'Human').sort((x, y) => y.commits - x.commits);
-  const named = new Set(ranked.slice(0, 5).map((t) => t.tool));
-  const fold = (tool) => (tool === 'Human' || named.has(tool) ? tool : 'Other');
-  const totals = {};
-  for (const t of tools.values()) totals[fold(t.tool)] = (totals[fold(t.tool)] || 0) + t.commits;
-  const toolOrder = ['Human', ...ranked.slice(0, 5).map((t) => t.tool), ...(totals.Other ? ['Other'] : [])];
+  // One bucket per week from the first commit's Monday to this Monday, at least MIN_WEEKS.
   const weekKeys = [];
-  if (unit === 'day') {
-    for (let i = Math.max(14, youngDays) - 1; i >= 0; i--) weekKeys.push(dayKey(new Date(today.getTime() - i * DAY)));
-  } else {
-    for (let i = WEEKS - 1; i >= 0; i--) weekKeys.push(monday(new Date(today.getTime() - i * 7 * DAY)));
+  const thisMonday = monday(new Date(now));
+  const firstMonday = count ? monday(new Date(first * 1000)) : thisMonday;
+  for (let m = thisMonday, i = 0; i < MIN_WEEKS || m >= firstMonday; i++) {
+    weekKeys.unshift(dayKey(m));
+    m = new Date(m.getTime() - 7 * DAY);
+    m.setHours(12, 0, 0, 0);
   }
-  const weeks = weekKeys.map((week) => {
+
+  // Commits by tool: Human first, then the five busiest tools, the rest folded into Other.
+  const ranked = [...tools.entries()].filter(([t]) => t !== 'Human').sort((x, y) => y[1] - x[1]);
+  const named = new Set(ranked.slice(0, 5).map(([t]) => t));
+  const fold = (t) => (t === 'Human' || named.has(t) ? t : 'Other');
+  const totals = {};
+  for (const [t, n] of tools) totals[fold(t)] = (totals[fold(t)] || 0) + n;
+  const toolOrder = [...(totals.Human ? ['Human'] : []), ...ranked.slice(0, 5).map(([t]) => t), ...(totals.Other ? ['Other'] : [])];
+
+  const net = weekKeys.map((k) => { const w = byWeek.get(k); return w ? w.added - w.deleted : 0; });
+  const sizes = [];
+  if (size != null) {
+    let s = size;
+    for (let i = net.length - 1; i >= 0; i--) { sizes[i] = s; s -= net[i]; }
+  } else {
+    net.reduce((s, n, i) => (sizes[i] = s + n), 0);
+  }
+  const weeks = weekKeys.map((week, i) => {
+    const w = byWeek.get(week);
     const counts = {};
-    for (const [tool, n] of weekly.get(week) || []) counts[fold(tool)] = (counts[fold(tool)] || 0) + n;
-    return { week, counts };
+    for (const [t, n] of w?.counts || []) counts[fold(t)] = (counts[fold(t)] || 0) + n;
+    return { week, counts, added: w?.added || 0, deleted: w?.deleted || 0, size: sizes[i] };
   });
 
+  const allPeople = [...people.values()]
+    .map(({ _idMap, ...rest }) => ({ ...rest, identities: [..._idMap.values()].sort((x, y) => y.commits - x.commits) }))
+    .sort((x, y) => y.commits - x.commits || (y.added - y.deleted) - (x.added - x.deleted) || x.name.localeCompare(y.name));
+  for (const p of allPeople.slice(0, PICKABLE)) {
+    let run = 0;
+    p.weekNet = weekKeys.map((k) => (run += byWeek.get(k)?.people.get(p.key) || 0));
+  }
+
   return {
-    commits: commits.length,
+    commits: count,
     merges,
     added,
     deleted,
     activeDays: perDay.size,
-    perActiveDay: perDay.size ? commits.length / perDay.size : 0,
-    perCalendarDay: span ? commits.length / span : 0,
-    longestStreak: longest,
-    first: commits.length ? first : null,
-    last: commits.length ? last : null,
-    series,
+    first: count ? first : null,
+    last: count ? last : null,
+    kinds,
+    aiCommits: kinds.assisted + kinds.agent + kinds.mixed,
+    agentCommits,
+    people: allPeople,
+    tools: toolOrder,
+    totals,
+    weeks,
+    firstWeek: count ? dayKey(firstMonday) : null,
+    anchored: size != null,
+    files: [...files.values()].sort((x, y) => y.commits - x.commits || (y.added + y.deleted) - (x.added + x.deleted)).slice(0, 10),
     heat,
     heatPeak: heatPeak(heat),
-    kinds,
-    people: allPeople,
-    tools: top(tools, 12, (t) => t.commits),
-    weekly: { unit, tools: toolOrder, totals, weeks },
-    awards: awards(allPeople, { perDay, files, biggest, ranked, commits: commits.length, longest }),
   };
 }
 
@@ -208,64 +219,6 @@ export function heatPeak(heat) {
   return n > 0 ? { day, hour, n } : null;
 }
 
-/** Minimum to earn a title. Below it nothing shows, so a quiet repo gets no trophies. */
-export const AWARD_MIN = { ai: 3, lines: 100, night: 3, early: 3, weekend: 3, deleted: 100, fixes: 3, human: 3, biggest: 500, fav: 3, day: 5, streak: 3, file: 5 };
-
-export {
-  FAME_CATEGORIES,
-  DEFAULT_FAME_CATEGORIES,
-  normalizeFameCategories,
-  filterAwardsByCategories,
-} from '../fame-categories.mjs';
-
-/**
- * Cheeky titles, each { id, title, who|null, stat, quip, scope: 'person'|'repo' }.
- * Person titles need two people to compete; repo titles need only enough history.
- */
-function awards(people, { perDay, files, biggest, ranked, commits, longest }) {
-  const out = [];
-  const n = (x) => Number(x).toLocaleString();
-  const give = (id, title, p, stat, quip, scope = 'person') =>
-    out.push({
-      id,
-      title,
-      who: p?.name ?? null,
-      email: p?.email ?? null,
-      emails: p?.emails ?? (p?.email ? [p.email] : []),
-      stat,
-      quip,
-      scope,
-    });
-  const best = (id, by) => {
-    const p = people.reduce((b, x) => (!b || by(x) > by(b) ? x : b), null);
-    return p && by(p) >= AWARD_MIN[id] ? p : null;
-  };
-
-  // Person titles name a winner; repo titles are about the history, not a person.
-  if (people.length > 1) {
-    let p = best('ai', (x) => x.withAgent);
-    if (p) give('ai', 'Most AI-assisted', p, `${n(p.withAgent)} commits with an agent`, 'Has technically met a keyboard.', 'person');
-    if ((p = best('lines', (x) => x.added))) give('lines', 'Line machine', p, `+${n(p.added)} lines`, 'Quantity has a quality all its own.', 'person');
-    if ((p = best('night', (x) => x.night))) give('night', 'Night owl', p, `${n(p.night)} commits between 22:00 and 05:00`, 'Sleep is just a merge conflict you haven’t resolved.', 'person');
-    if ((p = best('early', (x) => x.early))) give('early', 'Early bird', p, `${n(p.early)} commits before 09:00`, 'Pushed before coffee. Brave.', 'person');
-    if ((p = best('weekend', (x) => x.weekend))) give('weekend', 'Weekend warrior', p, `${n(p.weekend)} commits on a weekend`, 'The repo does not know what a day off is.', 'person');
-    if ((p = best('deleted', (x) => x.deleted))) give('deleted', 'Demolition crew', p, `−${n(p.deleted)} lines`, 'The best code is the code you deleted.', 'person');
-    if ((p = best('fixes', (x) => x.fixes))) give('fixes', 'Fix-it', p, `${n(p.fixes)} fix commits`, 'Breaks things, fixes things. Net zero, strong vibes.', 'person');
-    if ((p = best('human', (x) => x.humanOnly))) give('human', 'Artisanal', p, `${n(p.humanOnly)} commits with no AI`, 'Small-batch, hand-typed, probably slower.', 'person');
-  }
-  if (biggest?.lines >= AWARD_MIN.biggest) give('biggest', 'Biggest bang', { name: biggest.name }, `${n(biggest.lines)} lines in one commit`, `“${biggest.subject.slice(0, 48)}” Review requested. Thoughts and prayers.`, 'repo');
-  if (ranked[0]?.commits >= AWARD_MIN.fav) give('fav', 'Favourite agent', null, `${ranked[0].tool}, in ${n(ranked[0].commits)} commits`, `${Math.round((ranked[0].commits / commits) * 100)}% of the history. They have a type.`, 'repo');
-  const day = [...perDay.entries()].sort((a, b) => b[1] - a[1])[0];
-  if (day?.[1] >= AWARD_MIN.day) {
-    const [y, m, d] = day[0].split('-').map(Number);
-    give('day', 'Busiest day', null, `${new Date(y, m - 1, d).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}, ${n(day[1])} commits`, 'Someone had a deadline. Or a fresh coffee.', 'repo');
-  }
-  if (longest >= AWARD_MIN.streak) give('streak', 'Longest streak', null, `${longest} days in a row`, 'Touch grass. Then come back.', 'repo');
-  const file = [...files.entries()].sort((a, b) => b[1] - a[1])[0];
-  if (file?.[1] >= AWARD_MIN.file) give('file', 'Most reworked file', null, `${file[0]}, ${n(file[1])} commits`, 'We are not going to talk about it.', 'repo');
-  return out;
-}
-
 const SEP = '\x1e';
 const FIELD = '\x1f';
 export const STATS_LIMIT = 20000;
@@ -273,16 +226,31 @@ export const STATS_LIMIT = 20000;
 /** Parse `git log --numstat` output produced by loadStats' format. */
 export function parseLog(raw) {
   return raw.split(SEP).slice(1).map((chunk) => {
-    const [name, email, at, subject, body, numstat = ''] = chunk.split(FIELD);
-    return { name, email, at: Number(at), subject, body, files: parseNumstat(numstat) };
+    const [name, email, at, ad, subject, body, numstat = ''] = chunk.split(FIELD);
+    return { name, email, at: Number(at), ad, subject, body, files: parseNumstat(numstat) };
   });
+}
+
+const linesCache = new Map(); // tip sha -> line count; a tip's tree never changes
+
+/** Lines in `ref` today, generated files left out. */
+async function linesAt(ref, cwd) {
+  const sha = (await git(['rev-parse', ref], cwd)).trim();
+  if (linesCache.has(sha)) return linesCache.get(sha);
+  const empty = (await git(['hash-object', '-t', 'tree', '/dev/null'], cwd)).trim();
+  let n = 0;
+  for (const [file, s] of parseNumstat(await git(['diff', '--numstat', empty, ref], cwd))) if (!isGenerated(file)) n += s.added;
+  if (linesCache.size > 50) linesCache.clear();
+  linesCache.set(sha, n);
+  return n;
 }
 
 /**
  * scope 'protected' = history of the team branch; 'all' = every local and remote branch.
+ * me: { emails, names } limits everything to your own commits.
  * ponytail: newest STATS_LIMIT commits only; page it or cache by head sha if repos get bigger.
  */
-export async function loadStats(repoPath, scope = 'protected', { groups, getGroups } = {}) {
+export async function loadStats(repoPath, scope = 'protected', { groups, getGroups, me = null } = {}) {
   const cwd = path.resolve(repoPath);
   const top = (await git(['rev-parse', '--show-toplevel'], cwd)).trim();
   // Prefs (lanesFolder, statsGroups) key off the primary checkout, not a lane worktree path.
@@ -299,10 +267,13 @@ export async function loadStats(repoPath, scope = 'protected', { groups, getGrou
   const revs = scope === 'all' ? ['--branches', '--remotes'] : [teamRef];
   let commits = [];
   let merges = 0;
+  let size = null;
   try {
-    const fmt = `--format=${SEP}%aN${FIELD}%aE${FIELD}%at${FIELD}%s${FIELD}%b${FIELD}`;
+    const fmt = `--format=${SEP}%aN${FIELD}%aE${FIELD}%at${FIELD}%ai${FIELD}%s${FIELD}%b${FIELD}`;
     commits = parseLog(await git(['log', '--no-merges', '-n', String(STATS_LIMIT), '--numstat', fmt, ...revs], top));
     merges = parseInt((await git(['rev-list', '--count', '--merges', ...revs], top)).trim(), 10) || 0;
+    // Branches overlap, so a line count is only exact for one ref: the team tip.
+    if (scope !== 'all' && !me) size = await linesAt(teamRef, top);
   } catch { /* no commits yet */ }
-  return { scope, root: primary, teamRef, truncated: commits.length >= STATS_LIMIT, ...computeStats(commits, { merges, groups: resolvedGroups }) };
+  return { scope, root: primary, teamRef, limit: STATS_LIMIT, truncated: commits.length >= STATS_LIMIT, ...computeStats(commits, { merges, groups: resolvedGroups, me, size }) };
 }
