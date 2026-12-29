@@ -7,21 +7,22 @@ import { git, gitOk } from './run.mjs';
 import { resolveRepoContext } from './board.mjs';
 import { detectOperation } from './conflict.mjs';
 
-const KEY_RE = /^branch\.(.+)\.plenum(follow|autopull)$/i;
+const KEY_RE = /^branch\.(.+)\.plenum(follow|autopull|longlived)$/i;
+const OPT_IN = { follow: 'follow', autopull: 'autoPull', longlived: 'longLived' };
 /** `${top}\0${branch}` → { state, count, files, message, tip }. In memory only: a restart retries once. */
 const status = new Map();
 /** Auto-pull's own memory: only "waiting" (local edits in the way), which refs can't tell us. */
 const waiting = new Set();
 const key = (top, branch) => `${top}\0${branch}`;
 
-/** One config read for both opt-ins: { follow: Set, autoPull: Set } of branch names. */
+/** One config read for every branch opt-in: { follow, autoPull, longLived } as Sets of branch names. */
 export async function configuredBranches(cwd) {
-  const raw = await git(['config', '--local', '--get-regexp', '^branch\\..*\\.plenum(follow|autopull)$'], cwd).catch(() => '');
-  const out = { follow: new Set(), autoPull: new Set() };
+  const raw = await git(['config', '--local', '--get-regexp', '^branch\\..*\\.plenum(follow|autopull|longlived)$'], cwd).catch(() => '');
+  const out = { follow: new Set(), autoPull: new Set(), longLived: new Set() };
   for (const line of raw.split(/\r?\n/)) {
     const [k, v] = line.trim().split(/\s+/, 2);
     const m = k && KEY_RE.exec(k);
-    if (m && v === 'true') out[m[2].toLowerCase() === 'follow' ? 'follow' : 'autoPull'].add(m[1]);
+    if (m && v === 'true') out[OPT_IN[m[2].toLowerCase()]].add(m[1]);
   }
   return out;
 }
@@ -51,6 +52,17 @@ export async function setAutoPull(root, laneIndex, on) {
   await git(['config', k, 'true'], ctx.top);
   // No fetch here: pulls whatever the last fetch already brought in.
   return autoPull(root, { only: lane.branch });
+}
+
+/** Mark a lane's branch long-lived (kept open on purpose, e.g. demo or staging) so old-lane reminders skip it. */
+export async function setLongLived(root, laneIndex, on) {
+  const ctx = await resolveRepoContext(root);
+  const lane = ctx.lanes.find((l) => l.index === Number(laneIndex));
+  if (!lane) throw new Error('Lane not found.');
+  if (!lane.branch) throw new Error('Check out a branch on this lane first.');
+  const k = `branch.${lane.branch}.plenumLongLived`;
+  if (on) await git(['config', k, 'true'], ctx.top);
+  else await git(['config', '--unset', k], ctx.top).catch(() => {});
 }
 
 /** Board shape for one lane: null when not following. */

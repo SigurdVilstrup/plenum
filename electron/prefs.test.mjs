@@ -330,3 +330,13 @@ test('laneReminders defaults to true and keeps false', () => {
   assert.equal(setPrefs({ laneReminders: false }, dir).laneReminders, false);
   assert.equal(getPrefs(dir).laneReminders, false);
 });
+
+test('laneReminderAfterH defaults to 12 and only takes the offered choices', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  assert.equal(getPrefs(dir).laneReminderAfterH, 12);
+  setPrefs({ laneReminderAfterH: 72 }, dir);
+  assert.equal(getPrefs(dir).laneReminderAfterH, 72);
+  setPrefs({ laneReminderAfterH: 5 }, dir);
+  setPrefs({ laneReminderAfterH: 'x' }, dir);
+  assert.equal(getPrefs(dir).laneReminderAfterH, 72);
+});

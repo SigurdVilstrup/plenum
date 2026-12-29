@@ -600,7 +600,7 @@ async function setPref(partial, render = true) {
       if (state.filePane) paintFilePane(state.filePane);
     }
   }
-  if ('laneReminders' in partial) {
+  if ('laneReminders' in partial || 'laneReminderAfterH' in partial) {
     state.remindersByRoot.clear();
     reminderSigByRoot.clear();
     if (state.board) loadReminders(state.board.root);
@@ -3207,10 +3207,13 @@ function laneRowHTML(l, b, selected, { infraOn = false, treeCls = '', sub = '' }
   const enter = state.enteringLanes.has(l.index) ? ' enter' : '';
   const flash = state.flashMarks.has(l.index) ? ' flash' : '';
   const rs = laneRunState(l);
+  // Long-lived lanes (kept open on purpose) get their own icon; the colour still shows readiness.
+  const ic = iconHTML(l.longLived ? 'calendar-check' : 'stack');
+  const ll = l.longLived ? 'Long-lived: no old-lane reminders. ' : '';
   let mark;
-  if (l.readiness === 'working') mark = `<span class="mark working${flash}" title="Working: uncommitted changes.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
-  else if (l.readiness === 'safe') mark = `<span class="mark safe${flash}" title="Safe to remove: merged, tree clean.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
-  else mark = `<span class="mark unmerged${flash}" title="Not merged yet.${runStateTitle(rs)}">${iconHTML('stack')}${runBadgeHTML(rs)}</span>`;
+  if (l.readiness === 'working') mark = `<span class="mark working${flash}" title="${ll}Working: uncommitted changes.${runStateTitle(rs)}">${ic}${runBadgeHTML(rs)}</span>`;
+  else if (l.readiness === 'safe') mark = `<span class="mark safe${flash}" title="${ll}Safe to remove: merged, tree clean.${runStateTitle(rs)}">${ic}${runBadgeHTML(rs)}</span>`;
+  else mark = `<span class="mark unmerged${flash}" title="${ll}Not merged yet.${runStateTitle(rs)}">${ic}${runBadgeHTML(rs)}</span>`;
   const meta = l.operation
     ? `<span class="meta bad" title="${esc(l.operation)} is stopped half-way · select the lane and use Resolve">${opLabelHTML(l.operation)}</span>`
     : rs === 'failed'
@@ -4859,6 +4862,22 @@ async function toggleAutoPull(lane, on) {
   }
 }
 
+/** Long-lived lanes (demo, staging, release) stay open on purpose, so old-lane reminders skip them. */
+async function toggleLongLived(lane, on) {
+  const tabId = beginOp('longLived');
+  if (!tabId) return;
+  const root = state.board?.root;
+  try {
+    const res = await invoke('lane.longLived', ...pin(lane.index, on));
+    if (!settleBoard(tabId, root, res?.board)) return;
+    const again = { label: 'Undo', run: () => toggleLongLived(laneByIndex(lane.index) || lane, !on) };
+    if (on) toast(`${lane.branch} is long-lived`, 'ok', { detail: 'No more reminders about it being old.', action: again });
+    else toast(`${lane.branch} is a feature lane again`, 'ok', { detail: 'You get reminded when it has been open a while.', action: again });
+  } finally {
+    endOp(tabId, 'longLived');
+  }
+}
+
 async function toggleFollow(lane, on) {
   const team = state.board?.teamBranch || 'main';
   const tabId = beginOp('follow');
@@ -5139,7 +5158,8 @@ function reconcileProgressHTML(rec) {
 }
 
 /* Lane reminders: lanes open longer than the reminder threshold get a note above Lanes and a
-   prompt to finish, clean up or snooze them. */
+   prompt to finish, clean up or snooze them. In a project the note lists every repo's old lanes.
+   Lanes marked long-lived are never reminded about. */
 
 const REMINDER_PRIMARY = {
   cleanup: ['broom', 'Clean up'],
@@ -5150,16 +5170,21 @@ const reminderSigByRoot = new Map(); // root → lane fields the due list depend
 const remindersInFlight = new Map(); // root → another load was asked for meanwhile
 
 function reminderFacts(l) {
-  return { landed: l.readiness === 'safe', dirty: l.dirty, running: l.running, detached: l.detached };
+  return { landed: l.landed ?? l.readiness === 'safe', dirty: l.dirty, running: l.running, detached: l.detached };
 }
 
-const reminderLabel = (l) => l.name || l.branch || l.folder;
+const reminderLabel = (l) => l.name || l.label || l.branch || l.folder;
 const reminderAge = (l) => `${Math.floor(l.ageHours || 0)}h`;
 
-/** Due lanes for this board that are still on it (a removed lane drops out before the next load). */
+/** Due lanes for this board's project. This repo's come from the live board (a removed or newly
+    long-lived lane drops out before the next load); other repos' are as last loaded. */
 function dueLanes(b) {
   const due = state.remindersByRoot.get(b?.root) || [];
-  return due.map((d) => b.lanes.find((l) => l.path === d.path)).filter(Boolean);
+  return due.map((d) => {
+    if (d.root !== b.root) return d;
+    const l = b.lanes.find((x) => x.path === d.path);
+    return l && !l.longLived ? { ...l, root: b.root } : null;
+  }).filter(Boolean);
 }
 
 async function loadReminders(root) {
@@ -5196,12 +5221,15 @@ function laneRemindersHTML(b) {
   if (!lanes.length) return '';
   const rows = lanes.map((l) => {
     const [ic, text] = REMINDER_PRIMARY[actionsFor(reminderFacts(l)).primary];
+    const other = l.root !== b.root;
+    const repo = other ? `${l.repoName || l.root.split(/[\\/]/).pop()} · ` : '';
+    const at = `data-reminder-root="${esc(l.root)}"`;
     return `<li class="lane-reminder">
-      <button class="lane-reminder-name" type="button" data-reminder-open="${esc(l.path)}" title="${esc(reminderLabel(l))} · open for ${reminderAge(l)}">
-        <span class="name">${esc(reminderLabel(l))}</span><span class="meta mono">${reminderAge(l)}</span>
+      <button class="lane-reminder-name" type="button" data-reminder-open="${esc(l.path)}" ${at} title="${esc(repo + reminderLabel(l))} · open for ${reminderAge(l)}">
+        <span class="name">${esc(reminderLabel(l))}</span><span class="meta mono">${esc(repo)}${reminderAge(l)}</span>
       </button>
-      <button class="lane-notice-btn" type="button" data-reminder-act="${esc(l.path)}">${iconHTML(ic, 'sm')}${text}</button>
-      <button class="lane-notice-btn" type="button" data-reminder-snooze="${esc(l.path)}" aria-haspopup="menu">Snooze</button>
+      <button class="lane-notice-btn" type="button" data-reminder-act="${esc(l.path)}" ${at}>${iconHTML(ic, 'sm')}${text}</button>
+      <button class="lane-notice-btn" type="button" data-reminder-snooze="${esc(l.path)}" ${at} aria-haspopup="menu">Snooze</button>
     </li>`;
   }).join('');
   return `<div class="lane-reminders" role="region" aria-label="Old lanes">
@@ -5277,12 +5305,23 @@ function bindLaneReminders(root) {
     e.stopPropagation();
     run(btn.getAttribute(attr), btn);
   }));
-  on('data-reminder-open', (path) => openLaneReminder(path));
-  on('data-reminder-act', (path) => {
+  // A lane in another repo of the project: switch to that repo and show its prompt there.
+  const elsewhere = (btn) => {
+    const r = btn.dataset.reminderRoot;
+    return r && r !== state.board?.root ? r : null;
+  };
+  on('data-reminder-open', (path, btn) => {
+    const r = elsewhere(btn);
+    if (r) showLaneReminder({ root: r, path }).catch(() => {});
+    else openLaneReminder(path);
+  });
+  on('data-reminder-act', (path, btn) => {
+    const r = elsewhere(btn);
+    if (r) { showLaneReminder({ root: r, path }).catch(() => {}); return; }
     const l = reminderLaneOrGone(path);
     if (l) runReminderAction(actionsFor(reminderFacts(l)).primary, l);
   });
-  on('data-reminder-snooze', (path, btn) => openSnoozeMenu(path, btn));
+  on('data-reminder-snooze', (path, btn) => openSnoozeMenu(path, btn, elsewhere(btn) || undefined));
 }
 
 /** The lane at `path` on the current board, or a "gone" toast and a refresh. */
@@ -5315,8 +5354,7 @@ function runReminderAction(act, l) {
   }
 }
 
-function openSnoozeMenu(path, anchor) {
-  const root = state.board?.root;
+function openSnoozeMenu(path, anchor, root = state.board?.root) {
   if (!root) return;
   const r = anchor.getBoundingClientRect();
   const { menu, add } = ctxMenuAt(Math.max(8, r.left), r.bottom + 4);
@@ -5326,6 +5364,13 @@ function openSnoozeMenu(path, anchor) {
   };
   add('4 hours', () => snooze(Date.now() + 4 * 3600e3), { icon: 'clock' });
   add('Tomorrow', () => snooze(tomorrowAt9(Date.now())), { icon: 'sun-horizon' });
+  const lane = root === state.board?.root && state.board.lanes.find((l) => l.path === path);
+  if (lane?.branch) {
+    add('Long-lived, stop reminding', () => {
+      if (el.sheetLayer.querySelector('[data-reminder-sheet]')) closeSheet();
+      toggleLongLived(lane, true);
+    }, { icon: 'calendar-check' });
+  }
   attachCtxMenu(menu, anchor);
 }
 
@@ -7847,6 +7892,9 @@ function openLaneCtxMenu(x, y, lane) {
   add('Pull from remote', () => handleAction('pull', lane), { icon: 'cloud-arrow-down' });
   if (lane.branch && !lane.detached) {
     add(lane.autoPull ? 'Turn off auto-pull' : 'Turn on auto-pull', () => toggleAutoPull(lane, !lane.autoPull), { icon: 'cloud-arrow-down' });
+  }
+  if (!lane.isPrimary && lane.branch && !lane.onTeamBranch) {
+    add(lane.longLived ? 'Mark as feature lane' : 'Mark as long-lived', () => toggleLongLived(lane, !lane.longLived), { icon: 'calendar-check' });
   }
   if (canFollow(lane)) {
     const team = state.board?.teamBranch || 'main';
@@ -11222,7 +11270,8 @@ const SETTINGS_PAGES = {
       </div>
       <div class="group-head">Reminders</div>
       <div class="list">
-        ${settingsRow('clock', 'Remind me about lanes open over 12 hours', '', 'A notification, and a note above Lanes', switchHTML('laneReminders', p.laneReminders !== false, 'Remind me about lanes open over 12 hours'), 'Old lanes get a notification and a note at the top of Lanes, with Finish, Clean up or Snooze. Off turns both off.')}
+        ${settingsRow('clock', 'Remind me about old lanes', '', 'A notification, and a note above Lanes', switchHTML('laneReminders', p.laneReminders !== false, 'Remind me about old lanes'), 'Old lanes get a notification and a note at the top of Lanes, with Finish, Clean up or Snooze. In a project the note covers every repo. Off turns both off.')}
+        ${p.laneReminders !== false ? settingsRow('calendar-check', 'Remind after', '', 'How long a lane can be open first', `<select class="select" data-pref="laneReminderAfterH" data-num aria-label="Remind after">${[[4, '4 hours'], [12, '12 hours'], [24, '1 day'], [72, '3 days'], [168, '1 week']].map(([v, t]) => `<option value="${v}"${v === (p.laneReminderAfterH ?? 12) ? ' selected' : ''}>${t}</option>`).join('')}</select>`, 'Counted from when the lane was created. Lanes you keep open on purpose (demo, staging) never get reminders: right-click one and Mark as long-lived.') : ''}
       </div>
 `;
   },
@@ -17296,7 +17345,11 @@ async function boot() {
     api.onRepoChanged((payload) => {
       if (!payload?.root) return;
       // Reminders for a repo in the background are asked for again when it is next shown.
-      if (payload.reason === 'reminders' && payload.root !== state.board?.root) reminderSigByRoot.delete(payload.root);
+      if (payload.reason === 'reminders' && payload.root !== state.board?.root) {
+        reminderSigByRoot.delete(payload.root);
+        // Another repo in this project: its old lanes are part of this repo's note too.
+        if (state.board && activeTab()?.repos?.includes(payload.root)) loadReminders(state.board.root);
+      }
       if (payload.root !== state.board?.root) return;
       if (payload.reason === 'reconcile') {
         handleReconcileChanged(payload.root);

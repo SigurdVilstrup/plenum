@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { autoPull, autoPullInfo, configuredBranches, followedBranches, followInfo, resetFollowStatus, setAutoPull, setFollow, syncFollowers } from './follow.mjs';
+import { autoPull, autoPullInfo, configuredBranches, followedBranches, followInfo, resetFollowStatus, setAutoPull, setFollow, setLongLived, syncFollowers } from './follow.mjs';
 import { detectOperation } from './conflict.mjs';
 import { gitIdentity, tmpDir } from './test-tmp.mjs';
 
@@ -175,4 +175,13 @@ test('auto-pull: never merges into a checkout with unpushed commits or overlappi
   const before = sh(['rev-parse', 'HEAD'], root);
   assert.deepEqual(await autoPull(root), [], 'diverged: skipped');
   assert.equal(sh(['rev-parse', 'HEAD'], root), before);
+});
+
+test('long-lived: marks the lane branch and unmarks it, separate from follow and auto-pull', async () => {
+  const { root } = fixture();
+  await setLongLived(root, 1, true);
+  const opt = await configuredBranches(root);
+  assert.deepEqual([[...opt.longLived], [...opt.follow], [...opt.autoPull]], [['feat/x'], [], []]);
+  await setLongLived(root, 1, false);
+  assert.equal((await configuredBranches(root)).longLived.size, 0);
 });

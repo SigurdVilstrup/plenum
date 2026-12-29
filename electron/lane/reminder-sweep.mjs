@@ -18,7 +18,7 @@ export function createReminderSweep({ enabled, openRoots, loadBoard, loadState, 
         boards.push({ root, lanes: board.lanes || [], teamBranch: board.teamBranch });
       } catch { /* a broken repo must not stop the others */ }
     }
-    const plan = planReminders({ boards, state: loadState(), now: now(), afterH });
+    const plan = planReminders({ boards, state: loadState(), now: now(), afterH: typeof afterH === 'function' ? afterH() : afterH });
     saveState(plan.state);
     if (plan.notify.length) notify(plan.notify);
     for (const { root } of boards) onSwept?.(root);

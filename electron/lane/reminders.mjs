@@ -26,8 +26,8 @@ export function actionsFor(lane) {
   return { primary: 'finish', secondary: ['remove', 'snooze'] };
 }
 
-// Lanes open longer than `afterH` hours (the primary checkout and any worktree on the team branch
-// are never included), minus snoozed ones. `notify` is the subset not yet announced in the current period; `state` records that.
+// Lanes open longer than `afterH` hours (the primary checkout, any worktree on the team branch and
+// lanes marked long-lived are never included), minus snoozed ones. `notify` is the subset not yet announced in the current period; `state` records that.
 export function planReminders({ boards, state, now, afterH = REMINDER_AFTER_H }) {
   const next = { ...state };
   const due = [];
@@ -38,7 +38,7 @@ export function planReminders({ boards, state, now, afterH = REMINDER_AFTER_H })
       if (key.startsWith(`${root}\n`) && !live.has(key)) delete next[key];
     }
     for (const l of lanes) {
-      if (l.index === 0 || (teamBranch && l.branch === teamBranch) || l.ageHours == null || l.ageHours < afterH) continue;
+      if (l.index === 0 || l.longLived || (teamBranch && l.branch === teamBranch) || l.ageHours == null || l.ageHours < afterH) continue;
       const key = reminderKey(root, l.path);
       const { snoozedUntil, notifiedAt } = next[key] || {};
       if (snoozedUntil > now) continue;

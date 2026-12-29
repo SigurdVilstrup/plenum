@@ -79,3 +79,7 @@ test('tomorrowAt9: next 09:00 local strictly after now', () => {
   assert.equal(tomorrowAt9(at(10)), at(9, 11));
   assert.equal(tomorrowAt9(at(9)), at(9, 11));
 });
+
+test('a long-lived lane is never due', () => {
+  assert.deepEqual(plan([lane({ longLived: true, ageHours: 500 }), lane({ path: '/r/b' })]).due.map((d) => d.path), ['/r/b']);
+});

@@ -59,6 +59,7 @@ export function defaultPrefs() {
     showLaneResources: false,
     laneRunStrip: defaultLaneRunStrip(),
     laneReminders: true,
+    laneReminderAfterH: 12,
   };
 }
 
@@ -101,6 +102,8 @@ const ENUMS = {
   cloneProtocol: ['https', 'ssh'],
 };
 const ABS_PATHS = ['editorPath', 'terminalPath', 'shellPath', 'cloneDefaultPath', 'lastCloneDir', 'diffToolPath', 'mergeToolPath'];
+/** Hours a lane can be open before Plenum reminds about it (Settings → Remind after). */
+export const REMINDER_AFTER_CHOICES = [4, 12, 24, 72, 168];
 const BOOLS = ['reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts', 'showLaneResources', 'laneReminders'];
 
 export function getPrefs(userDataDir) {
@@ -217,6 +220,8 @@ function sanitize(partial) {
     } else if (k === 'resourcesBudgetBytes') {
       if (v === null) out[k] = null;
       else if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = Math.round(v);
+    } else if (k === 'laneReminderAfterH') {
+      if (REMINDER_AFTER_CHOICES.includes(Number(v))) out[k] = Number(v);
     } else if (k === 'warmTabTtlMs' || k === 'zoom') out[k] = v;
   }
   return out;

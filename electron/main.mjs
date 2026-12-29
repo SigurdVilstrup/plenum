@@ -16,7 +16,7 @@ import { watchRepo, stopWatch, stopAllWatches, isWatchingRepo, suppressWatch, re
 import { git } from './git/run.mjs';
 import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
 import * as ops from './git/ops.mjs';
-import { autoPull, setAutoPull, setFollow, syncFollowers } from './git/follow.mjs';
+import { autoPull, setAutoPull, setFollow, setLongLived, syncFollowers } from './git/follow.mjs';
 import * as undo from './git/undo.mjs';
 import * as tags from './git/tags.mjs';
 import * as rebaseI from './git/rebase-i.mjs';
@@ -399,12 +399,14 @@ function activePath() {
   return list.find((t) => t.id === activeId)?.path ?? null;
 }
 
-// Hours since a lane's worktree was created before it is flagged; PLENUM_REMINDER_AFTER_H shortens it for testing.
-const reminderAfterH = (() => {
+// Hours since a lane's worktree was created before it is flagged (Settings → Remind after);
+// PLENUM_REMINDER_AFTER_H overrides it for testing.
+const reminderAfterEnv = (() => {
   const raw = process.env.PLENUM_REMINDER_AFTER_H;
   const n = raw == null || raw.trim() === '' ? NaN : Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : 12;
+  return Number.isFinite(n) && n >= 0 ? n : null;
 })();
+const reminderAfterH = () => reminderAfterEnv ?? getPrefs(prefsDir()).laneReminderAfterH;
 
 function showTabForRoot(root) {
   const { tabs: list } = tabs.listTabs();
@@ -419,7 +421,7 @@ const liveNotifications = new Set();
 
 function notifyOldLanes(lanes) {
   if (!Notification.isSupported()) return;
-  const n = new Notification(notificationFor(lanes, reminderAfterH));
+  const n = new Notification(notificationFor(lanes, reminderAfterH()));
   liveNotifications.add(n);
   for (const ev of ['close', 'failed']) n.on(ev, () => liveNotifications.delete(n));
   n.on('click', () => {
@@ -457,8 +459,21 @@ ipcMain.handle('reminders.list', async (_e, rootArg) => {
   const root = tabRoot(rootArg);
   if (!root) throw new Error('No repository open.');
   if (getPrefs(prefsDir()).laneReminders === false) return [];
-  const board = await loadBoard(root, { tier: 'local' });
-  return planReminders({ boards: [{ root, lanes: board.lanes || [], teamBranch: board.teamBranch }], state: loadReminderState(prefsDir()), now: Date.now(), afterH: reminderAfterH }).due;
+  // A project tab gets old lanes from every repo in it, so one note covers the whole project.
+  const tab = tabs.listTabs().tabs.find((t) => t.path === root || t.repos?.includes(root));
+  const roots = tab?.repos?.length ? [...new Set([root, ...tab.repos])] : [root];
+  const boards = (await Promise.all(roots.map(async (r) => {
+    try {
+      const board = await loadBoard(r, { tier: 'local' });
+      return { root: r, lanes: board.lanes || [], teamBranch: board.teamBranch, repoName: board.repoName };
+    } catch (err) {
+      if (r === root) throw err;
+      return null; // a broken sibling repo must not hide this one's reminders
+    }
+  }))).filter(Boolean);
+  const names = new Map(boards.map((b) => [b.root, b.repoName]));
+  return planReminders({ boards, state: loadReminderState(prefsDir()), now: Date.now(), afterH: reminderAfterH() })
+    .due.map((d) => ({ ...d, repoName: names.get(d.root) }));
 });
 ipcMain.handle('reminders.snooze', (_e, rootArg, lanePath, until) => {
   const root = tabRoot(rootArg);
@@ -1319,6 +1334,11 @@ ipcMain.handle('lane.follow', (_e, ...args) => withMutatedRoot(async (root, lane
 ipcMain.handle('lane.autoPull', (_e, ...args) => withMutatedRoot(async (root, laneIndex, on) => {
   const follow = await setAutoPull(root, laneIndex, Boolean(on));
   return { board: await postRemoteBoard(root), follow };
+}, ...args));
+ipcMain.handle('lane.longLived', (_e, ...args) => withMutatedRoot(async (root, laneIndex, on) => {
+  await setLongLived(root, laneIndex, Boolean(on));
+  sendRemindersChanged(root);
+  return { board: await postRemoteBoard(root) };
 }, ...args));
 ipcMain.handle('lane.rebase', async (e, ...args) => {
   try {

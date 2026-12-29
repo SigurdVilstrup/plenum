@@ -1238,6 +1238,7 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
       onTeamBranch: onTeam,
       follow: index === 0 || onTeam ? null : followInfo(top, branch, followed),
       autoPull: autoPullInfo(top, branch, optIns.autoPull),
+      longLived: Boolean(branch && optIns.longLived?.has(branch)),
       readiness,
       authorship: tip?.kind ?? 'human',
       tool: tip?.tool ?? null,

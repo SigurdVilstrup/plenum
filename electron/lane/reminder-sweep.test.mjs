@@ -114,3 +114,18 @@ test('reminder click steals focus on macOS only', () => {
   revealWindow({ win: fakeWin(), createWindow: () => { throw new Error('no'); }, then() {}, app: { focus: (o) => calls.push(o) } });
   assert.deepEqual(calls, process.platform === 'darwin' ? [{ steal: true }] : []);
 });
+
+test('afterH can be a function, read on every pass', async () => {
+  let h = 100;
+  const notified = [];
+  const sweep = createReminderSweep({
+    enabled: () => true, openRoots: () => ['/r'],
+    loadBoard: async () => ({ lanes: [{ index: 1, path: '/r/a', branch: 'a', ageHours: 20 }] }),
+    loadState: () => ({}), saveState: () => {}, notify: (l) => notified.push(...l), afterH: () => h,
+  });
+  await sweep();
+  assert.equal(notified.length, 0);
+  h = 12;
+  await sweep();
+  assert.equal(notified.length, 1);
+});
