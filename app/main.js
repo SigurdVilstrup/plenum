@@ -1682,10 +1682,10 @@ const OP_LABELS = {
   history: 'Loading history',
 };
 
-function beginOp(act, detail) {
+function beginOp(act, detail, lane) {
   const id = state.store.activeId;
   if (!id || state.opsByTab.has(id)) return null;
-  state.opsByTab.set(id, { act, detail: detail || '', phase: '' });
+  state.opsByTab.set(id, { act, detail: detail || '', phase: '', ...(lane != null ? { lane } : {}) });
   state.busy = true;
   if (act) setActionBusy(act, true);
   paintOpBusy();
@@ -5535,7 +5535,7 @@ function laneRunHTML(l) {
   if (overflow.length) {
     parts.push(`<button class="iconbtn" type="button" data-act="runMore" aria-haspopup="menu" title="More" aria-label="More">${iconHTML('dots-three')}</button>`);
   }
-  return `<div class="lane-run">
+  return `<div class="lane-run" data-run-lane="${l.index}">
     <div class="lane-run-acts">${parts.join('')}</div>
     ${laneResourceSetHTML(l)}
     ${laneNoticeHTML(l)}
@@ -5829,7 +5829,7 @@ async function handleAction(act, lane, url) {
       return;
     }
     if (act === 'test') {
-      const tabId = beginOp('test');
+      const tabId = beginOp('test', '', lane.index);
       if (!tabId) return;
       const root = state.board?.root;
       try {
@@ -5858,7 +5858,11 @@ const PULL_PHASE_LABEL = {
 };
 
 function setActionBusy(act, on) {
+  // A lane op only spins its own lane's buttons (the terminal drawer can show another lane).
+  const lane = on ? state.opsByTab.get(state.store.activeId)?.lane : null;
   document.querySelectorAll(`[data-act="${act}"]`).forEach((btn) => {
+    const owner = btn.closest('[data-run-lane]')?.dataset.runLane;
+    if (lane != null && owner != null && Number(owner) !== lane) return;
     btn.classList.toggle('busy', on);
     // CSS ::after draws the spinner — never inject a node (that was widening flex buttons).
     btn.querySelectorAll(':scope > .btn-spin').forEach((n) => n.remove());
@@ -5894,7 +5898,7 @@ function setOpProgress(act, phase) {
 }
 
 async function stopLaneFlow(lane, { confirm = false } = {}) {
-  const tabId = beginOp('down');
+  const tabId = beginOp('down', '', lane.index);
   if (!tabId) return false;
   const root = state.board?.root;
   let res;
@@ -6332,7 +6336,7 @@ function openPortInUseSheet(lane, info) {
 const laneHasResources = (lane) => !lane?.isPrimary && Boolean(state.board?.manifestSummary?.resourcesValid);
 
 async function runUp(lane, { force = false } = {}) {
-  const tabId = beginOp('up', lane.name);
+  const tabId = beginOp('up', lane.name, lane.index);
   if (!tabId) return;
   const root = state.board?.root;
   const hadBaseline = Boolean(state.board?.resourceTree?.baseline);
@@ -9140,7 +9144,7 @@ function runLogActsHTML(l) {
     ? `Test · last ${l.lastTest.ok ? 'passed' : 'failed'}`
     : 'Run tests';
   const services = `<button class="iconbtn" type="button" data-act="servicesMenu" aria-haspopup="menu" title="Open a service">${iconHTML('globe-simple')}${iconHTML('caret-down', 'sm')}</button>`;
-  return `<div class="run-log-acts lane-run">${runToggle}<button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>${services}</div>`;
+  return `<div class="run-log-acts lane-run" data-run-lane="${l.index}">${runToggle}<button class="iconbtn" type="button" data-act="test" title="${esc(testTitle)}" aria-label="Test">${iconHTML('flask')}</button>${services}</div>`;
 }
 
 function bindRunLogActs() {
