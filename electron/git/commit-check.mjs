@@ -56,31 +56,38 @@ const CREDIT = /^(co-authored-by|made-with|generated-with|generated-by|assisted-
 // Trailers that only link an agent's session.
 const AGENT_ONLY = /^(amp-thread-id|agent-logs-url):/i;
 
-function isAgentCoauthor(value) {
+/** The agent a co-author value credits, or null for a person. */
+function agentCoauthor(value) {
   const m = /^(.*?)\s*<([^<>@\s]+)@([^<>\s]+)>\s*$/.exec(value);
-  if (!m) return Boolean(toolName(value)); // "Made-with: Cursor", "Assisted-by: GLM-5.1 via Crush"
+  if (!m) return toolName(value); // "Made-with: Cursor", "Assisted-by: GLM-5.1 via Crush"
   const [, name, local, domain] = m;
   const named = toolName(name) || toolName(local);
   // GitHub noreply addresses belong to people unless they are an agent's bot account (or Copilot).
   if (/^users\.noreply\.github\.com$/i.test(domain)) {
     const user = local.replace(/^\d+\+/, '').toLowerCase();
-    return user === 'copilot' || (user.endsWith('[bot]') && Boolean(toolName(user)));
+    if (user === 'copilot') return 'Copilot';
+    return user.endsWith('[bot]') ? toolName(user) : null;
   }
-  return Boolean(named) && (/^no-?reply$/i.test(local) || AGENT_DOMAIN.test(domain));
+  return named && (/^no-?reply$/i.test(local) || AGENT_DOMAIN.test(domain)) ? named : null;
 }
 
-/** Agent credit: a co-author or assisted-by trailer for an agent, an agent session link, or a "Generated with <agent>" line. */
-function isAgentCredit(line) {
+/** The agent a credit line is for (a co-author or assisted-by trailer, a session link, or a
+ * "Generated with <agent>" line), or null when the line is not agent credit. */
+function agentCredit(line) {
   const l = line.trim();
-  if (AGENT_ONLY.test(l)) return true;
+  if (AGENT_ONLY.test(l)) return /^amp-/i.test(l) ? 'Amp' : 'Agent';
   const m = CREDIT.exec(l);
-  if (m) return isAgentCoauthor(m[2]);
-  return /^\W*generated (with|by)\b/i.test(l) && Boolean(toolName(l));
+  if (m) return agentCoauthor(m[2]);
+  return /^\W*generated (with|by)\b/i.test(l) ? toolName(l) : null;
 }
 
-/** Removes agent credit lines (Co-Authored-By: Claude …, 🤖 Generated with …) from a commit message. */
-export function stripAgentTrailers(message) {
-  return String(message ?? '').split('\n').filter((l) => !isAgentCredit(l)).join('\n')
+/** Removes agent credit lines (Co-Authored-By: Claude …, 🤖 Generated with …) from a commit message.
+ * keep: agents whose lines stay, e.g. ['Claude']. */
+export function stripAgentTrailers(message, keep = []) {
+  return String(message ?? '').split('\n').filter((l) => {
+    const who = agentCredit(l);
+    return !who || keep.includes(who);
+  }).join('\n')
     .replace(/\n{3,}/g, '\n\n').trimEnd();
 }
 
@@ -175,7 +182,7 @@ export const findSecretValues = async (opts) => (await scanForSecrets(opts)).hit
  */
 export async function checkCommit({ lanePath, message, paths, against, tip, conventions, secretMap }) {
   const c = conventions;
-  const msg = appendTrailers(c.agentTrailers === 'remove' ? stripAgentTrailers(message) : message, c.trailers);
+  const msg = appendTrailers(c.agentTrailers === 'remove' ? stripAgentTrailers(message, c.agentTrailersKeep) : message, c.trailers);
   const problems = [];
   if (c.commitStyle === 'conventional' && c.styleCheck !== 'off' && !matchesCommitStyle(msg, 'conventional')) {
     problems.push({ kind: 'style', level: c.styleCheck });

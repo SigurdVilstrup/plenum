@@ -48,6 +48,9 @@ test('agent credit lines are removed, people are kept', () => {
   assert.equal(stripAgentTrailers(msg), 'feat: x\n\nbody\n\nCo-authored-by: Devin Smith <devin@acme.com>\nSigned-off-by: A <a@x>');
   assert.equal(stripAgentTrailers('fix: y\n\nCo-Authored-By: Claude <noreply@anthropic.com>'), 'fix: y');
   assert.equal(stripAgentTrailers('docs: how Claude Code generated with care'), 'docs: how Claude Code generated with care');
+  const mixed = 'fix: y\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nMade-with: Cursor\nAmp-Thread-ID: https://ampcode.com/threads/T-1';
+  assert.equal(stripAgentTrailers(mixed, ['Claude']), 'fix: y\n\nCo-Authored-By: Claude <noreply@anthropic.com>', 'kept agents stay');
+  assert.equal(stripAgentTrailers(mixed, ['Cursor', 'Amp']), 'fix: y\n\nMade-with: Cursor\nAmp-Thread-ID: https://ampcode.com/threads/T-1');
 });
 
 const agent = [
@@ -136,4 +139,6 @@ test('conventions are validated', () => {
   assert.equal(normalizeConventions({ mergeMode: 'nuke' }).mergeMode, 'merge');
   assert.equal(normalizeConventions({ trailers: 'bad trailer' }).trailers, '');
   assert.equal(normalizeConventions(null).secretCheck, 'block');
+  assert.deepEqual(normalizeConventions({ agentTrailersKeep: ['Claude', 'Claude', 3] }).agentTrailersKeep, ['Claude']);
+  assert.deepEqual(normalizeConventions({ agentTrailersKeep: 'Claude' }).agentTrailersKeep, []);
 });

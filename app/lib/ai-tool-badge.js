@@ -101,18 +101,22 @@ export function authorshipBadgeLegendHTML(iconFn) {
 }
 
 /**
- * Settings → Conventions: product marks for every agent whose credit lines Remove strips.
+ * Settings → Conventions: a checkbox per agent whose credit lines Remove strips.
+ * keep: agents left unchecked. disabled: when AI co-author lines are set to Keep.
  */
-export function stripCreditAgentsHTML() {
+export function stripCreditAgentsHTML(keep = [], disabled = false) {
+  const off = disabled ? ' disabled' : '';
   const chips = STRIP_CREDIT_AGENTS.map((tool) => {
     const meta = aiToolBadge(tool);
     const href = String(meta?.href || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
     const name = String(tool).replace(/&/g, '&amp;').replace(/</g, '&lt;');
     const tone = meta?.tone === 'dark' ? ' dark' : '';
     const img = href ? `<img src="${href}" alt="" width="16" height="16" decoding="async" />` : '';
-    return `<li class="conv-agent${tone}">${img}<span>${name}</span></li>`;
+    const on = keep.includes(tool) ? '' : ' checked';
+    return `<li><label class="conv-agent${tone}"><input type="checkbox" data-conv-strip="${name}"${on}${off} />${img}<span>${name}</span></label></li>`;
   }).join('');
-  return `<div class="list-row conv-agents"><div class="conv-agent-cover"><p>Remove strips credit lines from:</p><ul class="conv-agent-list">${chips}</ul><p class="conv-agent-also">Also lines that name GPT, OpenAI, or Anthropic, and Amp-Thread-ID or Agent-Logs-Url session links.</p></div></div>`;
+  const all = STRIP_CREDIT_AGENTS.every((t) => !keep.includes(t)) ? ' checked' : '';
+  return `<div class="list-row conv-agents"><div class="conv-agent-cover"><p>Remove strips credit lines from:</p><ul class="conv-agent-list"><li><label class="conv-agent"><input type="checkbox" data-conv-strip-all${all}${off} /><span>All</span></label></li>${chips}</ul><p class="conv-agent-also">Also lines that name GPT, OpenAI, or Anthropic, and Agent-Logs-Url session links.</p></div></div>`;
 }
 
 export { TOOL_URLS };

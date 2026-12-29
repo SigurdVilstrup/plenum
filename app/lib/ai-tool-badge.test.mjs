@@ -58,4 +58,9 @@ test('conventions list names every agent whose credit lines can be stripped', ()
   assert.match(html, /coderabbit/);
   assert.match(html, /chatgpt/);
   assert.match(html, /conv-agent dark/);
+  assert.match(html, /data-conv-strip-all checked/);
+  const some = stripCreditAgentsHTML(['Claude'], true);
+  assert.match(some, /data-conv-strip="Claude" disabled/);
+  assert.match(some, /data-conv-strip="Cursor" checked disabled/);
+  assert.doesNotMatch(some, /data-conv-strip-all checked/);
 });

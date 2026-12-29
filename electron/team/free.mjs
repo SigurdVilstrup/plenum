@@ -22,6 +22,7 @@ export const DEFAULT_CONVENTIONS = Object.freeze({
   pullDiverged: 'ask', // ask | rebase | merge
   trailers: '',
   agentTrailers: 'keep', // keep | remove
+  agentTrailersKeep: [], // on remove, agents whose credit lines stay
   newLane: '', // '' until picked | ask | branch | task | never | auto
   laneInstruction: '', // what agents follow on auto
 });
@@ -61,6 +62,9 @@ export function normalizeConventions(input) {
   if (typeof src.branchPattern === 'string' && !branchPatternError(src.branchPattern)) out.branchPattern = src.branchPattern.trim();
   if (typeof src.trailers === 'string' && !trailersError(src.trailers)) {
     out.trailers = src.trailers.split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+  }
+  if (Array.isArray(src.agentTrailersKeep)) {
+    out.agentTrailersKeep = [...new Set(src.agentTrailersKeep.filter((t) => typeof t === 'string' && t.length <= 40))].slice(0, 50);
   }
   return out;
 }

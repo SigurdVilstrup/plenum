@@ -2287,6 +2287,12 @@ a.navitem.back {
   font-size: 12px;
   color: var(--ink);
 }
+.conv-agent input {
+  margin: 0;
+}
+.conv-agent:has(input:disabled) {
+  opacity: 0.5;
+}
 .conv-agent img {
   width: 16px;
   height: 16px;
