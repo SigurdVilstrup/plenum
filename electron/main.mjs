@@ -1531,7 +1531,9 @@ supervisor.setStatusListener((changedRoot, reason) => {
 let ptyFallbackNoted = false;
 ipcMain.handle('lane.up', (_e, ...args) => withRoot(async (root, idx, opts) => {
   await team.prepare(root);
-  const resourcesOpt = Array.isArray(opts?.resources) ? { resources: opts.resources.map(String) } : {};
+  const resourcesOpt = Array.isArray(opts?.resources)
+    ? { resources: opts.resources.map(String) }
+    : (opts?.resources === 'suggested' ? { resources: 'suggested' } : {});
   try {
     let started;
     try {
@@ -1585,6 +1587,7 @@ ipcMain.handle('resources.usage', (_e, ...args) => withRoot((root) => sampleUsag
 ipcMain.handle('lane.plan', (_e, ...args) => withRoot((root, idx, opts) => supervisor.planLane(root, idx, {
   ...(Array.isArray(opts?.resources) ? { resources: opts.resources.map(String) } : {}),
 }), ...args));
+ipcMain.handle('lane.suggest', (_e, ...args) => withRoot((root, idx) => supervisor.suggestLaneResources(root, idx), ...args));
 ipcMain.handle('lane.logSources', (_e, ...args) => withRoot(async (root, idx) => {
   const target = await supervisor.resolveTarget(root, idx);
   return supervisor.laneLogSources(root, target);

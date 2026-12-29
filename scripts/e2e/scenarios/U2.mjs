@@ -2,6 +2,7 @@
 // shared), port and "borrows from" per row, the graph; Start with only `web` runs web in the lane and a
 // Plenum-started baseline backend serves it; the run strip then shows the set.
 import fs from 'node:fs';
+import path from 'node:path';
 import { addLane, instanceRows, record, registry, serviceProcs, sup, waitFor } from '../lib.mjs';
 import { launchUi } from '../ui.mjs';
 import { baselineSlot, startStack, top, webStatus, whoami } from './stack.mjs';
@@ -32,6 +33,7 @@ async function theme(ui, mode) {
 
 export default async function U2() {
   await startStack([], { protectedUp: false });
+  await addLane('empty');
   const lanePath = await addLane('alpha', { banner: 'alpha lane banner' });
   const ui = await launchUi();
   const shots = [];
@@ -39,28 +41,44 @@ export default async function U2() {
   let ok = true;
   try {
     await waitFor(() => ui.eval(() => Boolean(document.querySelector('.lane-row[data-lane]'))), { timeoutMs: 30_000, label: 'lane rows' });
+    await ui.page.locator('.lane-row[title="feat/empty"], .lane-row[title="empty"]').first().click({ timeout: 8000 });
+    await ui.click('.panel .lane-run [data-act="up"]');
+    await waitFor(() => ui.eval(() => document.querySelectorAll('.start-guide [data-sg-res]').length === 3), { label: 'empty Start guide' });
+    const emptyRows = await rowsOf(ui);
+    const emptyReason = await ui.eval(() => { const n = document.querySelector('.start-guide [data-sg-reason]'); return n && !n.hidden ? n.textContent : ''; });
+    const emptyBy = Object.fromEntries(emptyRows.map((r) => [r.name, r]));
+    await shot('guide-empty-lane');
+    ok = record('U2', 'empty lane Start checks every non-shared resource and hides the reason', { rows: emptyRows, reason: emptyReason },
+      emptyBy.backend.checked && emptyBy.web.checked && !emptyBy.infra.checked && !emptyReason) && ok;
+    await ui.click('.start-guide [data-close]');
+    await waitFor(() => ui.eval(() => !document.querySelector('.start-guide')), { label: 'guide closed' });
+
     await ui.page.locator('.lane-row[title="feat/alpha"], .lane-row[title="alpha"]').first().click({ timeout: 8000 });
     await ui.click('.panel .lane-run [data-act="up"]');
     await waitFor(() => ui.eval(() => document.querySelectorAll('.start-guide [data-sg-res]').length === 3), { label: 'Start guide' });
-    // The default (every non-shared resource checked) is previewed once lane.plan answers.
-    await waitFor(async () => (await rowsOf(ui)).find((r) => r.name === 'web')?.line === 'runs in this lane', { label: 'default plan' });
+    // The lane already committed web/banner.txt, so the suggestion checks web and borrows backend.
+    await waitFor(async () => (await rowsOf(ui)).find((r) => r.name === 'web')?.line === 'runs in this lane', { label: 'suggested plan' });
     const defaults = await rowsOf(ui);
     const heading = await ui.eval(() => document.querySelector('.start-guide h1')?.textContent);
+    const reason = await ui.eval(() => { const n = document.querySelector('.start-guide [data-sg-reason]'); return n && !n.hidden ? n.textContent : ''; });
     const nodes = await ui.eval(() => document.querySelectorAll('.start-guide .sg-graph .rg-node').length);
     const edges = await ui.eval(() => document.querySelectorAll('.start-guide .sg-graph .rg-edge').length);
     const layout = await sideBySide(ui);
     await shot('guide-default');
     const by = (rows) => Object.fromEntries(rows.map((r) => [r.name, r]));
     const d = by(defaults);
-    ok = record('U2', 'guide opens on first Start: one checkbox per resource, infra fixed as shared, graph beside it, defaults checked', {
-      heading, rows: defaults, graph: { nodes, edges }, layout,
+    ok = record('U2', 'guide opens on first Start: one checkbox per resource, infra fixed as shared, graph beside it, web suggested from the banner file', {
+      heading, reason, rows: defaults, graph: { nodes, edges }, layout,
     }, heading === 'What will you change in this lane?' && defaults.length === 3
       && d.infra.disabled && !d.infra.checked && d.infra.line === 'shared by every lane' && d.infra.port === ':4600'
-      && d.backend.checked && d.web.checked && d.backend.line === 'runs in this lane'
+      && !d.backend.checked && d.web.checked && d.web.line === 'runs in this lane'
+      && /web/.test(reason)
       && nodes === 3 && edges === 2 && layout.beside) && ok;
 
-    // Only web, by keyboard: backend is now borrowed from the baseline, the preview says so, and focus stays on the box.
+    // Keyboard: check backend, then uncheck it again so the lane still starts web-only.
     await ui.page.focus('.start-guide [data-sg-res="backend"]');
+    await ui.page.keyboard.press('Space');
+    await waitFor(async () => (await rowsOf(ui)).find((r) => r.name === 'backend')?.line === 'runs in this lane', { label: 'backend checked' });
     await ui.page.keyboard.press('Space');
     const whilePending = await ui.eval(() => ({
       dimmed: document.querySelector('.start-guide .sg-list').classList.contains('is-pending'),
@@ -134,7 +152,12 @@ export default async function U2() {
     const strip = await ui.eval((sel) => ({
       text: document.querySelector(sel)?.textContent.trim(),
       stripSet: Boolean(document.querySelector('.panel .lane-run .lane-resset')),
-      resBtn: (() => { const b = document.querySelector('.panel .lane-run [data-act="resources"]'); return b && { disabled: b.disabled, tip: b.closest('[title]')?.title }; })(),
+      resBtn: (() => {
+        const b = document.querySelector('.panel .lane-run [data-act="resources"]');
+        if (b) return { where: 'strip', disabled: b.disabled, tip: b.closest('[title]')?.title };
+        const more = document.querySelector('.panel .lane-run [data-act="runMore"]');
+        return more ? { where: 'overflow', disabled: more.disabled, tip: 'Resources…' } : null;
+      })(),
     }), rowLine);
     // Start opens the lane's terminal; close it so the Lanes section has room, then bring the strip into view.
     if (await ui.eval(() => document.querySelector('.panel .lane-run [data-act="logs"]')?.getAttribute('aria-pressed') === 'true')) {
@@ -149,7 +172,32 @@ export default async function U2() {
     await theme(ui, 'dark');
     ok = record('U2', 'the lane row shows the set (not repeated in the strip); Resources… stays available while running', strip,
       strip.text === 'web · shared backend' && !strip.stripSet
-      && strip.resBtn && !strip.resBtn.disabled && strip.resBtn.tip === 'Resources…') && ok;
+      && strip.resBtn && !strip.resBtn.disabled && (strip.resBtn.where === 'strip' ? strip.resBtn.tip === 'Resources…' : strip.resBtn.where === 'overflow')) && ok;
+
+    fs.mkdirSync(path.join(lanePath, 'backend'), { recursive: true });
+    fs.writeFileSync(path.join(lanePath, 'backend', 'api.txt'), 'more\n');
+    const hintText = await waitFor(async () => {
+      const t = await ui.eval(() => document.querySelector('.panel .lane-run .lane-suggest-hint')?.textContent || '');
+      return /Files now match/.test(t) ? t : '';
+    }, { timeoutMs: 30_000, label: 'stale-set hint' });
+    await shot('strip-hint');
+    await ui.click('.panel .lane-run .lane-suggest-hint [data-act="resources"]');
+    await waitFor(() => ui.eval(() => Boolean(document.querySelector('.start-guide [data-sg-use]'))), { label: 'Use suggested offer' });
+    const offer = await ui.eval(() => document.querySelector('.start-guide [data-sg-offer]')?.textContent || '');
+    const savedRows = await rowsOf(ui);
+    await shot('guide-offer');
+    ok = record('U2', 'after a later backend file the run strip hints and Resources… offers the new suggestion', { hintText, offer, rows: savedRows },
+      /backend and web/.test(hintText) && /Use suggested: backend and web/.test(offer)
+      && savedRows.find((r) => r.name === 'web')?.checked && !savedRows.find((r) => r.name === 'backend')?.checked) && ok;
+    await ui.click('.start-guide [data-sg-use]');
+    await waitFor(async () => (await rowsOf(ui)).find((r) => r.name === 'backend')?.checked, { label: 'suggested boxes' });
+    await ui.click('.start-guide [data-sg-start]');
+    await waitFor(() => JSON.stringify([...(sup.getSelection(top(), lanePath) || [])].sort()) === '["backend","web"]', { timeoutMs: 60_000, label: 'applied suggestion' });
+    await waitFor(() => ui.eval(() => !document.querySelector('.panel .lane-run .lane-suggest-hint')), { timeoutMs: 20_000, label: 'hint cleared' });
+    ok = record('U2', 'Use suggested then Apply runs backend in the lane and clears the hint', {
+      selection: sup.getSelection(top(), lanePath),
+      hint: await ui.eval(() => document.querySelector('.panel .lane-run .lane-suggest-hint')?.textContent || ''),
+    }, JSON.stringify([...(sup.getSelection(top(), lanePath) || [])].sort()) === '["backend","web"]') && ok;
   } finally {
     record('U2', 'screenshots', { screenshots: shots }, shots.length > 0);
     await ui.stop();

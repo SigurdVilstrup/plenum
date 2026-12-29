@@ -90,7 +90,8 @@ import {
   RESOURCE_ICONS, resourceIcon, resourcesToDraft, draftToResources, draftResourceProblems, resourceGraphSvg, renameResource,
 } from './lib/lane-resources.js';
 import {
-  defaultSelection, selectionProblem, guideRows, planPreview, planNote, resourceSetParts, resourceSetLabel,
+  defaultSelection, suggestedSelection, selectionProblem, guideRows, planPreview, planNote, resourceSetParts, resourceSetLabel,
+  suggestOffer, suggestHint,
 } from './lib/start-guide.js';
 import {
   firstLine,
@@ -168,6 +169,7 @@ const state = {
   newTabActive: false,
   board: null,
   selectedLane: 0,
+  laneSuggest: null,
   loading: false,
   loadingSoft: false,
   loadError: null,
@@ -2063,6 +2065,37 @@ function paintInner({ skipGraph = false, skipFilePane = false, laneSwitch = fals
   else if (!state.runLog && el.runLog && !el.runLog.hidden) closeRunLog();
   const op = state.opsByTab.get(state.store.activeId);
   if (op?.act) setActionBusy(op.act, true);
+  queueLaneSuggest();
+}
+
+let laneSuggestSeq = 0;
+function laneSuggestKey(lane) {
+  if (!lane) return '';
+  const dirty = (lane.dirtyFiles || []).map((f) => f.path).join('\0');
+  return `${state.board?.root || ''}:${lane.path}:${lane.head || ''}:${lane.ahead || 0}:${dirty}`;
+}
+
+async function queueLaneSuggest() {
+  const lane = laneByIndex(state.selectedLane);
+  if (!lane || lane.isPrimary || !laneHasResources(lane)) {
+    if (state.laneSuggest) { state.laneSuggest = null; }
+    return;
+  }
+  const key = laneSuggestKey(lane);
+  if (state.laneSuggest?.key === key) {
+    const hint = state.laneSuggest.data ? suggestHint(lane.selection, state.laneSuggest.data) : '';
+    if (hint === (state.laneSuggest.hint || '')) return;
+    state.laneSuggest = { ...state.laneSuggest, hint };
+    paint({ skipGraph: true, skipFilePane: true });
+    return;
+  }
+  const mine = ++laneSuggestSeq;
+  const data = await api.invoke('lane.suggest', ...pin(lane.index)).catch(() => null);
+  if (mine !== laneSuggestSeq) return;
+  const prev = state.laneSuggest?.hint || '';
+  const hint = data ? suggestHint(laneByIndex(lane.index)?.selection ?? lane.selection, data) : '';
+  state.laneSuggest = { key, data, hint };
+  if (hint !== prev) paint({ skipGraph: true, skipFilePane: true });
 }
 
 let olderObserver = null;
@@ -5708,6 +5741,7 @@ function laneRunHTML(l) {
   return `<div class="lane-run" data-run-lane="${l.index}">
     <div class="lane-run-acts">${parts.join('')}</div>
     ${laneResourceSetHTML(l)}
+    ${laneSuggestHintHTML(l)}
     ${laneNoticeHTML(l)}
   </div>`;
 }
@@ -6620,6 +6654,7 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
       <div class="eyebrow">${iconHTML('sliders-horizontal', 'sm')}Resources · ${esc(lane.name)}</div>
       <h1 id="sg-title">What will you change in this lane?</h1>
       <p>Checked resources run here, from this lane’s code. The rest are borrowed from an instance that is already running or that Plenum starts once for every lane.</p>
+      <p class="sg-reason" data-sg-reason hidden></p>
       <div class="sg-body">
         <div class="list sg-list" data-sg-rows aria-busy="true">
           <div class="pane-skeleton" aria-hidden="true"><div class="sk h14 w80"></div><div class="sk h14 w60"></div><div class="sk h14 w80"></div></div>
@@ -6629,6 +6664,7 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
         </div>
       </div>
       <div class="sg-foot">
+        <p class="sg-offer" data-sg-offer hidden></p>
         <p class="sg-preview is-pending" data-sg-preview aria-live="polite">Loading resource plan…</p>
         <p class="sg-note" data-sg-note hidden></p>
         <div class="row-end">
@@ -6652,7 +6688,8 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
     return;
   }
   const live = Boolean(laneByIndex(lane.index)?.running);
-  let selected = saved?.owned ?? defaultSelection(resources);
+  const suggestion = saved?.suggestion || null;
+  let selected = saved?.owned ?? suggestedSelection(resources, suggestion);
   let current = null;
   let pending = true;
   let seq = 0;
@@ -6669,6 +6706,8 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
   const graphBox = form.querySelector('.sg-graph');
   const previewEl = form.querySelector('[data-sg-preview]');
   const noteEl = form.querySelector('[data-sg-note]');
+  const reasonEl = form.querySelector('[data-sg-reason]');
+  const offerEl = form.querySelector('[data-sg-offer]');
   const startBtn = form.querySelector('[data-sg-start]');
   rowsEl.removeAttribute('aria-busy');
   rowsEl.innerHTML = rowsHTML;
@@ -6695,6 +6734,30 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
     const note = problem || pending ? '' : planNote(current);
     noteEl.textContent = note;
     noteEl.hidden = !note;
+    const savedSet = saved?.owned;
+    if (suggestion?.gitError) {
+      reasonEl.textContent = savedSet
+        ? 'Could not read changed files.'
+        : 'Could not read changed files. Every non-shared resource is checked.';
+      reasonEl.hidden = false;
+      reasonEl.classList.add('is-muted');
+    } else if (!savedSet && suggestion?.reason) {
+      reasonEl.innerHTML = reasonWithMonoPaths(suggestion);
+      reasonEl.hidden = false;
+      reasonEl.classList.remove('is-muted');
+    } else {
+      reasonEl.hidden = true;
+    }
+    const offer = savedSet ? suggestOffer(selected, suggestion) : '';
+    if (offer) {
+      const names = offer.replace(/^Use suggested: /, '').replace(/\.$/, '').split('. ')[0];
+      const rest = offer.includes('. ') ? offer.slice(offer.indexOf('. ') + 2) : '';
+      offerEl.innerHTML = `${rest ? `<span>${esc(rest)}</span> ` : ''}<button class="sg-offer-use" type="button" data-sg-use>Use suggested: ${esc(names)}</button>`;
+      offerEl.hidden = false;
+    } else {
+      offerEl.hidden = true;
+      offerEl.innerHTML = '';
+    }
   };
   const replan = () => {
     clearTimeout(timer);
@@ -6710,6 +6773,12 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
       paintGuide();
     }, 120);
   };
+  offerEl.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-sg-use]')) return;
+    selected = suggestedSelection(resources, suggestion);
+    offerEl.querySelector('[data-sg-use]')?.focus();
+    replan();
+  });
   rowsEl.addEventListener('change', (e) => {
     const box = e.target.closest('[data-sg-res]');
     if (!box) return;
@@ -6768,6 +6837,28 @@ async function openStartGuide(lane, { force = false, plan = null } = {}) {
   });
   paintGuide();
   replan();
+}
+
+/** Reason copy with changed paths in 11px mono. */
+function reasonWithMonoPaths(suggestion) {
+  const paths = [...new Set([...(suggestion.files || []), ...(suggestion.unmatched || [])])]
+    .filter((p) => p && !/^\d+ more$/.test(p))
+    .sort((a, b) => b.length - a.length);
+  let html = esc(suggestion.reason || '');
+  for (const p of paths) {
+    const e = esc(p);
+    html = html.split(e).join(`<span class="mono">${e}</span>`);
+  }
+  return html;
+}
+
+/** One muted line when the saved set no longer matches the files this lane changed. */
+function laneSuggestHintHTML(l) {
+  if (l.isPrimary || state.selectedLane !== l.index) return '';
+  const cached = state.laneSuggest?.key === laneSuggestKey(l) ? state.laneSuggest : null;
+  const hint = cached?.data ? suggestHint(l.selection, cached.data) : '';
+  if (!hint) return '';
+  return `<div class="lane-suggest-hint"><span>${esc(hint)}</span><button class="lane-notice-btn" type="button" data-act="resources">Resources…</button></div>`;
 }
 
 /** Run strip line for a resource lane: what it runs itself and what it borrows, with the recipe's icons. */
@@ -11911,6 +12002,7 @@ function lanePageHTML() {
       <div class="name"><input class="input mono" data-lane-res-name="${i}" value="${esc(r.name)}" placeholder="web" aria-label="Resource name ${i + 1}" />${iconSel}</div>
       <div class="detail res-fields">
         <input class="input mono res-run" data-lane-res-run="${i}" value="${esc(r.run)}" placeholder="npm run dev -- --port {port.web}" aria-label="Run command for ${label}" />
+        <input class="input mono res-paths" data-lane-res-paths="${i}" value="${esc(r.pathsText || '')}" placeholder="optional paths: apps/web (empty matches the name)" aria-label="Paths for ${label}" />
         <input class="input mono" data-lane-res-ready="${i}" value="${esc(r.readyText)}" placeholder="ready (optional)" aria-label="Ready checks for ${label}" />
         <input class="input mono" data-lane-res-stop="${i}" value="${esc(r.stop)}" placeholder="stop (optional)" aria-label="Stop command for ${label}" />
         ${chipField('needs', i, r.needs, 'needs', names)}
@@ -12013,6 +12105,7 @@ function syncLaneDraftFromDom(root) {
     r.readyText = root.querySelector(`[data-lane-res-ready="${i}"]`)?.value ?? r.readyText;
     r.stop = root.querySelector(`[data-lane-res-stop="${i}"]`)?.value ?? r.stop;
     r.icon = root.querySelector(`[data-lane-res-icon="${i}"]`)?.value ?? r.icon;
+    r.pathsText = root.querySelector(`[data-lane-res-paths="${i}"]`)?.value ?? r.pathsText;
   });
   const shEnv = {};
   root.querySelectorAll('[data-lane-sh-env-key]').forEach((n) => {
@@ -12330,7 +12423,7 @@ function bindLane(root) {
     const list = state.lane.draft.resources;
     let n = 1;
     while (list.some((r) => r.name.trim() === `resource${n}`)) n += 1;
-    list.push({ name: `resource${n}`, run: '', stop: '', readyText: '', needs: [], exposes: [], shared: false, icon: '' });
+    list.push({ name: `resource${n}`, run: '', stop: '', readyText: '', needs: [], exposes: [], pathsText: '', shared: false, icon: '' });
     rerender();
     const names = el.settingsBody.querySelectorAll('[data-lane-res-name]');
     const added = names[names.length - 1];

@@ -353,6 +353,7 @@ test('parseArgs collects --with names from a comma list, repeats, and --with=', 
     cmd: 'up', rest: ['2'], json: false, force: false, wait: false, with: ['web', 'backend'],
   });
   assert.deepEqual(parseArgs(['node', 'plenum', 'up', '2', '--with', 'web', '--with=backend, , api ']).with, ['web', 'backend', 'api']);
+  assert.deepEqual(parseArgs(['node', 'plenum', 'up', '2', '--with', 'suggested']).with, ['suggested']);
   assert.throws(() => parseArgs(['node', 'plenum', 'up', '2', '--with']), /--with requires a value/);
   assert.throws(() => parseArgs(['node', 'plenum', 'up', '2', '--with', '--wait']), /--with requires a value/);
   assert.throws(() => parseArgs(['node', 'plenum', 'up', '2', '--with', ' , ']), /--with needs at least one resource name/);
@@ -405,6 +406,35 @@ const RES_MANIFEST = [
   'resources:', '  backend:', '    run: node -e "setInterval(()=>{},1000)"', '    expose: [api]',
   '  web:', '    run: node -e "setInterval(()=>{},1000)"', '    needs: [backend]', '    expose: [web]', '',
 ].join('\n');
+
+test('plenum up --with suggested owns the resources the lane changed, and status names a stale saved set', async () => {
+  const base = 26000 + Math.floor(Math.random() * 8000);
+  const r = repoWithLane([
+    'version: 1', 'run: node -e "1"', 'ports:', '  offset: 10', '  expose:', `    api: ${base}`, `    web: ${base + 1}`,
+    'resources:',
+    '  backend:', '    run: node -e "setInterval(()=>{},1000)"', '    expose: [api]',
+    '  web:', '    run: node -e "setInterval(()=>{},1000)"', '    needs: [backend]', '    expose: [web]', '',
+  ].join('\n'));
+  try {
+    fs.mkdirSync(path.join(r.wt, 'web'), { recursive: true });
+    fs.writeFileSync(path.join(r.wt, 'web', 'page.txt'), 'hi\n');
+    const up = spawnSync(process.execPath, [CLI, 'up', '1', '--with', 'suggested', '--wait', r.root], { encoding: 'utf8', timeout: 20000 });
+    assert.equal(up.status, 0, up.stderr || up.stdout);
+    assert.deepEqual(supervisor.getSelection(r.root, fs.realpathSync(r.wt)), ['web']);
+    fs.mkdirSync(path.join(r.wt, 'backend'), { recursive: true });
+    fs.writeFileSync(path.join(r.wt, 'backend', 'api.txt'), 'more\n');
+    const status = spawnSync(process.execPath, [CLI, 'status', r.root], { encoding: 'utf8', timeout: 8000 });
+    assert.equal(status.status, 0, status.stderr);
+    assert.match(status.stdout, /suggested /);
+    const again = spawnSync(process.execPath, [CLI, 'up', '1', '--with', 'suggested', '--wait', r.root], { encoding: 'utf8', timeout: 20000 });
+    assert.equal(again.status, 0, again.stderr || again.stdout);
+    assert.deepEqual([...supervisor.getSelection(r.root, fs.realpathSync(r.wt))].sort(), ['backend', 'web']);
+  } finally {
+    await supervisor.down(r.root, 1).catch(() => {});
+    for (const k of Object.keys(supervisor.getInstances(r.root))) await supervisor.stopInstance(r.root, k).catch(() => {});
+    r.rm();
+  }
+});
 
 test('plenum up --with rejects an unknown resource and lists the valid ones, starting nothing', () => {
   const r = repoWithLane(RES_MANIFEST);

@@ -13,6 +13,40 @@ export function defaultSelection(resources) {
   return Object.entries(resources || {}).filter(([, r]) => !r.shared).map(([n]) => n);
 }
 
+/** First-Start / never-saved boxes: the suggestion when it narrowed the set, else the default. */
+export function suggestedSelection(resources, suggestion) {
+  const fallback = defaultSelection(resources);
+  const names = (suggestion?.suggested || []).filter((n) => resources?.[n] && !resources[n].shared);
+  return names.length ? names : fallback;
+}
+
+function capNames(names, n = 2) {
+  const list = [...(names || [])];
+  if (list.length <= n) return list.join(' and ');
+  return `${list.slice(0, n).join(', ')}, and ${list.length - n} more`;
+}
+
+/** Resources… offer when the current boxes differ from the suggestion. */
+export function suggestOffer(selected, suggestion) {
+  if (suggestion?.gitError) return '';
+  const want = suggestion?.suggested || [];
+  if (!want.length) return '';
+  const have = new Set(selected || []);
+  if (want.length === have.size && want.every((n) => have.has(n))) return '';
+  const dropped = [...have].filter((n) => !want.includes(n));
+  const borrow = dropped.length ? ` ${capNames(dropped)} would be borrowed.` : '';
+  return `Use suggested: ${capNames(want)}.${borrow}`;
+}
+
+/** Run-strip hint when a saved set no longer matches the files. */
+export function suggestHint(selection, suggestion) {
+  if (suggestion?.gitError || !selection || !suggestion?.suggested) return '';
+  const a = [...selection].sort().join('\0');
+  const b = [...suggestion.suggested].sort().join('\0');
+  if (a === b) return '';
+  return `Files now match ${capNames(suggestion.suggested)}`;
+}
+
 /** '' when the selection can start; otherwise the hint shown next to a disabled Start. */
 export function selectionProblem(selected, resources) {
   const res = resources || {};

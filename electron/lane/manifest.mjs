@@ -203,6 +203,7 @@ export function normalizeResources(raw) {
     const stop = typeof v.stop === 'string' ? v.stop.trim() : '';
     const needs = normalizeNameList(v.needs);
     const expose = normalizeNameList(v.expose);
+    const paths = normalizeNameList(v.paths);
     const icon = typeof v.icon === 'string' ? v.icon.trim() : '';
     out[name] = {
       run: typeof v.run === 'string' ? v.run.trim() : '',
@@ -210,6 +211,7 @@ export function normalizeResources(raw) {
       ...(stop ? { stop } : {}),
       ...(needs ? { needs } : {}),
       ...(expose ? { expose } : {}),
+      ...(paths ? { paths } : {}),
       ...(v.shared === true || v.shared === 'true' ? { shared: true } : {}),
       ...(/^[a-z0-9-]{1,40}$/.test(icon) ? { icon } : {}),
     };
@@ -770,6 +772,7 @@ export function dumpManifest(m, { indent = 2, eol = '\n' } = {}) {
       if (r.stop) lines.push(`${pad(2)}stop: ${yamlScalar(r.stop)}`);
       if (Array.isArray(r.needs) && r.needs.length) lines.push(`${pad(2)}needs: ${dumpInlineArray(r.needs)}`);
       if (Array.isArray(r.expose) && r.expose.length) lines.push(`${pad(2)}expose: ${dumpInlineArray(r.expose)}`);
+      if (Array.isArray(r.paths) && r.paths.length) lines.push(`${pad(2)}paths: ${dumpInlineArray(r.paths)}`);
       if (r.shared) lines.push(`${pad(2)}shared: true`);
       if (r.icon) lines.push(`${pad(2)}icon: ${yamlScalar(r.icon)}`);
     }
@@ -944,7 +947,7 @@ export function manifestReference() {
       run: 'Required lane start command. Supports templates like {port.web}.',
       ready: 'Optional readiness checks before marking lane ready: port numbers, http(s) URLs, or shell commands.',
       test: 'Optional one-shot test command run by Test / lane.test.',
-      resources: 'Optional resource graph: { <name>: { run, ready?, stop?, needs?, expose?, shared?, icon? } }. When valid, Start runs these instead of `run`; `needs` lists resources started first, `ready` is its readiness probe (rendered at the instance’s own slot, so point it at the resource’s own exposed ports, e.g. {port.api} on the resource that exposes api), `stop` its stop command, `expose` lists ports.expose names the resource serves (each name can be exposed by only one resource), `shared: true` runs one instance per repo from the primary checkout (how infra is expressed), `icon` picks its board icon. A lane runs only the resources it owns and borrows the rest from a running instance; pick the owned ones with `plenum up <lane> --with web,backend` or MCP `lane.up { resources: [...] }` (unknown names are rejected with the valid ones, and the choice is remembered for the lane). Invalid resources fall back to `run`.',
+      resources: 'Optional resource graph: { <name>: { run, ready?, stop?, needs?, expose?, paths?, shared?, icon? } }. When valid, Start runs these instead of `run`; `needs` lists resources started first, `ready` is its readiness probe (rendered at the instance’s own slot, so point it at the resource’s own exposed ports, e.g. {port.api} on the resource that exposes api), `stop` its stop command, `expose` lists ports.expose names the resource serves (each name can be exposed by only one resource), `paths` lists repo-relative prefixes that belong to the resource (used to suggest which resources a lane should run from the files it changed), `shared: true` runs one instance per repo from the primary checkout (how infra is expressed), `icon` picks its board icon. A lane runs only the resources it owns and borrows the rest from a running instance; pick the owned ones with `plenum up <lane> --with web,backend` or MCP `lane.up { resources: [...] }` (unknown names are rejected with the valid ones, and the choice is remembered for the lane). `resources: "suggested"` (or `--with suggested`) applies the current suggestion. Invalid resources fall back to `run`.',
       protected: "Optional. `shared` lets lanes borrow the resources Protected is running; omitted means isolated (the default, nothing borrowed from Protected).",
       'env.from': 'Optional list of secret env var names stored encrypted on this machine (Settings → Secrets) and injected into lane, test, exec, resource, and shared processes. Values never go in lane.yaml. Agents use them by name through lane.exec / lane.test / lane.up; Plenum output shows [secret:NAME] instead of values. MCP secrets.get returns raw values only when Settings → Agents → Expose secret values is Allow and the key has Agents can read on in Settings → Secrets.',
       'env.copy': 'Optional list of repo-relative files copied from Protected to new lanes (e.g. .env).',

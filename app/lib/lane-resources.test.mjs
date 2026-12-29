@@ -97,6 +97,17 @@ test('problems: blank, duplicate, missing run', () => {
   assert.deepEqual(draftResourceProblems([d('a')]), []);
 });
 
+test('paths round-trip and bad prefixes are problem rows, not graph failures', () => {
+  const draft = resourcesToDraft({ web: { run: 'x', paths: ['apps/web', 'apps/web/**'] } });
+  assert.equal(draft[0].pathsText, 'apps/web, apps/web/**');
+  assert.deepEqual(draftToResources(draft), { web: { run: 'x', paths: ['apps/web', 'apps/web/**'] } });
+  assert.deepEqual(draftResourceProblems([d('web', [], { pathsText: '/tmp/web, ../api, apps/*' })]), [
+    'Resource "web" path "/tmp/web" must be repo-relative',
+    'Resource "web" path "../api" cannot contain ..',
+    'Resource "web" path "apps/*" must be a folder prefix, not a glob',
+  ]);
+});
+
 test('invalid names are reported and __proto__ is not silently kept', () => {
   assert.deepEqual(draftResourceProblems([d('__proto__'), d('1web'), d('a b')]), [
     'Resource name "__proto__" is not valid (letters, digits, - and _; start with a letter)',

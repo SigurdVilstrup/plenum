@@ -192,6 +192,7 @@ function buildTargetObject(m) {
       if (r.stop) e.stop = r.stop;
       if (Array.isArray(r.needs) && r.needs.length) e.needs = r.needs;
       if (Array.isArray(r.expose) && r.expose.length) e.expose = r.expose;
+      if (Array.isArray(r.paths) && r.paths.length) e.paths = r.paths;
       if (r.shared) e.shared = true;
       if (r.icon) e.icon = r.icon;
       target.resources[name] = e;

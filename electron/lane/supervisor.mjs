@@ -22,6 +22,7 @@ import {
 import { readAvailableSecrets, resolveManifestSecrets } from './secrets.mjs';
 import { makeRedactor, redactionPairs } from './redact.mjs';
 import { dependentsOf, desiredState, diffState } from './resource-plan.mjs';
+import { expandSuggestedResources, suggestForWorktree } from './suggest-resources.mjs';
 import { applyMigrations, driftError, listPendingMigrations, usesSharedData } from './drift.mjs';
 import { assertPortsFree, checkAllReady, isPortFree, waitForReady } from './probes.mjs';
 import { manifestPath, runDir } from '../paths.mjs';
@@ -2075,6 +2076,17 @@ function loadManifestSync(top) {
   }
 }
 
+/** Suggestion for one feature lane, or null on Protected / a recipe without valid resources. */
+export async function suggestLaneResources(root, laneOrPath) {
+  const { top, cwd, isPrimary } = await resolveLaneTarget(root, laneOrPath);
+  return suggestForWorktree({ top, cwd, isPrimary, selection: getSelection(top, cwd) });
+}
+
+async function ownedResources(root, laneOrPath, manifest, resources) {
+  const expanded = await expandSuggestedResources(manifest, resources, () => suggestLaneResources(root, laneOrPath));
+  return checkSelection(manifest, expanded);
+}
+
 /** Validated owned set: null (own everything) or known names with at least one non-shared resource. */
 function checkSelection(manifest, names) {
   if (names == null) return null;
@@ -2196,7 +2208,7 @@ async function prepareResourceUp(prep, { force = false, resources } = {}) {
   if (legacy?.pid && alive(legacy.pid)) return { existing: getProc(top, cwd), laneIndex, warnings: [] };
 
   await waitForIdleReconcile(top);
-  const owned = checkSelection(manifest, resources ?? savedSelection(manifest, top, cwd));
+  const owned = await ownedResources(top, cwd, manifest, resources ?? savedSelection(manifest, top, cwd));
   const extra = { path: cwd, slot: portSlot, owned };
   const data = readReg(top);
   const desired = planFrom(top, manifest, data, extra);
@@ -2520,7 +2532,7 @@ export async function setLaneResources(root, laneOrPath, names) {
   const { top, cwd } = await resolveLaneTarget(root, laneOrPath);
   const manifest = await loadManifest(manifestPath(top));
   if (!usesResources(manifest)) throw new Error('The recipe has no valid resources.');
-  const checked = checkSelection(manifest, names);
+  const checked = await ownedResources(top, cwd, manifest, names);
   const active = isActiveLane(readReg(top), cwd);
   if (active) await resolveManifestSecrets(top, manifest);
   await setSelection(top, cwd, checked);
@@ -2540,7 +2552,9 @@ export async function planLane(root, laneOrPath, { resources } = {}) {
   if (!manifest?.resources) return { owned: null, start: [], reuse: [], bindings: {}, problems: [] };
   const problems = validateResources(manifest);
   if (problems.length) return { owned: null, start: [], reuse: [], bindings: {}, problems };
-  const owned = checkSelection(manifest, resources ?? savedSelection(manifest, top, cwd));
+  const owned = resources != null
+    ? checkSelection(manifest, resources)
+    : checkSelection(manifest, savedSelection(manifest, top, cwd));
   const data = readReg(top);
   const slot = isPrimary ? 0 : (data.slots[cwd] ?? await pickFreeSlot(usedSlots(data), manifest, { checkFree: false }));
   const reserved = data.slots[baselineOwner(top)];
@@ -2566,7 +2580,8 @@ export async function planLane(root, laneOrPath, { resources } = {}) {
     };
     (step.op === 'start' ? start : reuse).push(item);
   }
-  return { owned, start, reuse, bindings, problems: [] };
+  const suggestion = resources == null && !isPrimary ? await suggestLaneResources(top, cwd) : null;
+  return { owned, start, reuse, bindings, problems: [], ...(suggestion ? { suggestion } : {}) };
 }
 
 // ---- Reconciler: bring running instances in line with the plan, one repo at a time. ----

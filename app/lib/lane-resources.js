@@ -22,6 +22,7 @@ export function resourcesToDraft(resources) {
     readyText: (r.ready || []).join(', '),
     needs: [...(r.needs || [])],
     exposes: [...(r.expose || [])],
+    pathsText: (r.paths || []).join(', '),
     shared: r.shared === true,
     icon: r.icon || '',
   }));
@@ -38,12 +39,14 @@ export function draftToResources(list) {
     const run = (r.run || '').trim();
     const stop = (r.stop || '').trim();
     const icon = (r.icon || '').trim();
+    const paths = (r.pathsText || '').split(',').map((s) => s.trim()).filter(Boolean);
     out[name] = {
       run,
       ...(ready.length ? { ready } : {}),
       ...(stop ? { stop } : {}),
       ...(r.needs?.length ? { needs: [...r.needs] } : {}),
       ...(r.exposes?.length ? { expose: [...r.exposes] } : {}),
+      ...(paths.length ? { paths } : {}),
       ...(r.shared ? { shared: true } : {}),
       ...(icon ? { icon } : {}),
     };
@@ -79,6 +82,13 @@ export function draftResourceProblems(list) {
     else {
       seen.add(name);
       if (!(r.run || '').trim()) problems.push(`Resource "${name}" needs a run command`);
+      for (const raw of (r.pathsText || '').split(',').map((s) => s.trim()).filter(Boolean)) {
+        const p = raw.replace(/\\/g, '/').replace(/\/\*\*$/, '').replace(/\/+$/, '');
+        if (!p) problems.push(`Resource "${name}" has an empty path`);
+        else if (p.startsWith('/') || /^[A-Za-z]:/.test(p)) problems.push(`Resource "${name}" path "${raw}" must be repo-relative`);
+        else if (p.split('/').includes('..')) problems.push(`Resource "${name}" path "${raw}" cannot contain ..`);
+        else if (/[*?[]/.test(p)) problems.push(`Resource "${name}" path "${raw}" must be a folder prefix, not a glob`);
+      }
     }
   }
   return problems;

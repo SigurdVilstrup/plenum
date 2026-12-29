@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  defaultSelection, selectionProblem, guideRows, planCounts, planPreview, planNote, resourceSetParts, resourceSetLabel,
+  defaultSelection, suggestedSelection, selectionProblem, guideRows, planCounts, planPreview, planNote, resourceSetParts, resourceSetLabel,
+  suggestOffer, suggestHint,
 } from './start-guide.js';
 
 // The stack-demo recipe: shared infra, backend needs infra, web needs backend.
@@ -28,6 +29,21 @@ test('default selection checks every non-shared resource, in file order', () => 
   assert.deepEqual(defaultSelection(RES), ['backend', 'web']);
   assert.deepEqual(defaultSelection({}), []);
   assert.deepEqual(defaultSelection(null), []);
+});
+
+test('suggested selection uses the mapped names, else the default', () => {
+  assert.deepEqual(suggestedSelection(RES, { suggested: ['web'] }), ['web']);
+  assert.deepEqual(suggestedSelection(RES, null), ['backend', 'web']);
+});
+
+test('offer and hint appear only when the current set differs from the suggestion', () => {
+  assert.equal(suggestOffer(['backend', 'web'], { suggested: ['web'] }), 'Use suggested: web. backend would be borrowed.');
+  assert.equal(suggestOffer(['web'], { suggested: ['web'] }), '');
+  assert.equal(suggestOffer(['web'], { suggested: ['backend', 'web'], gitError: 'boom' }), '');
+  assert.equal(suggestHint(['backend', 'web'], { suggested: ['web'] }), 'Files now match web');
+  assert.equal(suggestHint(['web'], { suggested: ['web'] }), '');
+  assert.equal(suggestHint(null, { suggested: ['web'] }), '');
+  assert.equal(suggestHint(['backend', 'web'], { suggested: ['web'], gitError: 'boom' }), '');
 });
 
 test('selection must own at least one non-shared resource', () => {

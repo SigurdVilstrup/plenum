@@ -5,6 +5,7 @@ import { git } from '../git/run.mjs';
 import { parseDirty } from '../git/board.mjs';
 import { writeManifestDir, manifestPath } from '../paths.mjs';
 import { loadManifest, dumpManifest, normalizeManifestInput, validateResources, readyProbeWarnings, sharedConfig } from './manifest.mjs';
+import { resourcePathProblems } from './suggest-resources.mjs';
 import { patchManifestYaml } from './manifest-patch.mjs';
 import {
   scourPortScan,
@@ -515,6 +516,8 @@ export async function writeManifest(repoPath, obj) {
   }
   const problems = validateResources(m);
   if (problems.length) throw new Error(problems.join('\n'));
+  const pathProblems = resourcePathProblems(m);
+  if (pathProblems.length) throw new Error(pathProblems.join('\n'));
   let existingText = null;
   try {
     existingText = await fs.readFile(manifestPath(root), 'utf8');

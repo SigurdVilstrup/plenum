@@ -451,8 +451,8 @@ test('normalizeResources drops __proto__ and non-maps, dedupes, orders fields', 
   assert.equal(Object.getPrototypeOf(r), Object.prototype);
   assert.equal(r.run, undefined);
   assert.equal(normalizeResources({ a: 'x' }), undefined);
-  const d = normalizeResources({ a: { icon: 'x', shared: true, expose: ['p', 'p'], needs: [], stop: 's', ready: 80, run: 'r' } });
-  assert.deepEqual(Object.keys(d.a), ['run', 'ready', 'stop', 'expose', 'shared', 'icon']);
+  const d = normalizeResources({ a: { icon: 'x', shared: true, expose: ['p', 'p'], needs: [], stop: 's', ready: 80, run: 'r', paths: ['apps/web'] } });
+  assert.deepEqual(Object.keys(d.a), ['run', 'ready', 'stop', 'expose', 'paths', 'shared', 'icon']);
   assert.deepEqual(d.a.expose, ['p']);
 });
 

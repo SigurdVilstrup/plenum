@@ -3520,6 +3520,32 @@ body.is-row-resizing * {
   font-size: 12px;
   color: var(--ink-muted);
 }
+.start-guide .sg-reason {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--ink-subtle);
+  overflow-wrap: anywhere;
+}
+.start-guide .sg-reason .mono { font-size: 11px; }
+.start-guide .sg-reason.is-muted { color: var(--ink-muted); }
+.start-guide .sg-offer {
+  order: -1;
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.start-guide .sg-offer-use {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.start-guide .sg-offer-use:hover { text-decoration: underline; }
 .start-guide .sg-preview {
   flex: 1 1 auto;
   min-width: 0;
@@ -3553,6 +3579,21 @@ body.is-row-resizing * {
 .lane-resset-part .icon { flex: 0 0 auto; color: var(--ink-subtle); }
 .lane-resset-part.borrowed { color: var(--ink-tertiary); }
 .lane-resset-sep { color: var(--ink-tertiary); }
+.lane-run .lane-suggest-hint {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ink-muted);
+}
+.lane-run .lane-suggest-hint span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lane-run .lane-suggest-hint .lane-notice-btn { flex: 0 0 auto; }
 .settings-body.lane .res-protected,
 .settings-body.lane .res-problems { margin-top: 12px; }
 .settings-body.lane .res-problems { margin: 0 0 10px; }
@@ -3570,7 +3611,8 @@ body.is-row-resizing * {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 6px;
 }
-.settings-body.lane .res-fields .res-run { grid-column: 1 / -1; }
+.settings-body.lane .res-fields .res-run,
+.settings-body.lane .res-fields .res-paths { grid-column: 1 / -1; }
 /* Chip pickers wrap badly in half a column on a narrow window: give each its own line there. */
 @media (max-width: 1100px) { .settings-body.lane .res-fields .chips { grid-column: 1 / -1; } }
 /* Narrower still: name and Shared on the first line, the commands full width under them. */

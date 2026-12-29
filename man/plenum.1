@@ -28,7 +28,9 @@ declares
 .BR resources ,
 Start runs those instead:
 .B \-\-with
-picks the ones the lane runs itself and the rest are borrowed from Protected or a baseline copy Plenum starts. The choice is saved for the lane; a lane with no saved choice runs every resource.
+picks the ones the lane runs itself and the rest are borrowed from Protected or a baseline copy Plenum starts.
+.B \-\-with suggested
+applies the current suggestion from the files the lane changed; run it again after more files change. The choice is saved for the lane; a lane with no saved choice runs every resource.
 .TP
 .B down <lane>
 Stop the lane processes. While other lanes borrow resources from Protected,

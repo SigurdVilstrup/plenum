@@ -28,8 +28,10 @@ import {
   dependentLaneNames,
   rowState,
   resourceOf,
+  suggestLaneResources,
 } from '../lane/supervisor.mjs';
 import { loadBoard } from '../git/board.mjs';
+import { attachLaneSuggestions } from '../lane/suggest-resources.mjs';
 import { laneUsageSummary, sampleUsage } from '../lane/usage.mjs';
 import { createLane, removeLane, finishLane, finishLaneCleanup, commitLane } from '../git/ops.mjs';
 import { rememberSquashConflict } from '../git/conflict.mjs';
@@ -93,13 +95,13 @@ const TOOLS = [
   },
   {
     name: 'lane.up',
-    description: 'Start the lane run command under the supervisor. Injects env.from secrets from Settings → Secrets into the process env; the run log shows [secret:NAME] instead of values. When lane.yaml declares resources, pass resources to pick the ones this lane runs itself (the rest are borrowed from a running instance); omit it to use the lane\'s saved choice, or all of them the first time. The result can carry warnings ({ code, message }) while the lane still runs: switch-failed (a changed set could not be applied; the lane keeps running as before) and resources-invalid (the resources block is invalid, so the run command started instead). lane.status lists them per lane.',
+    description: 'Start the lane run command under the supervisor. Injects env.from secrets from Settings → Secrets into the process env; the run log shows [secret:NAME] instead of values. When lane.yaml declares resources, pass resources to pick the ones this lane runs itself (the rest are borrowed from a running instance); omit it to use the lane\'s saved choice, or all of them the first time. Pass resources: "suggested" to run the resources the lane\'s changed files map to; call it again after more files change. The result can carry warnings ({ code, message }) while the lane still runs: switch-failed (a changed set could not be applied; the lane keeps running as before) and resources-invalid (the resources block is invalid, so the run command started instead). lane.status lists them per lane, plus suggestedResources when the recipe declares resources.',
     inputSchema: {
       type: 'object',
       properties: {
         lane: { type: ['integer', 'string'], description: 'Lane index' },
         path: { type: 'string', description: 'Repo root (default: cwd)' },
-        resources: { type: 'array', items: { type: 'string' }, description: 'Resource names the lane runs itself (at least one that is not shared). Unknown names are rejected with the valid ones. Changing a running lane\'s set is allowed.' },
+        resources: { description: 'Resource names the lane runs itself (at least one that is not shared), or the string "suggested" to apply the current suggestion from changed files. Unknown names are rejected with the valid ones. Changing a running lane\'s set is allowed. After more files change, pass "suggested" again.', oneOf: [{ type: 'array', items: { type: 'string' } }, { type: 'string', enum: ['suggested'] }] },
         force: { type: 'boolean', description: 'Not available to agents: a forced start is always refused. Ask the user to start the lane from the Plenum board.' },
         wait: { type: 'boolean', description: 'Wait for lane readiness checks (if configured) before returning' },
       },
@@ -146,7 +148,7 @@ const TOOLS = [
   },
   {
     name: 'lane.status',
-    description: 'Compact board status by default (lanes, ports, URLs, running/readiness, shared). Pass usage: true for memory and CPU per lane and where it comes from. When lane.yaml declares resources, each running lane lists resources: [{ name, source: own|protected|baseline|shared, state }] and instances lists who runs what. Pass detail: true for full commits, branches, and dirtyFiles.',
+    description: 'Compact board status by default (lanes, ports, URLs, running/readiness, shared). Pass usage: true for memory and CPU per lane and where it comes from. When lane.yaml declares resources, each running lane lists resources: [{ name, source: own|protected|baseline|shared, state }] and instances lists who runs what. Feature lanes also list selection (saved owned names, or null) and suggestedResources from the files they changed. Pass detail: true for full commits, branches, and dirtyFiles.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -272,7 +274,8 @@ function laneIndex(raw) {
 }
 
 function resourceNames(raw) {
-  if (!Array.isArray(raw) || raw.some((n) => typeof n !== 'string')) throw new Error('resources must be a list of resource names');
+  if (raw === 'suggested') return 'suggested';
+  if (!Array.isArray(raw) || raw.some((n) => typeof n !== 'string')) throw new Error('resources must be a list of resource names, or "suggested"');
   return raw;
 }
 
@@ -368,6 +371,7 @@ export function compactBoardStatus(board, instances = null) {
       ...(l.slotOverflow ? { slotOverflow: true } : {}),
       ...(l.error ? { error: l.error } : {}),
       ...(l.resources?.length ? { resources: l.resources.map(({ name, source, state }) => ({ name, source, state })) } : {}),
+      ...(l.suggestedResources ? { selection: l.selection ?? null, suggestedResources: l.suggestedResources, ...(l.suggestedReason ? { suggestedReason: l.suggestedReason } : {}) } : {}),
       ...(l.warnings?.length ? { warnings: l.warnings.map(({ code, message }) => ({ code, message })) } : {}),
     })),
     ...(declared ? { instances: instances ?? [] } : {}),
@@ -477,7 +481,8 @@ export async function callTool(name, args = {}) {
       return textResult(await runExec(repoPath(args.path), laneIndex(args.lane), args.command, { timeoutMs: Math.min(sec, 600) * 1000 }));
     }
     case 'lane.status': {
-      const board = await loadBoard(repoPath(args.path), args.detail ? undefined : { tier: 'local' });
+      const loaded = await loadBoard(repoPath(args.path), args.detail ? undefined : { tier: 'local' });
+      const board = await attachLaneSuggestions(loaded, (lane) => suggestLaneResources(loaded.root, lane.index));
       const usage = args.usage ? laneUsageSummary(await sampleUsage(board.root)) : null;
       if (args.detail) return textResult(usage ? { ...board, usage } : board);
       const rows = board.manifestSummary?.resources?.length ? getInstances(board.root) : {};

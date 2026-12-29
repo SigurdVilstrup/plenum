@@ -349,8 +349,8 @@ function resourceRepo(manifest = RES_MANIFEST) {
 test('lane.up takes resources: a list of names', async () => {
   const res = await handleMessage({ jsonrpc: '2.0', id: 11, method: 'tools/list' });
   const up = res.result.tools.find((t) => t.name === 'lane.up');
-  assert.deepEqual(up.inputSchema.properties.resources.type, 'array');
-  assert.deepEqual(up.inputSchema.properties.resources.items, { type: 'string' });
+  assert.ok(up.inputSchema.properties.resources.oneOf, 'resources is a name list or "suggested"');
+  assert.match(up.description, /suggested/);
   assert.ok(up.inputSchema.properties.force, 'force stays in the schema (always refused)');
   assert.match(up.description, /resources/);
 });
@@ -366,6 +366,7 @@ test('lane.up rejects resources that are not a list, unknown names (with the val
     assert.match(await text('web'), /resources must be a list of resource names/);
     assert.match(await text(null), /resources must be a list of resource names/);
     assert.match(await text([3]), /resources must be a list of resource names/);
+    assert.match(await text(['suggested', 'web']), /cannot mix "suggested"/);
     assert.match(await text(['web', 'nope']), /unknown resource "nope" \(known: backend, web\)/);
     assert.match(await text([]), /at least one resource/);
   } finally {
@@ -482,6 +483,11 @@ test('lane.status on a repo with resources lists instances: [] when nothing runs
     const status = JSON.parse((await callMsg('lane.status', { path: r.root })).result.content[0].text);
     assert.deepEqual(status.instances, []);
     assert.equal('resources' in status.lanes[1], false);
+    assert.deepEqual(status.lanes[1].suggestedResources, ['backend', 'web']);
+    fs.mkdirSync(path.join(r.wt, 'web'), { recursive: true });
+    fs.writeFileSync(path.join(r.wt, 'web', 'page.txt'), 'hi\n');
+    const after = JSON.parse((await callMsg('lane.status', { path: r.root })).result.content[0].text);
+    assert.deepEqual(after.lanes[1].suggestedResources, ['web']);
   } finally {
     await r.rm();
   }
@@ -491,6 +497,34 @@ test('lane.status on a repo with resources lists instances: [] when nothing runs
     assert.equal('instances' in status, false);
   } finally {
     await legacy.rm();
+  }
+});
+
+test('lane.up resources suggested applies the current mapping and can be reapplied after more files change', async () => {
+  const base = 25000 + Math.floor(Math.random() * 8000);
+  const r = resourceRepo([
+    'version: 1', 'run: node -e "1"', 'ports:', '  offset: 10', '  expose:', `    api: ${base}`, `    web: ${base + 1}`,
+    'resources:',
+    '  backend:', '    run: node -e "setInterval(()=>{},1000)"', '    expose: [api]',
+    '  web:', '    run: node -e "setInterval(()=>{},1000)"', '    needs: [backend]', '    expose: [web]', '',
+  ].join('\n'));
+  try {
+    fs.mkdirSync(path.join(r.wt, 'web'), { recursive: true });
+    fs.writeFileSync(path.join(r.wt, 'web', 'page.txt'), 'hi\n');
+    const first = await callMsg('lane.up', { path: r.root, lane: 1, resources: 'suggested', wait: true });
+    assert.equal(first.result.isError, undefined, first.result.content[0].text);
+    const started = JSON.parse((await callMsg('lane.status', { path: r.root })).result.content[0].text);
+    assert.deepEqual(started.lanes[1].selection, ['web']);
+    fs.mkdirSync(path.join(r.wt, 'backend'), { recursive: true });
+    fs.writeFileSync(path.join(r.wt, 'backend', 'api.txt'), 'more\n');
+    const later = JSON.parse((await callMsg('lane.status', { path: r.root })).result.content[0].text);
+    assert.deepEqual([...later.lanes[1].suggestedResources].sort(), ['backend', 'web']);
+    const again = await callMsg('lane.up', { path: r.root, lane: 1, resources: 'suggested', wait: true });
+    assert.equal(again.result.isError, undefined, again.result.content[0].text);
+    const applied = JSON.parse((await callMsg('lane.status', { path: r.root })).result.content[0].text);
+    assert.deepEqual([...applied.lanes[1].selection].sort(), ['backend', 'web']);
+  } finally {
+    await r.rm();
   }
 });
 

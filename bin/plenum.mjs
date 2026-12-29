@@ -9,6 +9,7 @@ import { doctor, migrateResources } from '../electron/lane/doctor.mjs';
 import {
   up,
   down,
+  suggestLaneResources,
   test as runTest,
   exec as runExec,
   getProc,
@@ -29,6 +30,7 @@ import {
   writePortsFileIdempotent,
 } from '../electron/lane/ports-cmd.mjs';
 import { loadBoard } from '../electron/git/board.mjs';
+import { attachLaneSuggestions } from '../electron/lane/suggest-resources.mjs';
 import { createLane, removeLane, repairLane } from '../electron/git/ops.mjs';
 import { readAgentConventions, laneBranchName } from '../electron/team/free.mjs';
 
@@ -53,7 +55,7 @@ Options:
   --json         print JSON
   --force        skip drift gate on up; allow remove when not safe
   --wait         wait for lane readiness checks on up
-  --with         comma-separated resource names the lane runs itself on up (repeatable); the rest are borrowed
+  --with         comma-separated resource names the lane runs itself on up (repeatable); the rest are borrowed. Use --with suggested to apply the current suggestion from changed files
   --lanes        comma-separated lane indices for verify (default: 0 and first lane)
   --timeout      readiness timeout in seconds for verify (default: 120)
   --write        output file path for ports (only writes when content changes)
@@ -183,6 +185,11 @@ export function printHuman(cmd, data) {
       console.log(`  [${lane.index}] ${lane.name}  ${lane.readiness}  ${role}  ${slot}  ${run}`);
       const res = resourceLine(lane.resources);
       if (res) console.log(`      ${res}`);
+      if (Array.isArray(lane.selection) && lane.suggestedResources) {
+        const same = lane.selection.length === lane.suggestedResources.length
+          && [...lane.selection].sort().every((n, i) => n === [...lane.suggestedResources].sort()[i]);
+        if (!same) console.log(`      suggested ${lane.suggestedResources.join(', ')}`);
+      }
     }
     if (data.reconcile) {
       console.log('  Applying changes:');
@@ -357,7 +364,8 @@ async function runCommand(parsed, redact) {
       out = await doctor(repoPath(rest[0]), { features: parsed.features });
       break;
     case 'status': {
-      const board = await loadBoard(repoPath(rest[0]));
+      const loaded = await loadBoard(repoPath(rest[0]));
+      const board = await attachLaneSuggestions(loaded, (lane) => suggestLaneResources(loaded.root, lane.index));
       out = {
         ...board,
         lanes: board.lanes.map((lane) => {
