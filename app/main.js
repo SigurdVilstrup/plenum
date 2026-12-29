@@ -3310,8 +3310,8 @@ function baselineRowHTML(base, on, cls) {
       </span>
     </button>
     ${on ? `<div class="lane-run">${canStop
-    ? `<button class="iconbtn danger" type="button" data-baseline-act="down" title="Stop the shared ${esc(name)}" aria-label="Stop the shared ${esc(name)}">${iconHTML('stop')}</button>`
-    : `<span class="lane-run-tip" title="${esc(stopTip)}"><button class="iconbtn" type="button" disabled aria-label="Stop ${esc(name)} (${esc(stopTip)})">${iconHTML('stop')}</button></span>`}</div>` : ''}
+    ? `<button class="iconbtn power ${POWER_TONE[rs] || ''}" type="button" data-baseline-act="down" title="Stop the shared ${esc(name)}" aria-label="Stop the shared ${esc(name)}" aria-pressed="true">${iconHTML('power')}</button>`
+    : `<span class="lane-run-tip" title="${esc(stopTip)}"><button class="iconbtn power" type="button" disabled aria-label="Stop ${esc(name)} (${esc(stopTip)})">${iconHTML('power')}</button></span>`}</div>` : ''}
   </div>`;
 }
 
@@ -3572,14 +3572,14 @@ function sharedCanStop(sh) {
 }
 
 function sharedToggleBtnHTML(sh) {
-  if (sharedCanStop(sh)) return `<button class="iconbtn danger" type="button" data-shared-act="down" title="Stop infrastructure" aria-label="Stop infrastructure">${iconHTML('stop')}</button>`;
-  if (sh.external) return `<button class="iconbtn" type="button" disabled title="Started outside Plenum — set shared.stop in lane.yaml to stop it from here" aria-label="Infrastructure running outside Plenum">${iconHTML('stop')}</button>`;
+  if (sharedCanStop(sh)) return `<button class="iconbtn power ${POWER_TONE[infraRunState(sh)] || 'on'}" type="button" data-shared-act="down" title="Stop infrastructure" aria-label="Stop infrastructure" aria-pressed="true">${iconHTML('power')}</button>`;
+  if (sh.external) return `<button class="iconbtn power" type="button" disabled title="Started outside Plenum — set shared.stop in lane.yaml to stop it from here" aria-label="Infrastructure running outside Plenum">${iconHTML('power')}</button>`;
   return sharedStartBtnHTML(sh);
 }
 
 function sharedStartBtnHTML(sh) {
   const label = sharedStartLabel(sh);
-  return `<button class="iconbtn primary" type="button" data-shared-act="up" title="${label}" aria-label="${label}">${iconHTML('play')}</button>`;
+  return `<button class="iconbtn power" type="button" data-shared-act="up" title="${label}" aria-label="${label}" aria-pressed="false">${iconHTML('power')}</button>`;
 }
 
 function infraTitle(sh) {
@@ -5484,6 +5484,27 @@ function openLaneRunMoreMenu(anchor, lane) {
   }
 }
 
+/**
+ * One power button starts and stops a lane. Its colour is the run state: green running,
+ * amber while it starts, red when the ready check failed, plain when stopped. While a
+ * Start or Stop is in flight, setActionBusy swaps the icon for a spinner.
+ */
+/** Run state → power button colour. */
+const POWER_TONE = { running: 'on', starting: 'starting', failed: 'failed' };
+
+function runToggleHTML(l) {
+  const rs = laneRunState(l);
+  if (l.running) {
+    const tone = rs === 'starting' ? 'starting' : rs === 'failed' ? 'failed' : 'on';
+    const title = rs === 'starting' ? 'Starting… · Stop' : rs === 'failed' ? 'Failed ready check · Stop' : 'Running · Stop';
+    return `<button class="iconbtn power ${tone}" type="button" data-act="down" title="${title}" aria-label="Stop" aria-pressed="true">${iconHTML('power')}</button>`;
+  }
+  if (boardBisecting() || laneDetached(l)) {
+    return `<button class="iconbtn power" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}" aria-pressed="false">${iconHTML('power')}</button>`;
+  }
+  return `<button class="iconbtn power" type="button" data-act="up" title="Stopped · Start" aria-label="Start" aria-pressed="false">${iconHTML('power')}</button>`;
+}
+
 /** Run controls on the selected lane: Start always, then prefs-driven strip + optional ⋯. */
 function laneRunHTML(l) {
   if (l.prepared === false && !l.isPrimary) {
@@ -5498,12 +5519,7 @@ function laneRunHTML(l) {
   if (l.slotOverflow) {
     return `<div class="lane-run"><span class="hint">${iconHTML('warning-circle', 'sm')}slot limit reached</span><button class="btn" type="button" data-act="editLane">${iconHTML('gear-six', 'sm')}Edit recipe</button></div>`;
   }
-  const startBlocked = boardBisecting() || laneDetached(l);
-  const runToggle = l.running
-    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop" aria-label="Stop">${iconHTML('stop')}</button>`
-    : startBlocked
-      ? `<button class="iconbtn" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}">${iconHTML('play')}</button>`
-      : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
+  const runToggle = runToggleHTML(l);
   const parts = [runToggle];
   if (stripPrefOn('test')) {
     const testTitle = l.lastTest
@@ -9145,12 +9161,7 @@ function runLogActsHTML(l) {
     return `<div class="run-log-acts lane-run"><button class="btn" type="button" data-act="repair" title="Repair">${iconHTML('gear-six', 'sm')}Repair</button></div>`;
   }
   if (!l.runnable) return '';
-  const startBlocked = boardBisecting() || laneDetached(l);
-  const runToggle = l.running
-    ? `<button class="iconbtn danger" type="button" data-act="down" title="Stop" aria-label="Stop">${iconHTML('stop')}</button>`
-    : startBlocked
-      ? `<button class="iconbtn" type="button" data-act="up" disabled title="${boardBisecting() ? 'End bisect before Start' : 'Create a branch before Start'}">${iconHTML('play')}</button>`
-      : `<button class="iconbtn primary" type="button" data-act="up" title="Start" aria-label="Start">${iconHTML('play')}</button>`;
+  const runToggle = runToggleHTML(l);
   const testTitle = l.lastTest
     ? `Test · last ${l.lastTest.ok ? 'passed' : 'failed'}`
     : 'Run tests';

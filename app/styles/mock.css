@@ -1684,6 +1684,36 @@ a.iconbtn,
   border-color: color-mix(in srgb, var(--danger) 88%, #000);
   color: #fff;
 }
+/* Power toggle: the icon colour is the lane's run state. */
+.lane-run .iconbtn.power.on {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, var(--hairline));
+  background: color-mix(in srgb, var(--success) 12%, var(--canvas));
+}
+.lane-run .iconbtn.power.starting {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--hairline));
+  background: color-mix(in srgb, var(--warning) 12%, var(--canvas));
+}
+.lane-run .iconbtn.power.starting > .icon { animation: pulse 1.6s ease-in-out infinite; }
+.lane-run .iconbtn.power.failed {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--hairline));
+  background: color-mix(in srgb, var(--danger) 12%, var(--canvas));
+}
+.lane-run .iconbtn.power.on:hover:not(:disabled),
+.lane-run .iconbtn.power.starting:hover:not(:disabled),
+.lane-run .iconbtn.power.failed:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 20%, var(--canvas));
+  border-color: currentColor;
+}
+.lane-run .iconbtn.power.busy { --spin: var(--warning); }
+.lane-run .iconbtn.power.on.busy,
+.lane-run .iconbtn.power.starting.busy,
+.lane-run .iconbtn.power.failed.busy { --spin: var(--ink-muted); }
+@media (prefers-reduced-motion: reduce) {
+  .lane-run .iconbtn.power.starting > .icon { animation: none; }
+}
 .lane-run .iconbtn:disabled:not(.busy) {
   opacity: 0.4;
   pointer-events: none;
