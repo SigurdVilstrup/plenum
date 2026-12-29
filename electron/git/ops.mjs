@@ -152,7 +152,8 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
     if (!existing) await git(['branch', '-D', branchName], primary.path).catch(() => {});
     throw err;
   }
-  return loadBoard(root, { tier: 'local' });
+  // `createdPath` lets callers pick the new lane out of the board.
+  return { ...(await loadBoard(root, { tier: 'local' })), createdPath: folder };
 }
 
 /** Resolve `rel` under `base`; reject absolute paths and `..` escapes. */

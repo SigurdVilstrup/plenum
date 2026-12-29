@@ -384,6 +384,13 @@ function boardResult(data) {
   return textResult(data?.lanes ? compactBoardStatus(data) : data);
 }
 
+/** lane.create answers with just the new lane; the rest of the board is one lane.status away. */
+function createdLaneResult(board) {
+  const compact = compactBoardStatus(board);
+  const lane = compact.lanes.find((l) => canonicalPath(l.path) === canonicalPath(board.createdPath));
+  return textResult(lane ?? compact);
+}
+
 function errorResult(err) {
   return {
     isError: true,
@@ -433,7 +440,7 @@ export async function callTool(name, args = {}) {
     case 'lane.create': {
       const existing = args.existing === true;
       if (!args.name && !existing) throw new Error('name required');
-      return boardResult(await createLane(repoPath(args.path), {
+      return createdLaneResult(await createLane(repoPath(args.path), {
         name: args.name ? String(args.name) : undefined,
         branch: args.base != null ? String(args.base) : undefined,
         existing,

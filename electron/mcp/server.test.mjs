@@ -671,8 +671,9 @@ async function finishFixture(file = 'feature.txt', content = 'lane\n') {
   const created = await callMsg('lane.create', { path: root, name: 'x' });
   assert.equal(created.result.isError, undefined, created.result.content?.[0].text);
   const createdBody = JSON.parse(created.result.content[0].text);
-  assert.equal(createdBody.commits, undefined, 'lane.create returns the compact board, not the commit list');
-  assert.ok(createdBody.lanes.some((l) => l.branch === 'feat/x' && l.path));
+  assert.equal(createdBody.lanes, undefined, 'lane.create returns only the new lane, not the board');
+  assert.equal(createdBody.branch, 'feat/x');
+  assert.ok(fs.existsSync(createdBody.path));
   const board = JSON.parse((await callMsg('lane.status', { path: root })).result.content[0].text);
   const lane = board.lanes.find((l) => !l.isPrimary);
   fs.writeFileSync(path.join(lane.path, file), content);
