@@ -16,6 +16,14 @@ test('selectLabel reads the selected option text', () => {
   assert.equal(selectLabel({ selectedOptions: [], options: [], selectedIndex: -1 }), '');
 });
 
+test('selectLabel for multiple: names, then a count, else the placeholder', () => {
+  const opts = (...names) => names.map((textContent) => ({ textContent }));
+  const sel = (on) => ({ multiple: true, selectedOptions: opts(...on), dataset: { placeholder: 'Compare contributors' } });
+  assert.equal(selectLabel(sel([])), 'Compare contributors');
+  assert.equal(selectLabel(sel(['Ada', 'Lin'])), 'Ada, Lin');
+  assert.equal(selectLabel(sel(['Ada', 'Lin', 'Bo'])), '3 selected');
+});
+
 function fakeEl({ width = 200, height = 120 } = {}) {
   const style = {};
   return {

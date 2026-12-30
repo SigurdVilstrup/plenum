@@ -32,10 +32,14 @@ test('computeStats: people, agents, weeks, heatmap', () => {
   assert.equal(s.weeks.length, 8); // young repo: still eight weeks of axis
   assert.equal(s.weeks.at(-1).week, '2026-11-09');
   assert.equal(s.weeks.at(-1).counts.Human, 2);
-  assert.equal(s.weeks.at(-1).size, 91); // counted up from zero without a tip size
+  assert.equal(s.day0, '2026-11-01');
+  assert.equal(s.days, 12);
+  assert.deepEqual(s.dayNet, [[0, 0], [9, 1], [10, 0], [11, 90]]);
+  assert.equal(s.size, null);
   assert.equal(s.heat[3][9], 1); // Thu 12 Nov 09:00
   assert.deepEqual(s.files.map((f) => f.path), ['a.js', 'b.js']);
-  assert.equal(s.people[0].weekNet.at(-1), 90);
+  assert.deepEqual(s.people[0].dayNet, [[10, 0], [11, 90]]);
+  assert.equal(s.people[0].last, at(2026, 11, 12, 9));
 });
 
 test('computeStats: generated files, bots, author time zone, tip size', () => {
@@ -51,8 +55,8 @@ test('computeStats: generated files, bots, author time zone, tip size', () => {
   assert.equal(s.agentCommits, 2);
   assert.equal(s.totals.Copilot, 1);
   assert.equal(s.heat[6][23], 1); // the author's Sunday 23:00, whatever this machine's zone
-  assert.equal(s.weeks.at(-1).size, 500);
-  assert.equal(s.weeks.at(-2).size, 500 - 13);
+  assert.equal(s.size, 500);
+  assert.deepEqual(s.agentDayNet, [[0, 3], [1, 0]]); // Copilot and dependabot count for the repo, not a person
   assert.equal(s.anchored, true);
 });
 
@@ -112,7 +116,7 @@ test('loadStats: protected scope ignores other branches, all scope sees them', a
   const all = await loadStats(dir, 'all');
   assert.equal(all.commits, 2);
   assert.equal(all.totals.Claude, 1);
-  assert.equal(prot.weeks.at(-1).size, 2); // f.txt, measured at the tip
+  assert.equal(prot.size, 2); // f.txt, measured at the tip
   assert.equal(all.anchored, false);
   assert.equal(all.root, fs.realpathSync(dir));
   fs.rmSync(dir, { recursive: true, force: true });
@@ -219,5 +223,26 @@ test('loadStats: prefs root is the primary checkout even from a lane worktree', 
   assert.ok(seen.includes(s.root));
   assert.equal(s.people.length, 1);
   assert.equal(s.people[0].commits, 2);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('loadStats: cached history picks up new commits and drops rewritten ones', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-stats-cache-'));
+  const cacheDir = path.join(dir, '.cache');
+  const g = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+  g('init', '-b', 'main');
+  g('config', 'user.name', 'Ada'); g('config', 'user.email', 'a@x.com');
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.cache\n');
+  g('add', '.'); g('commit', '-m', 'feat: one');
+  assert.equal((await loadStats(dir, 'protected', { cacheDir })).commits, 1);
+  fs.writeFileSync(path.join(dir, 'a.txt'), '1\n2\n3\n');
+  g('add', '.'); g('commit', '-m', 'feat: two');
+  const two = await loadStats(dir, 'protected', { cacheDir });
+  assert.equal(two.commits, 2);
+  assert.equal(two.size, 4);
+  g('reset', '--hard', 'HEAD~1');
+  const back = await loadStats(dir, 'protected', { cacheDir });
+  assert.equal(back.commits, 1);
+  assert.equal(back.size, 1);
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -1,12 +1,18 @@
 import path from 'node:path';
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { git } from './run.mjs';
 import { classifyAuthorship, listWorktrees, parseNumstat, teamBranch, resolveTeamRef } from './board.mjs';
 import { sanitizeStatsGroups } from '../prefs.mjs';
 
 const DAY = 86400000;
 const MIN_WEEKS = 8;
-const PICKABLE = 12; // people who get a weekly series for the contributor picker
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dayNum = (d) => Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY); // local calendar day
+const addTo = (map, k, v) => map.set(k, (map.get(k) || 0) + v);
+/** Map<dayNum, net> -> [[days since day0, net], ...]; a commit dated after now lands on today. */
+const sparse = (map, day0, days) => [...map].map(([d, v]) => [Math.min(d - day0, days - 1), v]).sort((x, y) => x[0] - y[0]);
 const monday = (d) => { const m = new Date(d); m.setHours(12, 0, 0, 0); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m; };
 
 // Lockfiles, minified bundles, source maps and vendored folders: lines nobody wrote by hand.
@@ -52,8 +58,10 @@ function authorSlot(c) {
 /**
  * Pure: commits -> everything the Statistics page draws.
  * commit: { name, email, at (unix s), ad (%ai, the author's local time), subject, body, files: Map<path, {added, deleted}> }
- * size: lines in the tip today (generated files left out). With it, the weekly line count is exact going back;
+ * size: lines in the tip today (generated files left out). With it, the daily line count is exact going back;
  * without it, it counts up from zero (your own net lines in "Just you").
+ * Line growth comes back as sparse per-day net changes (dayNet: [[day index from day0, net]]) for the repo,
+ * each person and agents/bots, so the chart can draw any range at day resolution.
  */
 export function computeStats(commits, { merges = 0, now = Date.now(), groups = [], me = null, size = null } = {}) {
   const groupByRaw = buildGroupIndex(groups);
@@ -62,7 +70,10 @@ export function computeStats(commits, { merges = 0, now = Date.now(), groups = [
   const tools = new Map();
   const files = new Map();
   const perDay = new Set();
-  const byWeek = new Map(); // monday key -> { counts: Map<tool, n>, added, deleted, people: Map<key, net> }
+  const byWeek = new Map(); // monday key -> { counts: Map<tool, n>, added, deleted }
+  const byDay = new Map(); // dayNum -> net lines
+  const agentByDay = new Map();
+  const personDays = new Map(); // person key -> Map<dayNum, net>
   const heat = Array.from({ length: 7 }, () => Array(24).fill(0));
   const kinds = { human: 0, assisted: 0, agent: 0, mixed: 0 };
   let count = 0;
@@ -101,15 +112,18 @@ export function computeStats(commits, { merges = 0, now = Date.now(), groups = [
     const tool = who.tool || 'Human';
     tools.set(tool, (tools.get(tool) || 0) + 1);
     const wkKey = dayKey(monday(when));
-    const wk = byWeek.get(wkKey) || { counts: new Map(), added: 0, deleted: 0, people: new Map() };
+    const wk = byWeek.get(wkKey) || { counts: new Map(), added: 0, deleted: 0 };
     wk.counts.set(tool, (wk.counts.get(tool) || 0) + 1);
     wk.added += a;
     wk.deleted += d;
     byWeek.set(wkKey, wk);
+    const day = dayNum(when);
+    addTo(byDay, day, a - d);
 
     // Agent-authored commits and [bot] accounts count in the totals, not as people.
     if (who.kind === 'agent' || who.kind === 'mixed' || /\[bot\]/i.test(`${c.name} ${c.email}`)) {
       agentCommits++;
+      addTo(agentByDay, day, a - d);
       continue;
     }
     const key = grp ? grp.key : rawKey;
@@ -126,6 +140,7 @@ export function computeStats(commits, { merges = 0, now = Date.now(), groups = [
       added: 0,
       deleted: 0,
       withAgent: 0,
+      last: 0,
     };
     if (!p.email && cleanEmail) p.email = cleanEmail;
     if (cleanEmail && !p.emails.some((e) => e.toLowerCase() === cleanEmail.toLowerCase())) p.emails.push(cleanEmail);
@@ -133,9 +148,11 @@ export function computeStats(commits, { merges = 0, now = Date.now(), groups = [
     id.commits++;
     p._idMap.set(rawKey, id);
     p.commits++; p.added += a; p.deleted += d;
+    p.last = Math.max(p.last, c.at);
     if (who.kind !== 'human') p.withAgent++;
     people.set(key, p);
-    wk.people.set(key, (wk.people.get(key) || 0) + a - d);
+    if (!personDays.has(key)) personDays.set(key, new Map());
+    addTo(personDays.get(key), day, a - d);
   }
 
   // One bucket per week from the first commit's Monday to this Monday, at least MIN_WEEKS.
@@ -156,28 +173,23 @@ export function computeStats(commits, { merges = 0, now = Date.now(), groups = [
   for (const [t, n] of tools) totals[fold(t)] = (totals[fold(t)] || 0) + n;
   const toolOrder = [...(totals.Human ? ['Human'] : []), ...ranked.slice(0, 5).map(([t]) => t), ...(totals.Other ? ['Other'] : [])];
 
-  const net = weekKeys.map((k) => { const w = byWeek.get(k); return w ? w.added - w.deleted : 0; });
-  const sizes = [];
-  if (size != null) {
-    let s = size;
-    for (let i = net.length - 1; i >= 0; i--) { sizes[i] = s; s -= net[i]; }
-  } else {
-    net.reduce((s, n, i) => (sizes[i] = s + n), 0);
-  }
-  const weeks = weekKeys.map((week, i) => {
+  const today = dayNum(new Date(now));
+  const day0 = count ? Math.min(dayNum(new Date(first * 1000)), today) : today;
+  const days = today - day0 + 1;
+  const weeks = weekKeys.map((week) => {
     const w = byWeek.get(week);
     const counts = {};
     for (const [t, n] of w?.counts || []) counts[fold(t)] = (counts[fold(t)] || 0) + n;
-    return { week, counts, added: w?.added || 0, deleted: w?.deleted || 0, size: sizes[i] };
+    return { week, counts, added: w?.added || 0, deleted: w?.deleted || 0 };
   });
 
   const allPeople = [...people.values()]
-    .map(({ _idMap, ...rest }) => ({ ...rest, identities: [..._idMap.values()].sort((x, y) => y.commits - x.commits) }))
+    .map(({ _idMap, ...rest }) => ({
+      ...rest,
+      identities: [..._idMap.values()].sort((x, y) => y.commits - x.commits),
+      dayNet: sparse(personDays.get(rest.key), day0, days),
+    }))
     .sort((x, y) => y.commits - x.commits || (y.added - y.deleted) - (x.added - x.deleted) || x.name.localeCompare(y.name));
-  for (const p of allPeople.slice(0, PICKABLE)) {
-    let run = 0;
-    p.weekNet = weekKeys.map((k) => (run += byWeek.get(k)?.people.get(p.key) || 0));
-  }
 
   return {
     commits: count,
@@ -195,6 +207,11 @@ export function computeStats(commits, { merges = 0, now = Date.now(), groups = [
     totals,
     weeks,
     firstWeek: count ? dayKey(firstMonday) : null,
+    day0: dayKey(new Date(day0 * DAY + DAY / 2)),
+    days,
+    dayNet: sparse(byDay, day0, days),
+    agentDayNet: sparse(agentByDay, day0, days),
+    size,
     anchored: size != null,
     files: [...files.values()].sort((x, y) => y.commits - x.commits || (y.added + y.deleted) - (x.added + x.deleted)).slice(0, 10),
     heat,
@@ -231,26 +248,87 @@ export function parseLog(raw) {
   });
 }
 
-const linesCache = new Map(); // tip sha -> line count; a tip's tree never changes
-
 /** Lines in `ref` today, generated files left out. */
 async function linesAt(ref, cwd) {
-  const sha = (await git(['rev-parse', ref], cwd)).trim();
-  if (linesCache.has(sha)) return linesCache.get(sha);
   const empty = (await git(['hash-object', '-t', 'tree', '/dev/null'], cwd)).trim();
   let n = 0;
   for (const [file, s] of parseNumstat(await git(['diff', '--numstat', empty, ref], cwd))) if (!isGenerated(file)) n += s.added;
-  if (linesCache.size > 50) linesCache.clear();
-  linesCache.set(sha, n);
   return n;
+}
+
+const LOG_FORMAT = `--format=${SEP}%aN${FIELD}%aE${FIELD}%at${FIELD}%ai${FIELD}%s${FIELD}%b${FIELD}`;
+const logCommits = async (args, cwd) => parseLog(await git(['log', '--no-merges', '-n', String(STATS_LIMIT), '--numstat', LOG_FORMAT, ...args], cwd));
+
+// Diffing every commit is the slow part, so parsed history is kept per repo and scope (in memory and on disk)
+// and later loads only read commits that are new since then.
+const history = new Map(); // cache key -> { tips, commits, merges, size }
+
+function cacheFile(cacheDir, key) {
+  return cacheDir ? path.join(cacheDir, `${crypto.createHash('sha1').update(key).digest('hex')}.json.gz`) : null;
+}
+
+async function readHistory(file) {
+  if (!file) return null;
+  try {
+    const raw = JSON.parse(zlib.gunzipSync(await fs.promises.readFile(file)).toString('utf8'));
+    if (raw.v !== 1) return null;
+    return { ...raw, commits: raw.commits.map((c) => ({ ...c, files: new Map(c.files) })) };
+  } catch { return null; }
+}
+
+function writeHistory(file, h) {
+  if (!file) return;
+  const json = JSON.stringify({ ...h, v: 1, commits: h.commits.map((c) => ({ ...c, files: [...c.files] })) });
+  zlib.gzip(json, async (err, buf) => {
+    if (err) return;
+    try {
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      await fs.promises.writeFile(file, buf);
+    } catch { /* cache only */ }
+  });
+}
+
+/** Commits reachable from revs, reusing what was read last time when every old tip is still in the new history. */
+async function loadHistory(top, revs, { cacheDir, withSize }) {
+  const single = revs.length === 1;
+  const out = await git(single ? ['rev-parse', '--verify', `${revs[0]}^{commit}`] : ['for-each-ref', '--format=%(objectname)', 'refs/heads', 'refs/remotes'], top);
+  const tips = [...new Set(out.split('\n').map((x) => x.trim()).filter(Boolean))].sort();
+  if (!tips.length) return { tips, commits: [], merges: 0, size: null };
+  const key = `${top}\0${revs.join(' ')}`;
+  const file = cacheFile(cacheDir, key);
+  const old = history.get(key) || await readHistory(file);
+  let h = old;
+  if (!old || old.tips.join() !== tips.join()) {
+    let commits = null;
+    if (old?.tips.length) {
+      try {
+        // Nothing dropped out of the history (no force-push, no deleted unmerged branch): read only the new commits.
+        if ((await git(['rev-list', '--count', ...old.tips, '--not', ...tips], top)).trim() === '0') {
+          commits = [...await logCommits([...tips, '--not', ...old.tips], top), ...old.commits].slice(0, STATS_LIMIT);
+        }
+      } catch { /* old tips gone: read it all */ }
+    }
+    commits ||= await logCommits(tips, top);
+    const merges = parseInt((await git(['rev-list', '--count', '--merges', ...tips], top)).trim(), 10) || 0;
+    h = { tips, commits, merges, size: null };
+  }
+  const needSize = withSize && h.size == null;
+  if (needSize) h = { ...h, size: await linesAt(tips[0], top) };
+  if (h !== old || needSize) {
+    history.set(key, h);
+    if (history.size > 8) history.delete(history.keys().next().value);
+    writeHistory(file, h);
+  }
+  return h;
 }
 
 /**
  * scope 'protected' = history of the team branch; 'all' = every local and remote branch.
  * me: { emails, names } limits everything to your own commits.
- * ponytail: newest STATS_LIMIT commits only; page it or cache by head sha if repos get bigger.
+ * cacheDir: where parsed history is kept between launches (optional).
+ * ponytail: newest STATS_LIMIT commits only; page it if repos get bigger.
  */
-export async function loadStats(repoPath, scope = 'protected', { groups, getGroups, me = null } = {}) {
+export async function loadStats(repoPath, scope = 'protected', { groups, getGroups, me = null, cacheDir = null } = {}) {
   const cwd = path.resolve(repoPath);
   const top = (await git(['rev-parse', '--show-toplevel'], cwd)).trim();
   // Prefs (lanesFolder, statsGroups) key off the primary checkout, not a lane worktree path.
@@ -265,15 +343,12 @@ export async function loadStats(repoPath, scope = 'protected', { groups, getGrou
   const team = (await teamBranch(top)).name;
   const teamRef = await resolveTeamRef(team, top);
   const revs = scope === 'all' ? ['--branches', '--remotes'] : [teamRef];
-  let commits = [];
-  let merges = 0;
-  let size = null;
+  let h = { commits: [], merges: 0, size: null };
   try {
-    const fmt = `--format=${SEP}%aN${FIELD}%aE${FIELD}%at${FIELD}%ai${FIELD}%s${FIELD}%b${FIELD}`;
-    commits = parseLog(await git(['log', '--no-merges', '-n', String(STATS_LIMIT), '--numstat', fmt, ...revs], top));
-    merges = parseInt((await git(['rev-list', '--count', '--merges', ...revs], top)).trim(), 10) || 0;
     // Branches overlap, so a line count is only exact for one ref: the team tip.
-    if (scope !== 'all' && !me) size = await linesAt(teamRef, top);
+    h = await loadHistory(top, revs, { cacheDir, withSize: scope !== 'all' });
   } catch { /* no commits yet */ }
+  const { commits, merges } = h;
+  const size = scope !== 'all' && !me ? h.size : null;
   return { scope, root: primary, teamRef, limit: STATS_LIMIT, truncated: commits.length >= STATS_LIMIT, ...computeStats(commits, { merges, groups: resolvedGroups, me, size }) };
 }

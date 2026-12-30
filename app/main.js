@@ -13240,6 +13240,7 @@ function toggleStatsPerson(root, key, restoreFocus = false) {
 }
 
 function bindStats(root) {
+  bindStatsLine(root);
   root.querySelector('[data-stats-retry]')?.addEventListener('click', () => {
     loadStats();
   });
@@ -13263,12 +13264,15 @@ function bindStats(root) {
     statsView.log = b.dataset.statsScale === 'log';
     rerenderStats();
   }));
-  root.querySelectorAll('[data-stats-pick]').forEach((b) => b.addEventListener('click', () => {
-    const k = b.dataset.statsPick;
-    if (statsView.picked.has(k)) statsView.picked.delete(k);
-    else statsView.picked.add(k);
-    rerenderStats();
-  }));
+  const pick = root.querySelector('select[data-stats-pick]');
+  if (pick) {
+    pick.plHint = (opt) => (opt.dataset.hint ? { text: opt.dataset.hint } : null);
+    // The menu stays open while you toggle, so read from the select that changed, even after the page redraws.
+    pick.addEventListener('change', () => {
+      statsView.picked = new Set([...pick.selectedOptions].map((o) => o.value));
+      rerenderStats();
+    });
+  }
   root.querySelectorAll('[data-stats-upgrade]').forEach((b) => b.addEventListener('click', () => {
     invoke('team.openUpgrade').catch(() => toast('Could not open the browser', 'error'));
   }));
@@ -13363,22 +13367,41 @@ const statWeekLabel = (k) => {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: '2-digit' });
 };
 
-/** Least-squares line through log(size): weekly growth rate and months to double, or null when it isn't growing. */
-function statsGrowthFit(vals) {
+/** Date label for day i counted from day0 ("2026-01-05"). */
+const statDayLabel = (day0, i) => {
+  const [y, m, d] = day0.split('-').map(Number);
+  return new Date(y, m - 1, d + i).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: '2-digit' });
+};
+
+/** Sparse [[day, net]] -> running total for every day. */
+function statsRunning(sparse, days) {
+  const out = new Array(days).fill(0);
+  for (const [i, v] of sparse || []) out[i] += v;
+  for (let i = 1; i < days; i++) out[i] += out[i - 1];
+  return out;
+}
+
+/** Least-squares line through log(size), points `daysPer` days apart: monthly growth and months to double, or null when it isn't growing. */
+function statsGrowthFit(vals, daysPer = 1) {
   const pts = vals.map((v, i) => [i, v]).filter(([, v]) => v > 0);
   if (pts.length < 8) return null;
   const mx = pts.reduce((a, [x]) => a + x, 0) / pts.length;
   const my = pts.reduce((a, [, v]) => a + Math.log(v), 0) / pts.length;
   const b = pts.reduce((a, [x, v]) => a + (x - mx) * (Math.log(v) - my), 0) / pts.reduce((a, [x]) => a + (x - mx) ** 2, 0);
-  if (!(b > 0.0005)) return null;
-  return { curve: vals.map((_, i) => Math.exp(my + b * (i - mx))), months: Math.log(2) / b / 4.345, perMonth: Math.exp(b * 4.345) - 1 };
+  const perDay = b / daysPer;
+  if (!(perDay > 0.00007)) return null;
+  return { curve: vals.map((_, i) => Math.exp(my + b * (i - mx))), months: Math.log(2) / perDay / 30.44, perMonth: Math.exp(perDay * 30.44) - 1 };
 }
 
-/** Lines over time: one line per series, linear or log, hover a week for its numbers. */
-function statsLineChartHTML(weeks, series, { log, label }) {
+// What the line chart's pointer tooltip reads: set each time the chart is drawn.
+let statsChartHover = null;
+
+/** Lines over time: one line per series, linear or log. The pointer shows that day's numbers; extra(i) adds rows without a line. */
+function statsLineChartHTML(labels, series, { log, label, extra = () => [] }) {
   const W = 1000;
   const H = 200;
   const all = series.flatMap((s) => s.vals).filter((v) => v > 0);
+  statsChartHover = null;
   if (!all.length) return '';
   let lo = 0;
   let hi = Math.max(...all);
@@ -13394,7 +13417,8 @@ function statsLineChartHTML(weeks, series, { log, label }) {
     hi = Math.ceil((hi * 1.05) / step) * step;
     ticks = Array.from({ length: Math.round(hi / step) + 1 }, (_, i) => i * step);
   }
-  const x = (i) => (weeks.length < 2 ? W / 2 : (i / (weeks.length - 1)) * W);
+  const n = labels.length;
+  const x = (i) => (n < 2 ? W / 2 : (i / (n - 1)) * W);
   const y = (v) => (log
     ? H - ((Math.log10(Math.max(v, lo)) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo))) * H
     : H - (Math.max(v, 0) / hi) * H);
@@ -13403,16 +13427,54 @@ function statsLineChartHTML(weeks, series, { log, label }) {
   const lines = series.map((s) => {
     const first = Math.max(0, s.vals.findIndex((v) => v > 0));
     const d = s.vals.slice(first).map((v, i) => `${i ? 'L' : 'M'}${x(first + i).toFixed(1)},${y(v).toFixed(1)}`).join('');
-    const area = s.area ? `<path d="${d}L${x(weeks.length - 1)},${H}L${x(first)},${H}Z" style="fill:${s.color}" class="area"/>` : '';
+    const area = s.area ? `<path d="${d}L${x(n - 1)},${H}L${x(first)},${H}Z" style="fill:${s.color}" class="area"/>` : '';
     return `${area}<path d="${d}" style="stroke:${s.color}" class="line${s.dash ? ' dash' : ''}"/>`;
   }).join('');
-  const colW = W / Math.max(1, weeks.length - 1);
-  const hover = weeks.map((w, i) => `<rect x="${(x(i) - colW / 2).toFixed(1)}" y="0" width="${colW.toFixed(1)}" height="${H}" class="hit"><title>${esc(`Week of ${statWeekLabel(w.week)}\n${series.filter((s) => !s.dash).map((s) => `${s.name}: ${statNum(Math.round(s.vals[i]))}`).join('\n')}`)}</title></rect>`).join('');
+  const shown = series.filter((s) => !s.dash);
+  statsChartHover = {
+    n,
+    x: (i) => x(i) / W,
+    at: (i) => ({
+      dots: shown.map((s) => ({ top: pct(s.vals[i]), color: s.color })),
+      html: `<b>${esc(labels[i])}</b>${[
+        ...shown.map((s) => [s.name, (s.raw || s.vals)[i], s.color]), // raw: a net that went negative, drawn at 0
+        ...extra(i),
+      ].map(([name, v, color]) => `<span><i${color ? ` style="background:${color}"` : ''}></i>${esc(name)}<b>${v < 0 ? '−' : ''}${statNum(Math.abs(Math.round(v)))}</b></span>`).join('')}`,
+    }),
+  };
   const yLabels = ticks.map((v) => `<span style="top:${pct(v)}">${statShort(v)}</span>`).join('');
-  const mid = weeks[Math.floor((weeks.length - 1) / 2)];
-  return `<div class="stat-line"><div class="ylab" aria-hidden="true">${yLabels}</div>
-    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">${grid}${lines}${hover}</svg></div>
-    <div class="axis stat-line-axis"><span>${esc(statWeekLabel(weeks[0].week))}</span><span>${esc(statWeekLabel(mid.week))}</span><span>this week</span></div>`;
+  return `<div class="stat-line" data-stats-line><div class="ylab" aria-hidden="true">${yLabels}</div>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">${grid}${lines}<line class="guide" x1="0" x2="0" y1="0" y2="${H}"/></svg>
+    <div class="stat-dots" aria-hidden="true"></div><div class="stat-tip" aria-hidden="true" hidden></div></div>
+    <div class="axis stat-line-axis"><span>${esc(labels[0])}</span><span>${esc(labels[Math.floor((n - 1) / 2)])}</span><span>today</span></div>`;
+}
+
+function bindStatsLine(root) {
+  const box = root.querySelector('[data-stats-line]');
+  if (!box || !statsChartHover) return;
+  const svg = box.querySelector('svg');
+  const guide = box.querySelector('.guide');
+  const tip = box.querySelector('.stat-tip');
+  const dots = box.querySelector('.stat-dots');
+  const hide = () => { box.classList.remove('hovering'); tip.hidden = true; dots.innerHTML = ''; };
+  svg.addEventListener('pointermove', (e) => {
+    const h = statsChartHover;
+    if (!h) return;
+    const r = svg.getBoundingClientRect();
+    const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const i = Math.round(f * (h.n - 1));
+    const left = `${r.left - box.getBoundingClientRect().left + h.x(i) * r.width}px`;
+    const { html, dots: ds } = h.at(i);
+    guide.setAttribute('x1', h.x(i) * 1000);
+    guide.setAttribute('x2', h.x(i) * 1000);
+    box.classList.add('hovering');
+    tip.innerHTML = html;
+    tip.hidden = false;
+    tip.style.left = left;
+    tip.classList.toggle('flip', f > 0.55);
+    dots.innerHTML = ds.map((d) => `<i style="left:${left};top:${d.top};background:${d.color}"></i>`).join('');
+  });
+  svg.addEventListener('pointerleave', hide);
 }
 
 function statsSegHTML(attr, opts, cur, label) {
@@ -13462,27 +13524,51 @@ function statsPageHTML() {
   const rangeName = { '6M': 'in 6 months', '1Y': 'in a year', All: 'since the first commit' }[statsView.range];
   const scaleCtl = statsSegHTML('stats-scale', [['linear', 'Linear'], ['log', 'Log']], statsView.log ? 'log' : 'linear', 'Scale');
 
-  // Lines of code over time. Exact only on the team tip, where today's count anchors the history.
+  // Day range on screen (day 0 is the first commit) and who committed in it.
+  const start = statsView.range === 'All' ? 0 : Math.max(0, s.days - span * 7);
+  const startAt = (() => { const [y, m, d] = s.day0.split('-').map(Number); return new Date(y, m - 1, d + start).getTime() / 1000; })();
+  const activeInRange = (p) => !start || p.last >= startAt;
+
+  // Lines of code over time, one point per day. Exact only on the team tip, where today's count anchors the history.
   let growth;
   let chartUpsell = false; // one Upgrade button per page
   if (!s.anchored && !mine) {
     growth = `<div class="group-head">Lines of code<small>Measured on the team tip, because branches overlap. Switch Scope to Team tip to see it.</small></div>`;
-  } else if (weeks.filter((w) => w.week >= s.firstWeek).length < 2) {
-    growth = `<div class="group-head">Lines of code<small>Shows once there are two weeks of history.</small></div>`;
+  } else if (s.days < 2) {
+    growth = `<div class="group-head">Lines of code<small>Shows once there are two days of history.</small></div>`;
   } else {
-    // Weeks before the first commit would only pad the line and skew the trend.
-    const lineWeeks = weeks.filter((w) => w.week >= s.firstWeek);
-    const total = lineWeeks.map((w) => w.size);
-    const change = total.at(-1) - (lineWeeks[0].size - (lineWeeks[0].added - lineWeeks[0].deleted));
-    const fit = mine ? null : statsGrowthFit(total);
-    const pickable = !mine && pro ? s.people.filter((p) => p.weekNet) : [];
+    const days = s.days;
+    const repoRun = statsRunning(s.dayNet, days);
+    const base = s.anchored ? s.size - repoRun[days - 1] : 0; // lines no loaded commit accounts for
+    const totalAll = repoRun.map((v) => v + base);
+    // Long ranges are sampled (the running total itself, so nothing is averaged away) to about 400 points.
+    const step = Math.max(1, Math.ceil((days - start) / 400));
+    const idx = [];
+    for (let i = days - 1; i >= start; i -= step) idx.unshift(i);
+    const total = idx.map((i) => totalAll[i]);
+    const change = totalAll[days - 1] - (start > 0 ? totalAll[start - 1] : base);
+    const fit = mine ? null : statsGrowthFit(total, step);
+    // Everyone who committed in this range, busiest first.
+    const pickable = !mine && pro ? s.people.filter(activeInRange) : [];
     const picked = pickable.filter((p) => statsView.picked.has(p.key));
-    const offset = s.weeks.length - lineWeeks.length;
+    const pickedRuns = picked.map((p) => statsRunning(p.dayNet, days));
+    const agentRun = mine ? null : statsRunning(s.agentDayNet, days);
     const series = [
       { name: mine ? 'Your net lines' : 'Repository', vals: total.map((v) => Math.max(0, v)), color: 'var(--ink-muted)', area: true },
-      ...picked.map((p, i) => ({ name: p.name, vals: p.weekNet.slice(offset).map((v) => Math.max(0, v)), color: PICK_COLORS[i % PICK_COLORS.length] })),
+      ...picked.map((p, k) => {
+        const raw = idx.map((i) => pickedRuns[k][i]);
+        return { name: p.name, raw, vals: raw.map((v) => Math.max(0, v)), color: PICK_COLORS[k % PICK_COLORS.length] };
+      }),
       ...(fit ? [{ name: 'Trend', vals: fit.curve, color: 'var(--ink-tertiary)', dash: true }] : []),
     ];
+    // With people picked, the tooltip splits the rest of the repository so the lines add up.
+    const extra = (j) => {
+      if (!picked.length) return [];
+      const i = idx[j];
+      const agents = agentRun[i];
+      const rest = totalAll[i] - agents - pickedRuns.reduce((a, r) => a + r[i], 0);
+      return [...(agents ? [['Agents and bots', agents]] : []), ['Everyone else', rest]];
+    };
     const kpis = `<div class="stat-kpis">
       <span><b>${total.at(-1) < 0 ? '−' : ''}${n(Math.abs(total.at(-1)))}</b> ${mine ? 'net lines from you' : 'lines'}</span>
       <span><b class="${change >= 0 ? 'up' : ''}">${change >= 0 ? '+' : '−'}${n(Math.abs(change))}</b> ${rangeName}</span>
@@ -13491,19 +13577,23 @@ function statsPageHTML() {
     const legend = series.length > 1
       ? `<div class="legend">${series.map((x) => `<span><i style="background:${x.color}${x.dash ? ';height:2px' : ''}"></i>${esc(x.dash && fit ? `Trend · doubles every ${fit.months < 10 ? fit.months.toFixed(1) : Math.round(fit.months)} months` : x.name)}</span>`).join('')}</div>`
       : '';
+    // An email only where two people share a name (the same person under two addresses, until combined).
+    const nameCount = new Map();
+    for (const p of pickable) nameCount.set(p.name, (nameCount.get(p.name) || 0) + 1);
     const picker = pickable.length > 1
-      ? `<div class="option-row stat-pick" role="group" aria-label="Compare contributors">${pickable.map((p) =>
-        `<button class="option${statsView.picked.has(p.key) ? ' on' : ''}" type="button" aria-pressed="${statsView.picked.has(p.key)}" data-stats-pick="${esc(p.key)}" title="${esc((p.emails || []).join(', '))}">${esc(p.name)}</button>`).join('')}</div>`
-      : (!mine && !pro && s.people.length > 1 && (chartUpsell = true)
-        ? `<p class="stat-upsell">Compare contributors on this chart with Pro. <button class="btn" type="button" data-stats-upgrade>Upgrade</button></p>`
-        : '');
+      ? `<select class="select" multiple data-stats-pick data-menu-class="stat-pick-menu" aria-label="Compare contributors" data-placeholder="Compare contributors">${pickable.map((p) =>
+        `<option value="${esc(p.key)}" data-hint="${esc(nameCount.get(p.name) > 1 ? p.emails?.[0] || '' : '')}"${statsView.picked.has(p.key) ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`
+      : '';
+    const upsell = !picker && !mine && !pro && s.people.length > 1 && (chartUpsell = true)
+      ? `<p class="stat-upsell">Compare contributors on this chart with Pro. <button class="btn" type="button" data-stats-upgrade>Upgrade</button></p>`
+      : '';
     const note = statsView.log
       ? 'On a log scale steady growth is a straight line; steeper means faster.'
       : 'Switch to Log to see whether growth is speeding up or slowing down.';
     growth = `<div class="group-head stat-head"><div>Lines of code<small>Lines added minus lines removed. Lockfiles and generated files left out.${s.truncated ? ' Counted from the oldest loaded commit.' : ''}</small></div>
-      <div class="stat-head-ctl">${scaleCtl}</div></div>
-      ${picker}
-      <div class="stat-chart">${kpis}${statsLineChartHTML(lineWeeks, series, { log: statsView.log, label: `Lines of code, ${statsView.log ? 'log' : 'linear'} scale` })}${legend}<p class="stat-note">${note}</p></div>`;
+      <div class="stat-head-ctl">${picker}${scaleCtl}</div></div>
+      ${upsell}
+      <div class="stat-chart">${kpis}${statsLineChartHTML(idx.map((i) => statDayLabel(s.day0, i)), series, { log: statsView.log, label: `Lines of code, ${statsView.log ? 'log' : 'linear'} scale`, extra })}${legend}<p class="stat-note">${note}</p></div>`;
   }
 
   const facts = `<div class="list stat-facts">${[
@@ -13550,11 +13640,11 @@ function statsPageHTML() {
     const canCombine = pro && s.people.length > 1;
     const combining = statsView.combining && canCombine;
     const busy = statsView.loading || statsView.saving;
-    const rows = pro ? s.people : s.people.filter((p) => personIsMe(p, me));
+    const rows = (pro ? s.people : s.people.filter((p) => personIsMe(p, me))).filter(activeInRange);
     const hasMerged = rows.some((p) => p.groupKeys?.length >= 2);
     const selCount = combining ? statsView.selected.size : 0;
     const peopleHead = `<div class="group-head stat-people-head">
-      <div>Contributors<small>${pro ? 'Combined identities stay in Plenum and never change <span class="mono">.mailmap</span>.' : 'Your own row. Pro lists every contributor.'}</small></div>
+      <div>Contributors<small>${start ? `People who committed ${{ '6M': 'in the last 6 months', '1Y': 'in the last year' }[statsView.range]}; totals cover all time. ` : ''}${pro ? 'Combined identities stay in Plenum and never change <span class="mono">.mailmap</span>.' : 'Your own row. Pro lists every contributor.'}</small></div>
       ${canCombine && !combining ? `<button class="btn" type="button" data-stats-combine-start${busy ? ' disabled' : ''}>Combine</button>` : ''}
     </div>`;
     const combineBar = combining ? `<div class="stat-combine-bar" role="region" aria-label="Combine contributors">
@@ -13601,7 +13691,9 @@ function statsPageHTML() {
       </div>`;
     };
     const list = rows.map(personRow).join('')
-      || settingsRow('user', 'No commits from you here', '', `Plenum looked for ${esc(me.emails.join(', ') || me.names.join(', ') || 'your git identity')}.`);
+      || (pro
+        ? settingsRow('user', 'Nobody committed in this range', '', 'Pick a longer range to see earlier contributors.')
+        : settingsRow('user', start ? 'No commits from you in this range' : 'No commits from you here', '', `Plenum looked for ${esc(me.emails.join(', ') || me.names.join(', ') || 'your git identity')}.`));
     const upsell = !pro && s.people.length > 1
       ? settingsRow('users-three', 'Compare every contributor', '', `${n(s.people.length)} people committed here. Pro lists them side by side and can combine their identities.`, chartUpsell ? '' : '<button class="btn" type="button" data-stats-upgrade>Upgrade</button>')
       : '';

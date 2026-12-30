@@ -814,6 +814,7 @@ ipcMain.handle('stats.get', (_e, root, scope, opts = {}) => {
   const me = opts?.me ? { emails: list(opts.me.emails), names: list(opts.me.names) } : null;
   return loadStats(repo, scope, {
     me,
+    cacheDir: path.join(prefsDir(), 'stats-cache'),
     getGroups: (key) => prefs.repoOverrides?.[key]?.statsGroups
       || prefs.repoOverrides?.[repo]?.statsGroups
       || [],

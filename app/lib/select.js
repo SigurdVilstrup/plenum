@@ -6,8 +6,14 @@ let openWrap = null;
 let dismissBound = null;
 let keyBound = null;
 
-/** Visible label for the current value (empty option → its text, or placeholder). */
+/** Visible label for the current value (empty option → its text, or placeholder).
+ * <select multiple>: up to two names, then "N selected"; none → data-placeholder. */
 export function selectLabel(select) {
+  if (select.multiple) {
+    const on = [...(select.selectedOptions || [])].map((o) => (o.textContent || '').trim());
+    if (!on.length) return select.dataset?.placeholder || '';
+    return on.length <= 2 ? on.join(', ') : `${on.length} selected`;
+  }
   const opt = select.selectedOptions?.[0] || select.options?.[select.selectedIndex];
   if (!opt) return '';
   return (opt.textContent || '').trim();
@@ -119,13 +125,14 @@ function openMenu(wrap, select, trigger) {
   const menu = document.createElement('div');
   menu.className = 'pl-select-menu';
   menu.setAttribute('role', 'listbox');
+  if (select.multiple) menu.setAttribute('aria-multiselectable', 'true');
   if (select.dataset.menuClass) menu.classList.add(select.dataset.menuClass);
   if (select.getAttribute('aria-label')) {
     menu.setAttribute('aria-label', select.getAttribute('aria-label'));
   }
 
   const options = [...select.options];
-  let active = Math.max(0, select.selectedIndex);
+  let active = select.multiple ? 0 : Math.max(0, select.selectedIndex);
 
   const paintActive = () => {
     menu.querySelectorAll('.pl-select-option').forEach((btn, i) => {
@@ -160,6 +167,15 @@ function openMenu(wrap, select, trigger) {
       e.preventDefault();
       e.stopPropagation();
       if (opt.disabled) return;
+      // Multiple: toggle this option and keep the menu open for the next one.
+      if (select.multiple) {
+        opt.selected = !opt.selected;
+        btn.setAttribute('aria-selected', String(opt.selected));
+        btn.querySelector('.pl-select-check').textContent = opt.selected ? '✓' : '';
+        syncTrigger(wrap, select);
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return;
+      }
       const prev = select.value;
       select.selectedIndex = i;
       syncTrigger(wrap, select);
