@@ -35,6 +35,14 @@ test('instanceKey and baselineOwner match supervisor for canonical paths', () =>
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('baselineCwd moves only baseline instances; shared infra and lanes stay put', () => {
+  const d = plan([P, lane(A, 2, ['web'])], { baselineCwd: '/baseline-tree' });
+  assert.equal(d.instances[k(base, 'backend')].cwd, '/baseline-tree');
+  assert.equal(d.instances[k(top, 'infra')].cwd, top);
+  assert.equal(d.instances[k(A, 'web')].cwd, A);
+  assert.equal(d.instances[k(top, 'backend')].cwd, top);
+});
+
 test('Protected only: three instances at slot 0, sources own/shared', () => {
   const d = plan([P]);
   assert.deepEqual(Object.keys(d.instances).sort(), [k(top, 'backend'), k(top, 'infra'), k(top, 'web')]);

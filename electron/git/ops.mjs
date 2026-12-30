@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { git, gitOk } from './run.mjs';
-import { listWorktrees, loadBoard, postRemoteBoard, postWorktreeBoard, PREPARED_STAMP, resolveLaneContext, resolveRepoContext } from './board.mjs';
+import { listWorktrees, loadBoard, postRemoteBoard, postWorktreeBoard, PREPARED_STAMP, resolveLaneContext, resolveRepoContext, teamBranch } from './board.mjs';
 import { buildLaneEnv, loadManifest, renderTemplate } from '../lane/manifest.mjs';
 import { readAvailableSecrets } from '../lane/secrets.mjs';
 import { down, ensurePortSlot, getProc, isPrereqDone, markPrereqDone, releasePortSlot } from '../lane/supervisor.mjs';
@@ -156,6 +156,67 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
   return { ...(await loadBoard(root, { tier: 'local' })), createdPath: folder };
 }
 
+/**
+ * The baseline's own checkout: a detached worktree at `dir` on the base branch's last commit,
+ * prepared like a lane (env.copy, prereq, setup). Lanes that borrow the baseline then run
+ * committed code, never the primary checkout's uncommitted edits. The stamp is written last
+ * and removed before a move, so a half-prepared checkout is never used. Throws on failure.
+ */
+export async function ensureBaselineTree(top, manifest, { dir, portSlot, onProgress } = {}) {
+  if (!Number.isInteger(portSlot)) throw new Error('Baseline port slot missing.');
+  const { name } = await teamBranch(top);
+  const rev = (await git(['rev-parse', '--verify', '--end-of-options', `refs/heads/${name}^{commit}`], top)).trim();
+  if (!/^[0-9a-f]{40,64}$/.test(rev)) throw new Error(`No commit for ${name}.`);
+
+  const parent = path.dirname(dir);
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  fs.chmodSync(parent, 0o700);
+  pruneOrphanBaselines(parent, dir);
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+  const listed = (await git(['worktree', 'list', '--porcelain'], top)).split('\n')
+    .filter((l) => l.startsWith('worktree ')).map((l) => real(l.slice(9)));
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  const ours = Boolean(st?.isDirectory()) && listed.includes(real(dir));
+  if (!ours) {
+    // Anything else at this path (a link, a stray folder) is not trusted: start over.
+    if (st) fs.rmSync(dir, { recursive: true, force: true });
+    await git(['worktree', 'prune'], top);
+    onProgress?.('Creating the baseline checkout…');
+    await git(['worktree', 'add', '--detach', dir, rev], top);
+  }
+  fs.chmodSync(dir, 0o700);
+
+  const stamp = path.join(dir, PREPARED_STAMP);
+  const head = (await git(['rev-parse', 'HEAD'], dir)).trim();
+  if (head === rev && fs.existsSync(stamp)) return { cwd: dir, rev };
+  fs.rmSync(stamp, { force: true });
+  if (head !== rev) await git(['checkout', '--detach', '--force', rev], dir);
+  await prepareWorktreeEnvAndSetup({
+    primaryPath: top, worktreePath: dir, laneIndex: null, label: 'baseline', portSlot, manifest, onProgress, private: true,
+  });
+  return { cwd: dir, rev };
+}
+
+/**
+ * Remove baseline checkouts whose repo is gone (deleted or moved), so they and their copied env
+ * files don't pile up. A checkout without its `.git` file may be mid-create and is left alone,
+ * and so is one whose repo's parent folder is missing (an unmounted drive, not a deleted repo).
+ */
+export function pruneOrphanBaselines(parent, keep = null) {
+  let names = [];
+  try { names = fs.readdirSync(parent); } catch { return; }
+  for (const name of names) {
+    const dir = path.join(parent, name);
+    if (keep && path.resolve(dir) === path.resolve(keep)) continue;
+    let gitdir;
+    try { gitdir = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(dir, '.git'), 'utf8'))?.[1]?.trim(); } catch { continue; }
+    if (!gitdir) continue;
+    const meta = path.resolve(dir, gitdir); // <repo>/.git/worktrees/<name>
+    if (fs.existsSync(meta) || !fs.existsSync(path.resolve(meta, '../../../..'))) continue;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** Resolve `rel` under `base`; reject absolute paths and `..` escapes. */
 function resolveContained(base, rel, label) {
   if (path.isAbsolute(rel)) throw new Error(`env.copy path escapes ${label}: ${rel}`);
@@ -167,6 +228,7 @@ function resolveContained(base, rel, label) {
   return resolved;
 }
 
+/** `private`: copied files are readable by the current user only. */
 async function prepareWorktreeEnvAndSetup({
   primaryPath,
   worktreePath,
@@ -176,6 +238,7 @@ async function prepareWorktreeEnvAndSetup({
   manifest,
   onProgress,
   runSetupHook,
+  private: ownerOnly = false,
 }) {
   if (manifest.env.copy.length) onProgress?.('Copying env…');
   for (const rel of manifest.env.copy) {
@@ -183,7 +246,13 @@ async function prepareWorktreeEnvAndSetup({
     const dest = resolveContained(worktreePath, rel, 'lane');
     if (!fs.existsSync(src)) throw new Error(`env.copy source missing: ${rel}`);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
+    // Never copy through a link the checkout brought along, at the file or a folder above it.
+    const realTree = fs.realpathSync(worktreePath);
+    const realDir = fs.realpathSync(path.dirname(dest));
+    if (realDir !== realTree && !realDir.startsWith(realTree + path.sep)) throw new Error(`env.copy path escapes lane: ${rel}`);
+    if (fs.lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(dest);
     fs.copyFileSync(src, dest);
+    if (ownerOnly) fs.chmodSync(dest, 0o600);
   }
   const secrets = await readAvailableSecrets(primaryPath, manifest);
   const { env, ctx: ctxVars } = buildLaneEnv(manifest, portSlot, process.env, { secrets });

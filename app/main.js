@@ -3341,14 +3341,19 @@ function baselineRowHTML(base, on, cls) {
   const by = { plenum: 'started by Plenum', user: 'started by you' }[base.startedBy] || 'already running outside Plenum';
   const canStop = base.startedBy !== 'external' && rs !== 'stopped';
   const stopTip = base.startedBy === 'external' ? 'Plenum stops only what it started' : 'Already stopped';
-  const sub = rs === 'running' ? `shared · ${by}` : `${TREE_STATE_LABEL[rs]} · ${by}`;
-  const title = `Shared ${name} · ${TREE_STATE_LABEL[rs]}\nOne copy Plenum starts from the main checkout for every lane that doesn’t change it.`;
+  // `rev` is set while it runs from Plenum's own checkout of the base branch.
+  const at = base.rev ? `${base.branch} @ ${base.rev}${base.behind > 0 ? ` · ${base.behind} behind` : ''}` : '';
+  const sub = rs === 'running' ? (at ? `${at} · ${by}` : `shared · ${by}`) : `${TREE_STATE_LABEL[rs]} · ${by}`;
+  const from = base.rev
+    ? `One copy Plenum runs from the last commit on ${base.branch} for every lane that doesn’t change it, never your uncommitted edits.${base.behind > 0 ? ' Stop it to move to the latest commit (lanes using it stop too).' : ''}`
+    : 'One copy Plenum starts for every lane that doesn’t change it.';
+  const title = `Shared ${name} · ${TREE_STATE_LABEL[rs]}${at ? ` · ${at}` : ''}\n${from}`;
   return `<div class="lane-block tree-parent${cls}${on ? ' selected' : ''}" data-baseline-row>
     <button class="lane-row lane-row-two-line${on ? ' selected' : ''}" type="button" data-baseline aria-pressed="${on}" title="${esc(title)}">
       <span class="mark infra ${rs}">${iconHTML(resourceIcon(icons[base.resources[0]]))}${runBadgeHTML(rs)}</span>
       <span class="lane-stack">
         <span class="lane-main"><span class="name">${esc(name)}</span>${state.prefs.showLaneResources && state.board?.root ? baselineMemHTML(state.laneUsageByRoot.get(state.board.root)) : ''}</span>
-        <span class="protected-sub">${esc(sub)}</span>
+        <span class="protected-sub" title="${esc(sub)}">${esc(sub)}</span>
       </span>
     </button>
     ${on ? `<div class="lane-run">${canStop
@@ -12032,7 +12037,7 @@ function lanePageHTML() {
     ${resRows ? `<div class="list res-list">${resRows}</div>` : `<div class="lane-empty">None yet — Start runs <span class="mono">run</span>. Add resources to let lanes borrow what they don’t change.${canSplit ? ' Split into resources turns Infrastructure and <span class="mono">run</span> into <span class="mono">infra</span> → <span class="mono">apps</span>.' : ''}</div>`}
     <button class="btn" type="button" data-lane-add-res>${iconHTML('plus', 'sm')}Add resource</button>${canSplit ? ` <button class="btn" type="button" data-lane-split-res title="Move shared.* into a shared infra resource and run into apps, which needs infra">${iconHTML('sliders-horizontal', 'sm')}Split into resources</button>` : ''}
     <div class="list res-protected">
-      ${settingsRow('shield-check', 'Protected', 'Lends its resources?', '', protectedSel, 'Isolated: Protected runs its own stack and never lends. Shares: its running resources can serve lanes.')}
+      ${settingsRow('shield-check', 'Protected', 'Lends its resources?', '', protectedSel, 'Isolated: Protected runs its own stack and never lends; lanes borrow a copy Plenum runs from the last commit on the base branch. Shares: its running resources, uncommitted edits included, can serve lanes.')}
     </div>
     <div class="group-head">Infrastructure<small><span class="mono">shared:</span> in lane.yaml · supervised once in Protected; survives lane Stop and skips when ready externally.</small></div>
     <div class="list">
@@ -14912,7 +14917,7 @@ function secretsExposureHTML(data) {
       ? settingsRow('robot', 'Raw values over MCP', '<span class="mono">secrets.get</span>', `Agents can read ${names(readable)}.`, pill('warn', 'Readable'))
       : '',
     (data.envCopy || []).length
-      ? settingsRow('files', 'Copied files', names(data.envCopy), 'Plain files in every lane. Any agent working there can open them.', pill('warn', 'Readable'))
+      ? settingsRow('files', 'Copied files', names(data.envCopy), 'Plain files in every lane and in the baseline’s checkout. Any agent working there can open them.', pill('warn', 'Readable'))
       : '',
     (data.envFrom || []).length
       ? settingsRow('terminal-window', 'Running lanes', 'Process environment', 'While a lane runs, its processes hold the values. Any program you run can read them.', pill('warn', 'Readable'))

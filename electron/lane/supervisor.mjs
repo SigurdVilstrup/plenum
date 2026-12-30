@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isLanePrepared, listWorktrees, parseDirty } from '../git/board.mjs';
+import { isLanePrepared, listWorktrees, parseDirty, PREPARED_STAMP, teamBranch } from '../git/board.mjs';
 import { git } from '../git/run.mjs';
 import { trackedFingerprint, withTestRecord } from './test-results.mjs';
 import {
@@ -190,7 +190,7 @@ function parseWorktreePathsSync(root) {
     const trees = [];
     let cur = null;
     const flush = () => {
-      if (cur?.path && !cur.bare && !cur.prunable) trees.push(canonicalPath(cur.path));
+      if (cur?.path && !cur.bare && !cur.prunable && !isBaselineTree(cur.path)) trees.push(canonicalPath(cur.path));
       cur = null;
     };
     for (const line of String(out || '').split('\n')) {
@@ -349,6 +349,29 @@ function instanceHash(key) {
 /** Pseudo-owner path of the Plenum-started baseline (not a worktree; holds a reserved slot). */
 export function baselineOwner(top) {
   return path.join(absRoot(top), '.plenum', 'baseline');
+}
+
+/** Folder holding every repo's baseline checkout. Outside the repos, so their tools never see it. */
+export function baselinesRoot() {
+  return path.join(RUN_DIR, 'baselines');
+}
+
+/** Plenum's own checkout of the base branch that the baseline runs from. */
+export function baselineTreeDir(top) {
+  return path.join(baselinesRoot(), rootHash(top));
+}
+
+/** True for a path inside `baselinesRoot()` (such worktrees are Plenum's, not lanes). */
+export function isBaselineTree(p) {
+  const root = canonicalPath(baselinesRoot());
+  const c = canonicalPath(p);
+  return c === root || c.startsWith(root + path.sep);
+}
+
+/** Where baseline instances run: the prepared baseline checkout, else the primary checkout. */
+export function baselineCwd(top) {
+  const dir = baselineTreeDir(top);
+  return fs.existsSync(path.join(dir, PREPARED_STAMP)) ? canonicalPath(dir) : absRoot(top);
 }
 
 function emptyReg(root) {
@@ -2136,6 +2159,7 @@ function planFrom(top, manifest, data, extra = null, baselineSlot = null) {
     protectedMode: manifest.protected === 'shared' ? 'shared' : 'isolated',
     lanes: [...lanes.values()],
     baselineSlot: baselineSlot ?? (Number.isInteger(reserved) ? reserved : -1),
+    baselineCwd: baselineCwd(top),
   });
 }
 
@@ -2685,6 +2709,86 @@ function stepMessage(top, trees, desired, step) {
   return base ? `Stopping the shared ${r}: lanes now use ${now}` : `Stopping ${r} on ${where}: lanes now use ${now}`;
 }
 
+/**
+ * When `lane` starts cold and borrows a Plenum-started baseline that no other active lane uses,
+ * an out-of-date baseline is stopped first: its checkout is behind the base branch, or it runs
+ * from the primary checkout (an earlier fallback, or a version before baseline checkouts). The
+ * start that follows prepares the latest commit, so lanes started from the CLI or an agent pick
+ * up new commits. Never runs for a lane that is already running. True when stopped.
+ */
+async function stopIdleStaleBaseline(top, plan, lane) {
+  if (!lane) return false;
+  const base = baselineOwner(top);
+  const dir = canonicalPath(baselineTreeDir(top));
+  if (Object.values(getInstances(top)).some((r) => r.owner === lane && r.running)) return false;
+  if (!(plan.desired.uses?.[lane] ?? []).some((k) => instanceOwnerOf(k) === base)) return false;
+  const rows = Object.entries(getInstances(top)).filter(([, r]) => r.owner === base && r.running);
+  if (!rows.length || rows.some(([, r]) => r.external || r.startedBy !== 'plenum')) return false;
+  const usedByOthers = Object.entries(plan.desired.uses ?? {})
+    .some(([l, keys]) => l !== lane && keys.some((k) => instanceOwnerOf(k) === base));
+  if (usedByOthers) return false;
+  if (rows.every(([, r]) => r.cwd === dir) && !(await baselineBehind(top, dir))) return false;
+  for (const [key] of rows) await stopInstance(top, key);
+  return true;
+}
+
+/** True when the base branch has moved past the baseline checkout's commit (false when unknown). */
+async function baselineBehind(top, dir) {
+  try {
+    const { name } = await teamBranch(top);
+    const [head, tip] = await Promise.all([
+      git(['rev-parse', 'HEAD'], dir),
+      git(['rev-parse', '--verify', '--end-of-options', `refs/heads/${name}^{commit}`], top),
+    ]);
+    return head.trim() !== tip.trim();
+  } catch {
+    return false;
+  }
+}
+
+/** The plan starts baseline instances and none of them runs yet: the only time its checkout moves. */
+function baselineColdStart(top, plan) {
+  const base = baselineOwner(top);
+  if (!plan.steps.some((s) => s.op === 'start' && instanceOwnerOf(s.key) === base)) return false;
+  return !Object.values(getInstances(top)).some((r) => r.owner === base && (r.running || r.external));
+}
+
+/**
+ * Bring the baseline checkout to the base branch's last commit before its instances start.
+ * On failure the baseline runs from the primary checkout, as before, and a notice says so.
+ */
+async function prepareBaselineTree(top, manifest, id, plan) {
+  const slot = Object.values(plan.desired.instances).find((i) => i.owner === baselineOwner(top))?.slot;
+  const resources = [...new Set(plan.steps.filter((s) => instanceOwnerOf(s.key) === baselineOwner(top)).map((s) => s.resource))];
+  const name = resources.join(' · ') || 'baseline';
+  const first = !fs.existsSync(path.join(baselineTreeDir(top), PREPARED_STAMP));
+  await saveReconcile(top, id, [{ key: `${baselineOwner(top)}::checkout`, op: 'prepare', resource: name, lanes: [], state: 'running', message: `Preparing the shared ${name} from the last commit${first ? ' (runs setup the first time)' : ''}` }]);
+  notifyStatus(top, 'reconcile');
+  try {
+    // Loaded here: ops.mjs imports this module.
+    const { ensureBaselineTree } = await import('../git/ops.mjs');
+    await ensureBaselineTree(top, manifest, { dir: baselineTreeDir(top), portSlot: slot });
+  } catch (err) {
+    // A failed hook's stderr can hold secrets: keep only "setup failed (exit N)".
+    const line = String(err?.message || err).split('\n')[0];
+    const reason = (line.match(/^\w+ failed \(exit [^)]*\)/)?.[0] ?? line).slice(0, 200);
+    const where = baselineCwd(top) === absRoot(top) ? 'your main checkout, uncommitted edits included' : 'its last prepared commit';
+    await withRepoLock(top, async () => {
+      const data = readReg(top);
+      // One fallback notice at a time, the latest.
+      data.notices = [...(data.notices || []).filter((n) => n.kind !== 'baseline-fallback'), {
+        id: crypto.randomUUID(),
+        at: Date.now(),
+        kind: 'baseline-fallback',
+        resource: name,
+        owner: baselineOwner(top),
+        message: `The shared ${name} runs from ${where}: couldn’t prepare a clean copy (${reason}). Stop and start it to retry.`,
+      }].slice(-MAX_NOTICES);
+      writeReg(top, data);
+    });
+  }
+}
+
 /** Take the repo's reconcile slot (waits while another live process holds it). */
 async function claimReconcile(top, id, reason) {
   for (;;) {
@@ -2812,10 +2916,19 @@ async function reconcileOnce(top, trees, { reason = 'change', lane = null, token
   const beat = setInterval(() => { saveReconcile(top, id, 'beat').catch(() => {}); }, reconcileHeartbeatMs());
   beat.unref?.();
   let steps = [];
+  let prepared = false;
   try {
     let plan = reconcilePlan(top, manifest, { lane });
+    let slot = null;
     if (Object.values(plan.desired.instances).some((i) => i.owner === baselineOwner(top) && !(i.slot >= 1))) {
-      plan = reconcilePlan(top, manifest, { lane, slot: await ensureBaselineSlot(top, { manifest }) });
+      slot = await ensureBaselineSlot(top, { manifest });
+      plan = reconcilePlan(top, manifest, { lane, slot });
+    }
+    if (await stopIdleStaleBaseline(top, plan, lane)) plan = reconcilePlan(top, manifest, { lane, slot });
+    if (baselineColdStart(top, plan)) {
+      prepared = true;
+      await prepareBaselineTree(top, manifest, id, plan);
+      plan = reconcilePlan(top, manifest, { lane, slot });
     }
     steps = plan.steps.map((s) => ({ ...s, state: 'pending', message: stepMessage(top, trees, plan.desired, s) }));
     if (!steps.length) return none;
@@ -2838,6 +2951,8 @@ async function reconcileOnce(top, trees, { reason = 'change', lane = null, token
     await saveReconcile(top, id, null).catch(() => {});
     if (steps.length) {
       await syncIdleTimestamps(top, manifest).catch(() => {});
+      notifyStatus(top, 'reconcile');
+    } else if (prepared) {
       notifyStatus(top, 'reconcile');
     }
     await clearRecovered(top, manifest).catch(() => {});

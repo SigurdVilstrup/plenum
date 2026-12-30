@@ -13,13 +13,14 @@ const sortObj = (o) => Object.fromEntries(Object.keys(o).sort().map((x) => [x, o
  * `top` and every lane `path` must be canonical (`canonicalPath`); keys are built from them as-is.
  * `lanes`: active lanes `{ path, slot, isPrimary, owned }` (`owned: null` = every non-shared resource).
  * `baselineSlot` is required (finite number) whenever a baseline instance is planned; throws otherwise.
+ * `baselineCwd` is where baseline instances run: Plenum's own checkout of the base branch, or `top`.
  * `bindings[lane]` = how the lane itself resolves each resource in its own needs closure (the env
  * of its OWN instances). `uses[lane]` = every instance key the lane really depends on, following
  * `instances[key].needs` from its own instances (a borrowed provider's needs are the provider's).
  * Invalid resources (cycle, unknown need, …) plan nothing and are listed in `problems`.
  * `declared` = the recipe's resource names (empty when invalid).
  */
-export function desiredState({ manifest, top, protectedMode, lanes = [], baselineSlot }) {
+export function desiredState({ manifest, top, protectedMode, lanes = [], baselineSlot, baselineCwd = top }) {
   const res = manifest?.resources;
   if (!res) return { instances: {}, bindings: {}, uses: {}, problems: [], declared: [] };
   const problems = validateResources(manifest);
@@ -38,7 +39,7 @@ export function desiredState({ manifest, top, protectedMode, lanes = [], baselin
     if (ctx?.owned.has(r)) return { ...ensure(ctx.path, r, ctx.slot, ctx.path, ctx), source: 'own' };
     if (ctx && protOwned.has(r)) return { ...ensure(prot.path, r, prot.slot, prot.path, protCtx), source: 'protected' };
     if (!Number.isFinite(baselineSlot)) throw new Error(`desiredState: baselineSlot is required (resource "${r}" is borrowed from the baseline)`);
-    return { ...ensure(base, r, baselineSlot, top, null), source: 'baseline' };
+    return { ...ensure(base, r, baselineSlot, baselineCwd, null), source: 'baseline' };
   }
   function ensure(owner, r, slot, cwd, ctx) {
     const key = instanceKey(owner, r);

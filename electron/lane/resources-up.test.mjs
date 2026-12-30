@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { alive, byResource, cleanup, fixture, get, reg, sleep, spawnedPids, supervisor, until } from './resources-fixture.mjs';
+import { alive, byResource, cleanup, commitFile, fixture, get, reg, sleep, spawnedPids, supervisor, until } from './resources-fixture.mjs';
 
 const { isPortFree } = await import('./probes.mjs');
 const { laneStatus } = await import('./status.mjs');
@@ -31,7 +31,7 @@ test('isolated Protected + lanes owning web borrow one baseline backend; down(A)
     assert.equal(aWeb.env.API, String(f.port('api', baselineSlot)), 'web talks to the baseline backend');
     assert.equal(aWeb.env.DB, String(f.port('db', 0)), 'shared db is not offset by the lane slot');
     const baseBackend = await get(f.port('api', baselineSlot));
-    assert.equal(baseBackend.cwd, f.root, 'baseline runs from the primary checkout');
+    assert.equal(baseBackend.cwd, supervisor.canonicalPath(supervisor.baselineTreeDir(f.root)), 'baseline runs from its own checkout');
     assert.equal(baseBackend.env.LANE, String(baselineSlot));
     assert.equal((await get(f.port('api', 0))).pid, protBackend.pid, "Protected's backend untouched");
 
@@ -213,6 +213,7 @@ test('a failing baseline backend leaves the lane failed with the log tail and no
   const f = await fixture();
   try {
     fs.writeFileSync(path.join(f.root, 'fail-API'), '');
+    commitFile(f.root, 'fail-API');
     const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'] });
     assert.equal(a.state, 'failed');
     assert.equal(a.running, false);
@@ -818,6 +819,74 @@ test('stopBaseline: a lane that starts using the baseline while the confirmed la
     const data = reg(f);
     delete data.active[f.lanes.b];
     fs.writeFileSync(supervisor.registryPathFor(f.root), JSON.stringify(data));
+  } finally {
+    await cleanup(f);
+  }
+});
+
+test('baseline runs committed code: Protected edits never reach it, the board shows its commit, a restart moves it', async () => {
+  const { loadBoard } = await import('../git/board.mjs');
+  const f = await fixture();
+  try {
+    // Uncommitted on Protected: would make the backend fail if the baseline saw it.
+    fs.writeFileSync(path.join(f.root, 'fail-API'), '');
+    const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
+    assert.equal(a.state, 'ready', a.error);
+    const slot = reg(f).slots[supervisor.baselineOwner(f.root)];
+    const dir = supervisor.canonicalPath(supervisor.baselineTreeDir(f.root));
+    assert.equal((await get(f.port('api', slot))).cwd, dir);
+
+    const head = () => execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: f.root }).toString().trim();
+    let base = (await loadBoard(f.root)).resourceTree.baseline;
+    assert.deepEqual([base.branch, base.rev, base.behind], ['main', head(), 0]);
+
+    fs.rmSync(path.join(f.root, 'fail-API'));
+    fs.writeFileSync(path.join(f.root, 'v2.txt'), '2');
+    commitFile(f.root, 'v2.txt');
+    base = (await loadBoard(f.root)).resourceTree.baseline;
+    assert.equal(base.behind, 1, 'still serving the old commit while the lane runs');
+    assert.notEqual(base.rev, head());
+
+    // B borrows too: restarting A must not move the copy B is using.
+    assert.equal((await supervisor.up(f.root, f.lanes.b, { resources: ['web'], wait: true })).state, 'ready');
+    await supervisor.down(f.root, f.lanes.a);
+    assert.equal((await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true })).state, 'ready');
+    assert.equal((await loadBoard(f.root)).resourceTree.baseline.behind, 1, 'not moved while B uses it');
+
+    // Nobody else borrows: a lane restart (CLI or agent, no app) moves it to the latest commit.
+    await supervisor.down(f.root, f.lanes.b);
+    await supervisor.down(f.root, f.lanes.a);
+    const again = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
+    assert.equal(again.state, 'ready', again.error);
+    base = (await loadBoard(f.root)).resourceTree.baseline;
+    assert.deepEqual([base.rev, base.behind], [head(), 0], 'a restart moves it to the latest commit');
+    assert.ok(fs.existsSync(path.join(dir, 'v2.txt')));
+  } finally {
+    await cleanup(f);
+  }
+});
+
+test('a baseline whose checkout fails setup runs from the main checkout, says so, and retries on the next lane start', async () => {
+  const f = await fixture();
+  const yaml = path.join(f.root, '.plenum', 'lane.yaml');
+  const good = fs.readFileSync(yaml, 'utf8');
+  try {
+    // The lane itself is already prepared; only the baseline's checkout runs this setup.
+    fs.mkdirSync(path.join(f.lanes.a, '.plenum'), { recursive: true });
+    fs.writeFileSync(path.join(f.lanes.a, '.plenum', 'prepared'), 'test\n');
+    fs.writeFileSync(yaml, `${good}setup: node -e "console.error('TOKEN=leak'); process.exit(7)"\n`);
+    const a = await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
+    assert.equal(a.state, 'ready', a.error);
+    const slot = reg(f).slots[supervisor.baselineOwner(f.root)];
+    assert.equal((await get(f.port('api', slot))).cwd, f.root, 'falls back to the main checkout');
+    const notice = supervisor.getResourceNotices(f.root).find((n) => n.kind === 'baseline-fallback');
+    assert.match(notice?.message ?? '', /uncommitted edits included.*setup failed \(exit 7\)/);
+    assert.doesNotMatch(notice.message, /leak/, 'hook output stays out of the notice');
+
+    fs.writeFileSync(yaml, good);
+    await supervisor.down(f.root, f.lanes.a);
+    assert.equal((await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true })).state, 'ready');
+    assert.equal((await get(f.port('api', slot))).cwd, supervisor.canonicalPath(supervisor.baselineTreeDir(f.root)));
   } finally {
     await cleanup(f);
   }

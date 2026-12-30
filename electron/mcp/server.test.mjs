@@ -340,6 +340,7 @@ function resourceRepo(manifest = RES_MANIFEST) {
       await supervisor.down(root, 0).catch(() => {});
       for (const k of Object.keys(supervisor.getInstances(root))) await supervisor.stopInstance(root, k).catch(() => {});
       fs.rmSync(supervisor.registryPathFor(root), { force: true });
+      fs.rmSync(supervisor.baselineTreeDir(root), { recursive: true, force: true });
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(wt, { recursive: true, force: true });
     },

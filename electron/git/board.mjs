@@ -6,7 +6,7 @@ import { git, gitOk } from './run.mjs';
 import { agentCoauthor, agentCredit, toolName } from './commit-check.mjs';
 import { loadManifest, resourceSummary } from '../lane/manifest.mjs';
 import { laneStatus } from '../lane/status.mjs';
-import { baselineOwner, canonicalPath, getInstances, getProc, getLastTest, getResourceHints, getResourceNotices, getSelection, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
+import { baselineOwner, baselineTreeDir, canonicalPath, getInstances, isBaselineTree, getProc, getLastTest, getResourceHints, getResourceNotices, getSelection, sharedStatus, syncBoardSlots } from '../lane/supervisor.mjs';
 import { buildResourceTree } from './resource-tree.mjs';
 import { commonDir, laneTestState, lookupTestTree } from '../lane/test-results.mjs';
 import { assignColumns, insertRows } from './graph-columns.mjs';
@@ -156,7 +156,7 @@ export async function listWorktrees(repoPath) {
       const realOpened = fs.realpathSync.native(opened);
       const trees = parseWorktrees(await git(['worktree', 'list', '--porcelain'], realOpened));
       if (trees.length && !trees[0].bare) {
-        return { top: realOpened, trees: trees.filter((t) => !t.bare && !t.prunable) };
+        return { top: realOpened, trees: trees.filter(isLaneTree) };
       }
     } catch { /* fall back to rev-parse below */ }
   }
@@ -165,7 +165,30 @@ export async function listWorktrees(repoPath) {
   if (lines[0] !== 'true' || !lines[1]) throw new Error(`${opened} is not a git repository.`);
   const top = lines[1].trim();
   const trees = parseWorktrees(await git(['worktree', 'list', '--porcelain'], top));
-  return { top, trees: trees.filter((t) => !t.bare && !t.prunable) };
+  return { top, trees: trees.filter(isLaneTree) };
+}
+
+/** Worktrees the board shows: not bare, not prunable, not Plenum's own baseline checkout. */
+function isLaneTree(t) {
+  return !t.bare && !t.prunable && !isBaselineTree(t.path);
+}
+
+/**
+ * Which commit the running baseline serves, when it runs from its own checkout:
+ * `{ branch, rev, behind }` (`behind` = commits the base branch moved on since). Else `{}`.
+ */
+async function baselineCommit(top, branch, instances) {
+  const dir = canonicalPath(baselineTreeDir(top));
+  const owner = canonicalPath(baselineOwner(top));
+  const rows = Object.values(instances).filter((r) => r.owner === owner && r.running && !r.external);
+  if (!branch || !rows.length || !rows.every((r) => r.cwd === dir)) return {};
+  try {
+    const rev = (await git(['rev-parse', '--short', 'HEAD'], dir)).trim();
+    const behind = await countRange(`HEAD..refs/heads/${branch}`, dir);
+    return { branch, rev, behind };
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -1380,14 +1403,16 @@ export async function loadBoard(repoPath, { historyLimit = 120, fetch = false, t
     : [];
 
   const summary = manifest ? resourceSummary(manifest) : null;
+  const instances = manifest?.resources ? getInstances(top) : {};
   const resourceTree = buildResourceTree({
     resources: manifest?.resources,
     valid: Boolean(summary?.resourcesValid),
     protectedMode: summary?.protected,
     baselineOwner: canonicalPath(baselineOwner(top)),
     lanes,
-    instances: manifest?.resources ? getInstances(top) : {},
+    instances,
   });
+  if (resourceTree?.baseline) Object.assign(resourceTree.baseline, await baselineCommit(top, team, instances));
 
   return {
     repoName: path.basename(trees[0].path),

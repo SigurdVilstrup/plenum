@@ -36,6 +36,10 @@ _Avoid_: “attach worktree” when runner setup is the point
 Fix a lane whose setup, env, or port wiring is broken so it can Start again.
 _Avoid_: Ready (dropped); silent recreate
 
+**Baseline**:
+Plenum’s copy of the resources lanes borrow when Protected doesn’t lend. It runs from Plenum’s own hidden checkout of the base branch’s last commit, so lanes see committed code, never Protected’s uncommitted edits. It moves to a newer commit the next time it starts.
+_Avoid_: “started from Protected”; calling its checkout a lane
+
 **Shared data**:
 Default data mode: lanes share one database. For local throwaway **dev** databases only — not staging or production. Not isolation.
 _Avoid_: promising private data per lane

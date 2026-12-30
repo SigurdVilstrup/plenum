@@ -395,6 +395,7 @@ function repoWithLane(manifest) {
     wt,
     rm() {
       fs.rmSync(supervisor.registryPathFor(root), { force: true });
+      fs.rmSync(supervisor.baselineTreeDir(root), { recursive: true, force: true });
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(wt, { recursive: true, force: true });
     },

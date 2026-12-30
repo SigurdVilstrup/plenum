@@ -18,6 +18,12 @@ export function sh(args, cwd) {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
 }
 
+/** Commit `name` on the checked-out branch: the baseline runs committed files only. */
+export function commitFile(root, name) {
+  sh(['add', name], root);
+  sh(['commit', '-m', name], root);
+}
+
 // Fake service: HTTP on PLENUM_PORT_<argv[2]>; answers with its pid, cwd and port env.
 // `fail-<NAME>` in its cwd makes it exit 3, `delay-<NAME>` (ms) delays its listen; PIDFILE collects every pid started.
 export const SERVER = `

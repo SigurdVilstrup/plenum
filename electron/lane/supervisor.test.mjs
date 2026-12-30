@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   alive as resAlive,
   cleanup as resCleanup,
+  commitFile,
   fixture as resFixture,
   get as resGet,
   recipe as resRecipe,
@@ -990,6 +991,7 @@ test('down on Protected with confirm: true refuses to stop Protected if baseline
     const aWebPid = supervisor.getInstances(f.root)[aWebKey].pid;
 
     fs.writeFileSync(path.join(f.root, 'fail-API'), '1\n');
+    commitFile(f.root, 'fail-API');
     await assert.rejects(() => supervisor.down(f.root, 0, { confirm: true }), /Protected was left running|baseline/i);
 
     const after = supervisor.getInstances(f.root);
@@ -1125,6 +1127,7 @@ test('resource mode injects env.from into shared:true resources and reconcile re
   try {
     const srvWithSecret = `import http from 'node:http'; const name = process.argv[2]; const s = http.createServer((q, r) => r.end(JSON.stringify({ name, secret: process.env.RES_SECRET || null }))); s.listen(Number(process.env['PLENUM_PORT_' + name]));\n`;
     fs.writeFileSync(path.join(f.root, 'sec-srv.mjs'), srvWithSecret);
+    commitFile(f.root, 'sec-srv.mjs');
     fs.writeFileSync(path.join(f.lanes.a, 'sec-srv.mjs'), srvWithSecret);
     const customRecipe = resRecipe(f.base)
       .replaceAll('node server.mjs', 'node sec-srv.mjs')
