@@ -15998,11 +15998,12 @@ function settingsAccountRowHTML(page) {
   if (!st.signedIn) {
     return `<button class="navitem account-row${on}" type="button" data-account-row${cur}>${iconHTML('user')}<span class="account-who">Sign in<small>Your Macs and git conventions</small></span></button>`;
   }
+  // Same face, name and plan as the footer account button and its menu.
   const sub = st.offline ? 'Offline'
-    : st.phase === 'loaded' ? 'Conventions, vault &amp; skills'
-      : st.phase === 'loading' ? 'Checking…'
-        : 'Signed in';
-  return `<button class="navitem account-row${on}" type="button" data-account-row${cur} title="${esc(st.email || '')}">${iconHTML('user')}<span class="account-who">${esc(st.email || 'Account')}<small>${sub}</small></span></button>`;
+    : st.phase === 'loading' ? 'Checking…'
+      : teamNeedsAttention(st) ? 'Vault &amp; skills not loaded'
+        : st.active ? 'Pro' : 'Free';
+  return `<button class="navitem account-row${on}" type="button" data-account-row${cur} title="${esc(st.email || '')}">${accountAvatarHTML(st, 20)}<span class="account-who">${esc(accountDisplayName(st.email || ''))}<small>${sub}</small></span></button>`;
 }
 
 async function pickSettingsProject(id) {
@@ -16031,6 +16032,7 @@ function renderSettingsNav() {
     };
     picker.plHint = (opt) => projectGapHint(opt.value);
   }
+  dropBrokenAvatars(el.settingsNav);
   enhanceSelects(el.settingsNav);
   bindUpdateAct(el.settingsNav);
   el.settingsNav.querySelector('[data-board]').addEventListener('click', closeSettings);
