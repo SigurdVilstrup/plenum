@@ -81,7 +81,7 @@ const TOOLS = [
   },
   {
     name: 'lane.create',
-    description: 'Create a feature lane (worktree + prereq/setup + env.copy of listed files from Protected). Does not invent .env files or inject Settings → Secrets — those env.from values are applied later on lane.up / lane.test. Or with existing: true open a branch that already exists as a lane.',
+    description: 'Create a feature lane (worktree + prereq/setup + env.copy of listed files from Protected). Does not invent .env files or inject Settings → Secrets — those env.from values are applied later on lane.up / lane.test. Or with existing: true open a branch that already exists as a lane. Returns only the new lane (index, name, branch, path, prepared, readiness, plus portSlot, ports and urls when the repo has lane setup); use its index with lane.up / lane.test, and lane.status for the rest of the board.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -160,7 +160,7 @@ const TOOLS = [
   },
   {
     name: 'lane.remove',
-    description: 'Remove a lane worktree. Refuses when the lane is not safe to remove. Pass force: true (with a short reason) to ask the user to remove an unsafe lane from Plenum: they get a notification and decide; you never remove it yourself.',
+    description: 'Remove a lane worktree. Returns { removed: true, lane: { index, name, branch, path }, lanes: [{ index, name, branch }] }: lanes after the removed one move down an index, so use the returned list (or lane.status) before the next call by index. Refuses when the lane is not safe to remove. Pass force: true (with a short reason) to ask the user to remove an unsafe lane from Plenum: they get a notification and decide; you never remove it yourself.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -384,16 +384,20 @@ function textResult(data) {
   };
 }
 
-/** Ops that return the whole board answer agents with the compact `lane.status` shape instead. */
-function boardResult(data) {
-  return textResult(data?.lanes ? compactBoardStatus(data) : data);
-}
-
 /** lane.create answers with just the new lane; the rest of the board is one lane.status away. */
 function createdLaneResult(board) {
   const compact = compactBoardStatus(board);
   const lane = compact.lanes.find((l) => canonicalPath(l.path) === canonicalPath(board.createdPath));
-  return textResult(lane ?? compact);
+  return textResult(lane ?? { path: board.createdPath });
+}
+
+/** lane.remove answers with the removed lane and the lanes left by index (later indexes shift down). */
+function removedLaneResult(removed, board) {
+  return {
+    removed: true,
+    lane: removed,
+    lanes: (board.lanes || []).map(({ index, name, branch }) => ({ index, name, branch })),
+  };
 }
 
 function errorResult(err) {
@@ -419,7 +423,9 @@ async function askUserToRemove(root, idx, reason) {
   }
   if (done?.status === 'removed') {
     const after = await loadBoard(root, { tier: 'local' });
-    if (!after.lanes.some((l) => canonicalPath(l.path) === lanePath)) return compactBoardStatus(after);
+    if (!after.lanes.some((l) => canonicalPath(l.path) === lanePath)) {
+      return removedLaneResult({ index: lane.index, name: lane.name, branch: lane.branch, path: lane.path }, after);
+    }
   }
   return { removed: false, requestId: req.id, message: `Asked the user in Plenum (request ${req.id}). Don't poll: tell the user it's waiting for them in Plenum and carry on; call lane.remove with force again only after they say they've handled it.` };
 }
@@ -494,7 +500,8 @@ export async function callTool(name, args = {}) {
       const idx = laneIndex(args.lane);
       // The MCP process never forces a removal: only the user does, in the app.
       try {
-        return boardResult(await removeLane(root, idx));
+        const after = await removeLane(root, idx);
+        return textResult(removedLaneResult(after.removedLane, after));
       } catch (err) {
         if (!/^Not safe to remove/.test(err?.message)) throw err;
         const base = err.message.replace(/\s*Pass force to remove anyway\.$/, '');

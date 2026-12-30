@@ -278,13 +278,13 @@ When the resources are valid, Start runs them instead of `run`. If the block is 
 | Tool | What it does |
 | --- | --- |
 | `repo.doctor` | Check the repo and return findings, origin audit, diff, and `agentPrompt`; `features: ["secrets", "shared"]` picks what the brief covers (default: what the scan finds) |
-| `lane.create` | Create a new lane |
+| `lane.create` | Create a new lane; returns just that lane (index, branch, path, prepared, readiness, and its ports and URLs when the repo has lane setup) |
 | `lane.up` / `lane.down` | Start or stop a lane's runner (`lane.up` takes `resources: ["web"]` to run only those) |
 | `lane.test` | Run the lane's `test` command |
 | `lane.exec` | Run a one-off command in the lane with its env and secrets injected; output shows `[secret:NAME]` instead of values |
 | `lane.status` | Compact board summary (`detail: true` for commits, branches, and dirty files); with `resources`, each running lane lists its `resources` and `instances` lists who runs what; `usage: true` adds memory and CPU per lane: what Plenum started, other processes working in the lane folder (consoles, servers an agent ran), and Docker containers tied to the lane |
 | `lane.logs` | Tail a lane's run log |
-| `lane.remove` | Remove a lane |
+| `lane.remove` | Remove a lane; returns the removed lane and the remaining lanes by index (indexes after it shift down) |
 | `lane.finish` | Merge a lane into the team branch and remove it (off by default; squash only unless merge commits are allowed; never pushes) |
 | `shared.status` / `up` / `down` / `logs` | Inspect, start, stop, and read logs for `shared:` infrastructure |
 | `secrets.get` | Read `env.from` values (only when Expose secret values to agents is Allow and the key has Agents can read on) |

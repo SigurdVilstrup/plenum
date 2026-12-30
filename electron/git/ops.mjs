@@ -333,7 +333,10 @@ export async function removeLane(root, laneIndex, { force = false, skipLoadBoard
   if (!cleanOnly && (force || lane.readiness !== 'safe')) args.push('--force');
   await git(args, ctx.root);
   await releasePortSlot(ctx.root, lane.path).catch(() => {});
-  return skipLoadBoard ? null : loadBoard(root, { tier: 'local' });
+  if (skipLoadBoard) return null;
+  // `removedLane` lets callers say which lane went without returning the whole board.
+  const removedLane = { index: lane.index, name: lane.name, branch: lane.branch, path: lane.path };
+  return { ...(await loadBoard(root, { tier: 'local' })), removedLane };
 }
 
 function laneOrPrimary(board, laneIndex) {

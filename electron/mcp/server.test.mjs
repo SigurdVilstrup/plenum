@@ -1050,6 +1050,36 @@ test('lane.remove force never removes an unmerged lane itself', async () => {
   }
 });
 
+test('lane.create and lane.remove answer with the lane, not the board', async () => {
+  const root = doctorFixture();
+  try {
+    const created = JSON.parse((await callMsg('lane.create', { path: root, name: 'small' })).result.content[0].text);
+    assert.equal(created.lanes, undefined);
+    assert.equal(created.branch, 'feat/small');
+    assert.equal(typeof created.index, 'number');
+    assert.ok('prepared' in created && 'readiness' in created);
+
+    // Land the lane's work on main so it's safe to remove.
+    const sh = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe' });
+    fs.writeFileSync(path.join(created.path, 'f.txt'), 'x\n');
+    sh(created.path, 'add', '.');
+    sh(created.path, 'commit', '-m', 'lane work');
+    sh(root, 'merge', '--ff-only', 'feat/small');
+
+    const res = await callMsg('lane.remove', { path: root, lane: created.index });
+    assert.equal(res.result.isError, undefined, res.result.content[0].text);
+    const body = JSON.parse(res.result.content[0].text);
+    assert.equal(body.removed, true);
+    assert.deepEqual(body.lane, { index: created.index, name: created.name, branch: 'feat/small', path: created.path });
+    assert.deepEqual(Object.keys(body.lanes[0]).sort(), ['branch', 'index', 'name']);
+    assert.ok(!body.lanes.some((l) => l.branch === 'feat/small'));
+    assert.equal(body.manifestSummary, undefined);
+    assert.ok(!fs.existsSync(created.path));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('lane.create names the branch from the pattern and type', async () => {
   process.env.HOME = HOME;
   const team = path.join(HOME, '.plenum', 'team');
