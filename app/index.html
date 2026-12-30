@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="./styles/app.css" />
     <link rel="stylesheet" href="./styles/branch-overview.css" />
     <link rel="stylesheet" href="./styles/cleanup.css" />
+    <link rel="stylesheet" href="./styles/first-run.css" />
   </head>
   <body class="app-shell">
     <div class="window app">
@@ -160,6 +161,23 @@
           </div>
         </div>
       </div>
+
+      <dialog id="first-run" aria-labelledby="first-run-title">
+        <div class="fr-sheet">
+          <aside class="fr-rail">
+            <h1>Set up a lane</h1>
+            <p class="fr-count" id="first-run-count">1/4</p>
+            <label class="sr-only" for="first-run-meter">Setup progress</label>
+            <progress id="first-run-meter" max="4" value="1"></progress>
+            <ol class="fr-steps" id="first-run-steps" role="list"></ol>
+          </aside>
+          <section class="fr-ask" id="first-run-ask"></section>
+        </div>
+        <div class="fr-guide" id="first-run-guide" hidden>
+          <span class="fr-guide-arrow" aria-hidden="true"></span>
+          <span class="fr-guide-label"></span>
+        </div>
+      </dialog>
 
       <div class="sheet-layer" id="sheet-layer"></div>
       <div class="toast-stack" id="toast" hidden role="region" aria-label="Notifications" aria-live="polite"></div>

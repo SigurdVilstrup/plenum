@@ -349,13 +349,21 @@ button {
   cursor: default;
 }
 
+a:focus,
 a:focus-visible,
+button:focus,
 button:focus-visible,
+input:focus,
 input:focus-visible,
+select:focus,
 select:focus-visible,
+textarea:focus,
+textarea:focus-visible,
+summary:focus,
+summary:focus-visible,
+[tabindex]:focus,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: none;
 }
 
 .icon {
@@ -742,7 +750,6 @@ a.iconbtn,
 
 .tab.renaming .input:focus {
   outline: none;
-  border-color: var(--primary);
 }
 
 .tab.renaming .icon {
@@ -1013,7 +1020,6 @@ a.iconbtn,
 
 .changes-foot .commit-msg:focus {
   outline: none;
-  border-color: var(--primary);
 }
 
 .changes-foot .foot-actions {
@@ -1408,11 +1414,6 @@ a.iconbtn,
 
 .blame-block:hover {
   background: color-mix(in srgb, var(--surface-3) 55%, transparent);
-}
-
-.blame-block:focus-visible {
-  outline: 2px solid var(--accent, #3b82f6);
-  outline-offset: -2px;
 }
 
 .blame-gutter {
@@ -3168,11 +3169,6 @@ button.ref.current:hover,
   background: color-mix(in srgb, var(--warning) 12%, var(--surface-2));
 }
 
-.row.wip:focus-visible {
-  outline: 2px solid var(--warning);
-  outline-offset: -2px;
-}
-
 .row.wip .open {
   border: 0;
   background: transparent;
@@ -3481,12 +3477,6 @@ a.navitem {
 
 .settings-nav .navitem.account-row {
   padding: 10px 18px;
-}
-
-.settings-nav .navitem:focus-visible,
-.settings-nav .settings-project .pl-select-trigger:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: -2px;
 }
 
 .navitem .icon {
@@ -3854,7 +3844,6 @@ a.navitem {
   width: 460px;
   border: 1px solid var(--hairline-strong);
   background: var(--surface-1);
-  /* Extra inset so :focus-visible outline (offset 2px) stays inside the chrome. */
   padding: 20px;
 }
 
@@ -3921,7 +3910,10 @@ a.navitem {
 .field input:focus-visible,
 .field select:focus-visible,
 .field textarea:focus-visible,
-.field .pl-select-trigger:focus-visible,
+.field .pl-select-trigger:focus-visible {
+  outline: none;
+}
+
 .field .pl-select.open .pl-select-trigger {
   border-color: var(--primary);
   outline: none;
@@ -4354,10 +4346,6 @@ a.navitem {
   min-height: 220px;
   resize: vertical;
   box-sizing: border-box;
-}
-.setup .setup-yaml:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 1px;
 }
 .setup .setup-agent-prompt,
 .settings-body .lane-policy-text {

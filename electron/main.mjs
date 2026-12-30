@@ -1151,6 +1151,7 @@ ipcMain.handle('lane.create', (e, ...args) => withMutatedRoot(async (root, p) =>
   const lanesFolder = expandHome(prefs.repoOverrides?.[root]?.lanesFolder || prefs.defaultLanesFolder);
   const res = await ops.createLane(root, {
     ...p,
+    fromWorkingTree: Boolean(p?.fromWorkingTree),
     lanesFolder,
     onProgress: progressSender(e, 'create', root),
     runSetup: setupRunnerFor(e, 'create', root),

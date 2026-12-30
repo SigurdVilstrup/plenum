@@ -41,6 +41,7 @@ export function defaultPrefs() {
     tabFavicons: true,
     gravatar: true,
     tourDone: false,
+    firstRunDone: false,
     feedbackPrompts: true,
     nudge: {},
     /** Stashed before quitAndInstall; consumed once on the next matching boot. */
@@ -100,12 +101,15 @@ const ENUMS = {
 const ABS_PATHS = ['editorPath', 'terminalPath', 'shellPath', 'cloneDefaultPath', 'lastCloneDir', 'diffToolPath', 'mergeToolPath'];
 /** Hours a lane can be open before Plenum reminds about it (Settings → Remind after). */
 export const REMINDER_AFTER_CHOICES = [4, 12, 24, 72, 168];
-const BOOLS = ['reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'feedbackPrompts', 'showLaneResources', 'laneReminders'];
+const BOOLS = ['reopenTabs', 'tabFavicons', 'gravatar', 'tourDone', 'firstRunDone', 'feedbackPrompts', 'showLaneResources', 'laneReminders'];
 
 export function getPrefs(userDataDir) {
   const raw = read(userDataDir);
   if (!raw || typeof raw !== 'object') return defaultPrefs();
   const merged = { ...defaultPrefs(), ...raw, warmTabTtlMs: clampTtl(raw.warmTabTtlMs ?? 120_000) };
+  // People who already finished the old tour should not be forced through the new wizard.
+  const migrateFirstRun = !Object.prototype.hasOwnProperty.call(raw, 'firstRunDone');
+  if (migrateFirstRun) merged.firstRunDone = Boolean(raw.tourDone);
   // Drop retired keys.
   delete merged.accent;
   delete merged.lightPalette;
@@ -128,7 +132,7 @@ export function getPrefs(userDataDir) {
     legacyRefPri ? defaultGraphRefPriority() : merged.graphRefPriority,
   );
   merged.laneRunStrip = normalizeLaneRunStrip(merged.laneRunStrip);
-  if (legacyGraph || legacyRefPri || ver < PREFS_VERSION || 'statsFame' in raw || 'statsFameCategories' in raw) {
+  if (legacyGraph || legacyRefPri || migrateFirstRun || ver < PREFS_VERSION || 'statsFame' in raw || 'statsFameCategories' in raw) {
     merged.version = PREFS_VERSION;
     write(merged, userDataDir);
   }

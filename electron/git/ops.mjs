@@ -60,7 +60,63 @@ function assertFeatureName(name) {
 }
 
 /** `lanesFolder`: relative to the primary checkout, or absolute. */
-export async function createLane(root, { name, branch, lanesFolder, existing = false, startPoint = null, onProgress, runSetup: runSetupHook } = {}) {
+function skipWorkingTreePath(rel, extraSkip = []) {
+  const p = String(rel || '').replace(/\\/g, '/');
+  if (!p || p === '.') return true;
+  const parts = p.split('/');
+  if (parts.includes('.git') || parts.includes('node_modules') || parts.includes('.worktrees')) return true;
+  if (p === '.plenum/prepared') return true;
+  return extraSkip.some((dir) => dir && (p === dir || p.startsWith(`${dir}/`)));
+}
+
+function parseStatusZ(text) {
+  const parts = String(text || '').split('\0').filter((row) => row.length);
+  const rows = [];
+  for (let i = 0; i < parts.length; i++) {
+    const row = parts[i];
+    if (row.length < 3) continue;
+    const code = row.slice(0, 2);
+    const rest = row.slice(3);
+    const renamed = code[0] === 'R' || code[0] === 'C' || code[1] === 'R' || code[1] === 'C';
+    if (renamed) {
+      rows.push({ code, oldPath: rest, path: parts[++i] || rest });
+    } else {
+      rows.push({ code, path: rest });
+    }
+  }
+  return rows;
+}
+
+/**
+ * Copy uncommitted files from Protected into a new lane.
+ * A worktree starts from committed HEAD, so first-run wiring that is still dirty
+ * would otherwise miss the test lane.
+ */
+export async function copyWorkingTree(src, dest, { skipDirs = [] } = {}) {
+  const extraSkip = skipDirs.map((dir) => String(dir || '').replace(/\\/g, '/').replace(/\/+$/, '')).filter(Boolean);
+  const raw = await git(['status', '--porcelain=v1', '-z', '-uall'], src);
+  for (const row of parseStatusZ(raw)) {
+    if (row.oldPath && !skipWorkingTreePath(row.oldPath, extraSkip)) {
+      const old = containedLanePath(dest, row.oldPath);
+      try { fs.rmSync(old, { force: true }); } catch { /* already gone */ }
+    }
+    if (!row.path || skipWorkingTreePath(row.path, extraSkip)) continue;
+    const from = containedLanePath(src, row.path);
+    const to = containedLanePath(dest, row.path);
+    const deleted = row.code.includes('D') && !fs.existsSync(from);
+    if (deleted) {
+      try { fs.rmSync(to, { force: true, recursive: true }); } catch { /* already gone */ }
+      continue;
+    }
+    if (!fs.existsSync(from)) continue;
+    const st = fs.lstatSync(from);
+    if (st.isDirectory()) continue;
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
+  }
+}
+
+export async function createLane(root, { name, branch, lanesFolder, existing = false, startPoint = null, fromWorkingTree = false, onProgress, runSetup: runSetupHook } = {}) {
   const ctx = await resolveRepoContext(root, { needTeam: true });
   const primary = ctx.lanes[0];
   let branchName = (branch || '').trim();
@@ -106,15 +162,15 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
   if (!rel.startsWith('..') && !path.isAbsolute(rel) && !excludeText.split(/\r?\n/).includes(stamp)) {
     fs.writeFileSync(exclude, `${excludeText}${excludeText && !excludeText.endsWith('\n') ? '\n' : ''}${stamp}\n`);
   }
-  const base = String(startPoint || '').trim() || ctx.teamRef;
-  if (startPoint && (base.startsWith('-') || base.includes('..') || /\s/.test(base))) {
+  const base = fromWorkingTree ? 'HEAD' : (String(startPoint || '').trim() || ctx.teamRef);
+  if (startPoint && !fromWorkingTree && (base.startsWith('-') || base.includes('..') || /\s/.test(base))) {
     throw new Error('Invalid base ref.');
   }
   onProgress?.('Creating worktree…');
   if (existing) {
     await git(['worktree', 'add', folder, branchName], primary.path);
   } else {
-    if (startPoint) {
+    if (startPoint && !fromWorkingTree) {
       await git(['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`], primary.path);
     }
     // --no-track: base is usually origin/main; tracking it would make the lane's ↑↓ mean "vs main", not "vs its own remote".
@@ -122,6 +178,12 @@ export async function createLane(root, { name, branch, lanesFolder, existing = f
   }
 
   try {
+    if (fromWorkingTree) {
+      onProgress?.('Copying uncommitted files…');
+      const skip = [];
+      if (!rel.startsWith('..') && !path.isAbsolute(rel)) skip.push(rel.replace(/\\/g, '/'));
+      await copyWorkingTree(primary.path, folder, { skipDirs: skip });
+    }
     const manifest = await loadManifest(manifestPath(primary.path));
     if (manifest) {
       const { trees } = await listWorktrees(primary.path);
@@ -215,6 +277,17 @@ export function pruneOrphanBaselines(parent, keep = null) {
     if (fs.existsSync(meta) || !fs.existsSync(path.resolve(meta, '../../../..'))) continue;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** Resolve a git status path under a lane folder. Absolute paths and `..` are rejected. */
+function containedLanePath(base, rel) {
+  if (!rel || path.isAbsolute(rel)) throw new Error('Working tree path escapes the lane.');
+  const root = path.resolve(base);
+  const resolved = path.resolve(base, rel);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    throw new Error('Working tree path escapes the lane.');
+  }
+  return resolved;
 }
 
 /** Resolve `rel` under `base`; reject absolute paths and `..` escapes. */

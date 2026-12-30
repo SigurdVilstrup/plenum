@@ -117,6 +117,14 @@ test('setPrefs stores tourDone', () => {
   assert.equal(setPrefs({ tourDone: true }, dir).tourDone, true);
 });
 
+test('existing tourDone prefs skip the first-run wizard', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({ version: 3, tourDone: true }));
+  assert.equal(getPrefs(dir).firstRunDone, true);
+  const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
+  assert.equal(getPrefs(fresh).firstRunDone, false);
+});
+
 test('feedback prompts default on; nudge state keeps only known fields', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovl-prefs-'));
   assert.equal(getPrefs(dir).feedbackPrompts, true);

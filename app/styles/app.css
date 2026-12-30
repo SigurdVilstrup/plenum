@@ -661,7 +661,7 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
 }
 
 .gh-pick-head input:focus {
-  border-color: var(--primary);
+  outline: none;
 }
 
 .gh-pick-head .gh-proto {
@@ -1148,7 +1148,6 @@ button.env-link {
 }
 .toast-compose textarea:focus {
   outline: none;
-  border-color: var(--primary);
 }
 .toast-compose-foot {
   display: flex;
@@ -1623,7 +1622,6 @@ button.env-link {
 .field .pl-select-trigger:hover:not(:disabled) {
   background: var(--canvas);
 }
-.pl-select-trigger:focus-visible,
 .pl-select.open .pl-select-trigger {
   border-color: var(--primary);
 }
@@ -2474,10 +2472,6 @@ body.is-row-resizing * {
 .window.app .run-term-empty[hidden] {
   display: none;
 }
-/* Keys go to the shell while it has focus — say so with the focus colour on the top edge. */
-.window.app #run-log:has(.run-term:focus-within) {
-  border-top-color: var(--primary);
-}
 .window.app #run-log {
   position: relative;
 }
@@ -3244,9 +3238,6 @@ body.is-row-resizing * {
   background: var(--surface-2);
   color: var(--ink);
 }
-.window.app .panel .branch-vs-wrap:focus-within {
-  box-shadow: inset 0 0 0 1px var(--primary);
-}
 .window.app .panel .branch-vs-wrap.is-set {
   color: var(--primary);
 }
@@ -3291,7 +3282,6 @@ body.is-row-resizing * {
 .window.app .panel .branch-search-box:focus-within {
   color: var(--ink);
   background: var(--surface-2);
-  box-shadow: inset 0 0 0 1px var(--primary);
 }
 .window.app .panel .branch-search-box .icon {
   display: block;
@@ -4363,7 +4353,6 @@ body.is-row-resizing * {
 }
 .half-chip:hover { border-color: var(--hairline-strong); color: var(--ink); }
 .half-chip[aria-pressed="true"] { border-color: color-mix(in srgb, var(--primary) 55%, transparent); background: var(--primary-bg); color: var(--ink); }
-.half-chip:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--primary); }
 .half-chip i { width: 7px; height: 7px; border-radius: 2px; background: var(--c); }
 .half-chip .mono { font-size: 10.5px; color: var(--warning); }
 .lane-row .protected-sub.bad { color: var(--danger); }
@@ -4394,7 +4383,6 @@ body.is-row-resizing * {
 .pm-card:hover { border-color: var(--hairline-strong); }
 .pm-card.current { border-color: color-mix(in srgb, var(--primary) 60%, var(--hairline)); }
 .pm-card.bad { border-color: color-mix(in srgb, var(--danger) 55%, var(--hairline)); }
-.pm-card:focus-visible, .pm-band-head:focus-visible, .pm-half:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--primary); }
 .pm-card-head, .pm-row, .pm-last, .pm-band-head, .pm-half { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .pm-card-head strong { font-size: 13px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-card .icon, .pm-band-head .icon { flex: none; width: 12px; height: 12px; color: var(--ink-tertiary); }

@@ -31,7 +31,7 @@ import {
 } from './lib/load-older.js';
 import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-pane.js';
 import { groupBranchesByPrefix } from './lib/branch-folders.js';
-import { startTour } from './lib/tour.js';
+import { mountFirstRun } from './lib/first-run-ui.js';
 import { createLaneTerm } from './lib/lane-term.js';
 import { createSnapMark } from './lib/snap-mark.js';
 import { deriveMarkStops } from './lib/mark-colors.js';
@@ -2052,6 +2052,7 @@ function paintInner({ skipGraph = false, skipFilePane = false, laneSwitch = fals
       closeChanges();
       closeRunLog();
     }
+    maybeStartTour();
     return;
   }
   if (!state.board) {
@@ -7164,16 +7165,33 @@ el.sheetLayer.addEventListener('click', (e) => {
   closeSheet();
 });
 
+const firstRun = mountFirstRun({
+  invoke,
+  pin,
+  iconHTML,
+  esc,
+  getBoard: () => state.board,
+  settleBoard: (board, opts) => settleBoard(state.store.activeId, state.board?.root, board, opts),
+  openRepo,
+  cleanError: (err, fallback) => cleanIpcError(err, fallback),
+  isDone: () => Boolean(state.prefs.firstRunDone),
+  blocked: () => Boolean(state.settings.open || state.branchOverview.open || state.cleanup.open || el.sheetLayer.classList.contains('open')),
+  finish: () => {
+    if (state.prefs.firstRunDone && state.prefs.tourDone) return;
+    invoke('prefs.set', { firstRunDone: true, tourDone: true }).then((p) => {
+      state.prefs = p;
+    }).catch(() => {});
+  },
+});
+
 function openQuickStart() {
   closePalette();
-  startTour({ onEnd: () => { if (state.board && !state.prefs.tourDone) setPref({ tourDone: true }, false); } });
+  firstRun.open();
 }
 
-// First board of a fresh install: walk through it once.
+// Fresh install: counted setup wizard. People who finished the old tour skip it.
 function maybeStartTour() {
-  if (state.prefs.tourDone || !state.board || state.settings.open || state.branchOverview.open || state.cleanup.open) return;
-  if (el.sheetLayer.classList.contains('open')) return;
-  requestAnimationFrame(openQuickStart);
+  firstRun.maybeStart();
 }
 document.querySelector('[data-tour]')?.addEventListener('click', openQuickStart);
 document.querySelector('[data-team-open]')?.addEventListener('click', () => openTeam());
@@ -16296,7 +16314,7 @@ function paletteCommands() {
   const cmds = [
     { id: 'new-tab', label: 'New Tab', run: openNewTab, match: ['recent', 'clone'] },
     { id: 'open', label: 'Open Repository…', run: openRepo },
-    { id: 'quickstart', label: 'Quick start: what are lanes?', run: openQuickStart },
+    { id: 'quickstart', label: 'Quick start: set up a lane', run: openQuickStart },
     { id: 'share', label: 'Share Plenum: copy a link for a friend', run: shareLink, match: ['friend', 'colleague', 'recommend'] },
     { id: 'invite', label: 'Invite someone to Plenum', run: copyAccountInvite, when: !!state.team.status?.signedIn, match: ['invite', 'invitation'] },
     { id: 'feedback', label: 'Feedback…', run: () => { closePalette(); openFeedbackSheet(); }, match: ['tell me', 'report', 'feedback'] },

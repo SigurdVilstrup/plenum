@@ -279,13 +279,14 @@ export async function doctor(repoPath, opts = {}) {
   const features = asked || detectedFeatures;
 
   const proposedYaml = dumpManifest(proposed);
+  const hitsWithLines = await attachHitLines(root, hits);
   const agentPrompt = buildAgentPrompt({
     features,
     proposed,
     existing,
     diff,
     findings,
-    hits,
+    hits: hitsWithLines,
     origins,
     frontends,
     wiring,
@@ -308,7 +309,7 @@ export async function doctor(repoPath, opts = {}) {
     proposed,
     proposedYaml,
     canAccept,
-    hits,
+    hits: hitsWithLines,
     allowlist,
     origins,
     frontends,
@@ -334,6 +335,27 @@ async function resolvePrimaryRoot(root) {
     if (common && path.basename(common) === '.git') return path.dirname(common);
   } catch { /* non-git fixture */ }
   return root;
+}
+
+async function attachHitLines(root, hits) {
+  const cache = new Map();
+  const out = [];
+  for (const hit of hits || []) {
+    let lines = cache.get(hit.path);
+    if (!lines) {
+      try {
+        lines = (await fs.readFile(path.join(root, hit.path), 'utf8')).split(/\r?\n/);
+      } catch {
+        lines = [];
+      }
+      cache.set(hit.path, lines);
+    }
+    out.push({
+      ...hit,
+      lineText: String(lines[hit.line - 1] || hit.snippet || '').trim().slice(0, 240),
+    });
+  }
+  return out;
 }
 
 function exposePortNum(entry) {

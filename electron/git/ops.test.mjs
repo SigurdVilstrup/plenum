@@ -659,3 +659,18 @@ test('rebaseLane on a lane already paused mid-rebase resumes the conflict walk i
   // Second attempt (lane is now detached mid-rebase with unmerged files)
   await assert.rejects(ops.rebaseLane(root, lane.index, 'main'), (e) => e.code === 'CONFLICT' && e.operation === 'rebase');
 });
+
+test('createLane fromWorkingTree copies uncommitted files into the new lane', async () => {
+  const { root } = await fixture();
+  fs.writeFileSync(path.join(root, 'a.txt'), 'wired\n');
+  fs.writeFileSync(path.join(root, 'wire.txt'), 'untracked\n');
+  const board = await ops.createLane(root, { name: 'hello', branch: 'feat/hello', fromWorkingTree: true });
+  const lane = board.lanes.find((l) => l.name === 'feat/hello');
+  assert.ok(lane);
+  assert.equal(fs.readFileSync(path.join(lane.path, 'a.txt'), 'utf8'), 'wired\n');
+  assert.equal(fs.readFileSync(path.join(lane.path, 'wire.txt'), 'utf8'), 'untracked\n');
+  const plain = await ops.createLane(root, { name: 'plain', branch: 'feat/plain' });
+  const other = plain.lanes.find((l) => l.name === 'feat/plain');
+  assert.equal(fs.readFileSync(path.join(other.path, 'a.txt'), 'utf8'), 'base\n');
+  assert.equal(fs.existsSync(path.join(other.path, 'wire.txt')), false);
+});
