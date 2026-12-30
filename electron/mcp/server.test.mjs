@@ -1,3 +1,4 @@
+import { HOME } from '../test-home.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -10,9 +11,6 @@ import { setAgentSettings, defaultAgentSettings } from '../agents/settings.mjs';
 import * as approvals from '../agents/approvals.mjs';
 import * as supervisor from '../lane/supervisor.mjs';
 
-// Never read the real ~/.plenum/agents.json: whole file runs against a temp home.
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-home-'));
-process.env.PLENUM_HOME = HOME;
 const resetSettings = () => setAgentSettings(defaultAgentSettings(), HOME);
 
 const callMsg = (name, args) =>

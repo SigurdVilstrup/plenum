@@ -1,3 +1,5 @@
+// Isolated HOME: registries, logs and baselines go to a temp dir, never the real ~/.plenum/run.
+import '../electron/test-home.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
