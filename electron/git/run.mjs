@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { enrichEnv } from '../shell-path.mjs';
+import { enrichEnv, shellPathPending } from '../shell-path.mjs';
 
 let cachedGitBin;
 
@@ -98,8 +98,19 @@ function cwdMissing(cwd) {
   }
 }
 
-/** Run git; reject on non-zero. Read stdout/stderr in parallel to avoid pipe stalls. */
+/**
+ * Run git; reject on non-zero. While the app's startup PATH read is still running, wait for it
+ * so hooks and filters (git-lfs, husky) find the same tools as in Terminal.
+ */
 export function git(args, cwd, extraEnv) {
+  const pending = shellPathPending();
+  const run = () => runGit(args, cwd, extraEnv);
+  if (pending) return pending.then(run, run);
+  return runGit(args, cwd, extraEnv);
+}
+
+/** Read stdout/stderr in parallel to avoid pipe stalls. */
+function runGit(args, cwd, extraEnv) {
   return new Promise((resolve, reject) => {
     // Node reports spawn git ENOENT when cwd is gone, even though git itself is installed.
     if (cwdMissing(cwd)) {

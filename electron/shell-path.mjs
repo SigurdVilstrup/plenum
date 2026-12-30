@@ -2,12 +2,15 @@
  * Enrich PATH for Dock/Finder-launched Electron.
  * GUI apps get a slim PATH; husky hooks need node/pnpm/homebrew like Terminal.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 let cachedPath = undefined;
+let pendingRead = null;
+// Electron's own PATH, before startup enriches it. The async read rebuilds from here.
+const BASE_PATH = process.env.PATH || process.env.Path || '';
 
 function pathFor(platform) {
   return platform === 'win32' ? path.win32 : path.posix;
@@ -254,6 +257,12 @@ export function resolveEnrichedPath({
       timeoutMs,
     })
     : null;
+  const merged = buildEnrichedPath({ pathEnv, platform, home, nvmDir, existsSync, readdirSync, readFileSync, shellPath });
+  if (useCache) cachedPath = merged;
+  return merged;
+}
+
+function buildEnrichedPath({ pathEnv, platform, home, nvmDir, existsSync, readdirSync, readFileSync, shellPath }) {
   const common = commonToolDirs({
     home,
     platform,
@@ -264,14 +273,11 @@ export function resolveEnrichedPath({
   });
 
   // Prefer shell PATH entries first (nvm current), then common fallbacks, then Electron's PATH.
-  const merged = mergePath(
+  return mergePath(
     mergePath(pathEnv, common, platform),
     shellPath ? splitPath(shellPath, platform) : [],
     platform,
   );
-
-  if (useCache) cachedPath = merged;
-  return merged;
 }
 
 /** Copy of env with enriched PATH (and Path on Windows). Fast: no login shell. */
@@ -302,7 +308,81 @@ export function applyShellPath(opts = {}) {
   return enriched;
 }
 
+/**
+ * Login-shell PATH without blocking. Always settles: a shell that never exits, or keeps its
+ * output open (a background job started from an rc file), resolves null after `timeoutMs`.
+ */
+export function readLoginShellPathAsync({
+  platform = process.platform,
+  shell = process.env.SHELL || '/bin/zsh',
+  env = process.env,
+  spawnImpl = spawn,
+  timeoutMs = 4000,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
+  if (platform === 'win32') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let out = '';
+    let done = false;
+    let child = null;
+    let timer = null;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearTimer(timer);
+      // An interactive shell ignores SIGTERM.
+      try { child?.kill?.('SIGKILL'); } catch { /* already gone */ }
+      const trimmed = String(value || '').trim();
+      resolve(trimmed || null);
+    };
+    timer = setTimer(() => finish(null), timeoutMs);
+    try {
+      child = spawnImpl(shell, ['-ilc', 'printf %s "$PATH"'], {
+        env: { ...env, TERM: 'dumb', SHELL: shell },
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      child.stdout?.setEncoding?.('utf8');
+      child.stdout?.on('data', (d) => { out += d; });
+      child.on('error', () => finish(null));
+      child.on('close', (code) => finish(code === 0 ? out : null));
+      // A background job from an rc file can hold stdout open after the shell exits.
+      child.on('exit', (code) => { if (code === 0) setTimer(() => finish(out), 50); });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+/**
+ * Start the login-shell PATH read at app startup without holding up the window. Until it lands,
+ * shellPathPending() returns the promise so git can wait for it. The cache and process.env.PATH
+ * switch together, so no spawn sees half of it.
+ */
+export function applyShellPathAsync(opts = {}) {
+  if (pendingRead) return pendingRead;
+  const platform = opts.platform ?? process.platform;
+  const read = opts.read ?? readLoginShellPathAsync;
+  const base = opts.basePath ?? BASE_PATH;
+  const run = read({ platform }).catch(() => null).then((shellPath) => {
+    let enriched = base;
+    try { enriched = buildEnrichedPath({ pathEnv: base, platform, shellPath }); } catch { /* keep base */ }
+    cachedPath = enriched;
+    process.env.PATH = enriched;
+    if (platform === 'win32') process.env.Path = enriched;
+    return enriched;
+  }).finally(() => { pendingRead = null; });
+  pendingRead = run;
+  return run;
+}
+
+/** The startup PATH read while it is still running, else null (CLI and tests never start one). */
+export function shellPathPending() {
+  return pendingRead;
+}
+
 /** Tests only. */
 export function resetShellPathCache() {
   cachedPath = undefined;
+  pendingRead = null;
 }

@@ -9,7 +9,11 @@ import {
   resolveEnrichedPath,
   enrichEnv,
   resetShellPathCache,
+  readLoginShellPathAsync,
+  applyShellPathAsync,
+  shellPathPending,
 } from './shell-path.mjs';
+import { EventEmitter } from 'node:events';
 
 test('mergePath prepends unique dirs and keeps base order', () => {
   assert.equal(
@@ -168,4 +172,93 @@ test('enrichEnv prepends common tool dirs without spawning a shell', () => {
   assert.equal(env.FOO, '1');
   assert.equal(shellCalls, 0);
   assert.match(env.PATH, /^\/opt\/homebrew\/bin:/);
+});
+
+// A fake child process: emits stdout data and close when told to, records kill().
+function fakeShell({ stdout = '', code = 0, closeAfter = 0, never = false, exitOnly = false, error = null } = {}) {
+  const calls = [];
+  const spawnImpl = (cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    child.killed = false;
+    child.kill = () => { child.killed = true; };
+    calls.push({ cmd, args, opts, child });
+    setTimeout(() => {
+      if (error) { child.emit('error', error); return; }
+      child.stdout.emit('data', stdout);
+      if (exitOnly) child.emit('exit', code);
+      else if (!never) child.emit('close', code);
+    }, closeAfter);
+    return child;
+  };
+  return { spawnImpl, calls };
+}
+
+test('readLoginShellPathAsync reads the login shell PATH with stdin closed', async () => {
+  const { spawnImpl, calls } = fakeShell({ stdout: '/opt/homebrew/bin:/usr/bin\n' });
+  const out = await readLoginShellPathAsync({ platform: 'darwin', shell: '/bin/zsh', env: {}, spawnImpl });
+  assert.equal(out, '/opt/homebrew/bin:/usr/bin');
+  assert.deepEqual(calls[0].args, ['-ilc', 'printf %s "$PATH"']);
+  assert.deepEqual(calls[0].opts.stdio, ['ignore', 'pipe', 'ignore']);
+});
+
+test('readLoginShellPathAsync resolves null on failure, error, and win32', async () => {
+  assert.equal(await readLoginShellPathAsync({ platform: 'darwin', env: {}, spawnImpl: fakeShell({ code: 1, stdout: '/x' }).spawnImpl }), null);
+  assert.equal(await readLoginShellPathAsync({ platform: 'darwin', env: {}, spawnImpl: fakeShell({ error: new Error('ENOENT') }).spawnImpl }), null);
+  assert.equal(await readLoginShellPathAsync({ platform: 'win32', spawnImpl: () => { throw new Error('must not spawn'); } }), null);
+});
+
+test('readLoginShellPathAsync settles and kills a shell that never closes its output', async () => {
+  const { spawnImpl, calls } = fakeShell({ stdout: '/partial', never: true });
+  const out = await readLoginShellPathAsync({ platform: 'darwin', env: {}, spawnImpl, timeoutMs: 30 });
+  assert.equal(out, null);
+  assert.equal(calls[0].child.killed, true);
+});
+
+test('readLoginShellPathAsync uses the output when the shell exits but its stdout stays open', async () => {
+  const { spawnImpl, calls } = fakeShell({ stdout: '/opt/bin', exitOnly: true });
+  const out = await readLoginShellPathAsync({ platform: 'darwin', env: {}, spawnImpl, timeoutMs: 2000 });
+  assert.equal(out, '/opt/bin');
+  assert.equal(calls[0].child.killed, true);
+});
+
+test('applyShellPathAsync is pending until the read lands, then updates PATH once', async () => {
+  resetShellPathCache();
+  const before = process.env.PATH;
+  let release;
+  const read = () => new Promise((r) => { release = r; });
+  try {
+    const p = applyShellPathAsync({ platform: 'darwin', read, basePath: '/usr/bin:/bin' });
+    assert.equal(shellPathPending(), p);
+    assert.equal(applyShellPathAsync({ platform: 'darwin', read }), p, 'a second call reuses the read');
+    release('/from/shell');
+    const enriched = await p;
+    assert.ok(enriched.split(':').includes('/from/shell'));
+    assert.ok(enriched.split(':').includes('/usr/bin'));
+    assert.equal(process.env.PATH, enriched);
+    assert.equal(shellPathPending(), null);
+    assert.equal(enrichEnv({ PATH: '/usr/bin' }).PATH, enriched, 'later spawns get the shell PATH from the cache');
+  } finally {
+    process.env.PATH = before;
+    resetShellPathCache();
+  }
+});
+
+test('applyShellPathAsync still settles when the read fails', async () => {
+  resetShellPathCache();
+  const before = process.env.PATH;
+  try {
+    const enriched = await applyShellPathAsync({ platform: 'darwin', read: () => Promise.reject(new Error('boom')), basePath: '/usr/bin:/bin' });
+    assert.ok(enriched.split(':').includes('/usr/bin'));
+    assert.equal(shellPathPending(), null);
+  } finally {
+    process.env.PATH = before;
+    resetShellPathCache();
+  }
+});
+
+test('shellPathPending is null when no startup read was started', () => {
+  resetShellPathCache();
+  assert.equal(shellPathPending(), null);
 });

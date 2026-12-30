@@ -371,13 +371,61 @@ html:not([data-platform="darwin"]) .window.app .title-actions {
   .pane-skeleton .sk { animation: none; background: var(--surface-2); }
 }
 
-.mark-canvas {
-  position: absolute;
-  inset: 0;
+/* Animated Plenum mark (app/lib/snap-mark.js). Pieces move in the mark's own 64-unit space. */
+.snap-mark {
+  display: block;
   width: 100%;
   height: 100%;
-  display: block;
+  overflow: visible;
+}
+.snap-mark .snap-pill,
+.snap-mark .snap-joint,
+.snap-mark .snap-joint-fill {
+  transform-box: view-box;
+}
+.snap-mark .snap-pill {
+  transform-origin: 0 0;
+}
+.snap-mark .snap-whole {
+  opacity: 0;
+}
+
+/* New Tab: actions rise in while the mark assembles. They stay clickable the whole time. */
+.empty-screen.is-entering .empty-actions,
+.empty-screen.is-entering .empty-links,
+.empty-screen.is-entering .empty-recents {
+  animation: empty-rise 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.empty-screen.is-entering .empty-links { animation-delay: 70ms; }
+.empty-screen.is-entering .empty-recents { animation-delay: 140ms; }
+@keyframes empty-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* The board is already showing underneath; this layer only carries the mark's Out. */
+.loading-screen.loading-exit {
   pointer-events: none;
+  animation: loading-exit-fade 320ms ease-out both;
+}
+.loading-exit .empty-title,
+.loading-exit .loading-path {
+  animation: loading-exit-text 140ms ease-in both;
+}
+@keyframes loading-exit-fade {
+  to { background: transparent; }
+}
+@keyframes loading-exit-text {
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .empty-screen.is-entering .empty-actions,
+  .empty-screen.is-entering .empty-links,
+  .empty-screen.is-entering .empty-recents { animation: none; }
+  .loading-screen.loading-exit,
+  .loading-exit .empty-title,
+  .loading-exit .loading-path { animation: none; }
 }
 
 .empty-content {

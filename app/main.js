@@ -33,7 +33,8 @@ import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-p
 import { groupBranchesByPrefix } from './lib/branch-folders.js';
 import { startTour } from './lib/tour.js';
 import { createLaneTerm } from './lib/lane-term.js';
-import { createMarkField } from './lib/mark-field.js';
+import { createSnapMark } from './lib/snap-mark.js';
+import { deriveMarkStops } from './lib/mark-colors.js';
 import { cloneTarget, parentDir, repoNameFromUrl } from './lib/clone-dir.js';
 import { remoteCommitUrl, remoteBranchUrl, remotePrUrl } from './lib/remote-urls.js';
 import { noteLaunch, pickNudge, markShown } from './lib/nudge.js';
@@ -370,10 +371,8 @@ const el = {
   loadingErrorActions: document.getElementById('loading-error-actions'),
   loadingRetry: document.getElementById('loading-retry'),
   loadingCloseTab: document.getElementById('loading-close-tab'),
-  loadingMarkCanvas: document.getElementById('loading-mark-canvas'),
   loadingGlyphSlot: document.getElementById('loading-glyph-slot'),
   empty: document.getElementById('empty'),
-  emptyMarkCanvas: document.getElementById('empty-mark-canvas'),
   emptyGlyphSlot: document.getElementById('empty-glyph-slot'),
   openRepo: document.getElementById('open-repo'),
   cloneRepo: document.getElementById('clone-repo'),
@@ -546,16 +545,77 @@ const layout = bindLayoutResizers({
 let emptyMark = null;
 let loadingMark = null;
 
+let emptyWasShown = false;
+let loadingWasShown = false;
+let loadingHadError = false;
+let loadingExit = null;
+
+/** Called on every paint: starts and stops the marks as their screens appear and go. */
 function syncMarkScreens() {
   const emptyShown = Boolean(el.empty && !el.empty.hidden);
   const loadingShown = Boolean(el.loading && !el.loading.hidden);
-  emptyMark?.setActive(emptyShown);
-  if (loadingShown) {
-    loadingMark?.setMode(state.loadError ? 'settled' : 'loading');
-    loadingMark?.setActive(true);
-  } else {
-    loadingMark?.setActive(false);
+  if (emptyShown !== emptyWasShown) {
+    emptyWasShown = emptyShown;
+    if (emptyShown) enterNewTab();
+    else emptyMark?.hide();
   }
+  const error = Boolean(state.loadError);
+  if (loadingShown) {
+    stopLoadingExit();
+    if (!loadingWasShown || error !== loadingHadError) {
+      loadingHadError = error;
+      if (error) loadingMark?.play('settle');
+      else playLoadingMark();
+    }
+  } else if (loadingWasShown) {
+    if (state.board && !state.newTabActive && !error) startLoadingExit();
+    // An error re-shows this screen next, so keep the pose and let Settle ease from it.
+    else if (!error) loadingMark?.hide();
+  }
+  loadingWasShown = loadingShown;
+}
+
+// The mark assembles, then loops for as long as the repository is still loading.
+function playLoadingMark() {
+  loadingMark?.play('in').then((done) => {
+    if (done && loadingWasShown && !state.loadError) loadingMark.play('loop');
+  });
+}
+
+// New Tab: the mark assembles while the actions rise in underneath it (clickable throughout).
+function enterNewTab() {
+  emptyMark?.play('in');
+  el.empty.classList.remove('is-entering');
+  void el.empty.offsetWidth;
+  el.empty.classList.add('is-entering');
+}
+
+// The board is ready: show it at once and let the mark play Out on a layer above it that
+// fades and lets clicks through, so nothing waits on the animation.
+function startLoadingExit() {
+  const svg = el.loadingGlyphSlot?.firstElementChild;
+  if (!loadingMark || !svg) return;
+  stopLoadingExit();
+  const layer = document.createElement('div');
+  layer.className = 'loading-screen loading-exit';
+  layer.setAttribute('aria-hidden', 'true');
+  layer.innerHTML = '<div class="empty-content"><div class="glyph-slot"></div><p class="empty-title"></p><p class="loading-path mono muted"></p></div>';
+  layer.querySelector('.empty-title').textContent = el.loadingTitle.textContent;
+  layer.querySelector('.loading-path').textContent = el.loadingPath.textContent;
+  // Move the running mark across so Out starts exactly where the loop is.
+  layer.querySelector('.glyph-slot').appendChild(svg);
+  el.body.appendChild(layer);
+  const exit = { layer, svg };
+  loadingExit = exit;
+  loadingMark.play('out').then(() => { if (loadingExit === exit) stopLoadingExit(); });
+}
+
+function stopLoadingExit() {
+  if (!loadingExit) return;
+  const { layer, svg } = loadingExit;
+  loadingExit = null;
+  el.loadingGlyphSlot?.appendChild(svg);
+  layer.remove();
 }
 
 function applyTheme() {
@@ -642,17 +702,15 @@ function tabGlyph(tab) {
   }
   return icon(tab.icon || 'folder-simple', 'sm');
 }
-emptyMark = createMarkField({
-  stage: el.empty,
-  slot: el.emptyGlyphSlot,
-  canvas: el.emptyMarkCanvas,
-  mode: 'welcome',
-});
-loadingMark = createMarkField({
-  stage: el.loading,
-  slot: el.loadingGlyphSlot,
-  canvas: el.loadingMarkCanvas,
-  mode: 'loading',
+const markStops = () => deriveMarkStops(
+  getComputedStyle(document.documentElement).getPropertyValue('--primary'),
+  document.documentElement.dataset.theme || 'dark',
+);
+emptyMark = createSnapMark({ slot: el.emptyGlyphSlot, getStops: markStops });
+loadingMark = createSnapMark({ slot: el.loadingGlyphSlot, getStops: markStops });
+// Marks stay still while the window is hidden; start the loop when it is seen again.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && loadingWasShown && !state.loadError && loadingMark.state() === 'rest') loadingMark.play('loop');
 });
 applyTheme();
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
@@ -2688,7 +2746,6 @@ function openNewTab() {
   state.settings.open = false;
   state.newTab = state.newTabActive = state.store.tabs.length > 0;
   paint();
-  emptyMark?.setActive(true, { replay: true });
 }
 
 function closeNewTab() {
@@ -17904,7 +17961,8 @@ async function boot() {
   applyStore(store);
   if (store.activeId) {
     const tab = store.tabs.find((t) => t.id === store.activeId);
-    setLoading(true, 'Opening repository…', tab?.path || '', { immediate: true });
+    // Like any other open: the loading screen only shows if the board takes a moment.
+    setLoading(true, 'Opening repository…', tab?.path || '');
     paintTabs();
     try {
       const board = await api.invoke('board.get', tab.path, { tier: 'local' });

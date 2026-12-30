@@ -1,10 +1,10 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, screen, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, screen, shell } from 'electron';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import { loadRepoEnv } from './load-env.mjs';
-import { applyShellPath } from './shell-path.mjs';
+import { applyShellPathAsync } from './shell-path.mjs';
 import { isPathUnderRepos } from './repo-favicon.mjs';
 import { loadStats } from './git/stats.mjs';
 import { appendExcludeFor, removeExcludeLines } from './git/exclude.mjs';
@@ -151,6 +151,14 @@ function savedBounds() {
   }
 }
 
+// Paint the window in the saved theme from the first frame, so a light setup never flashes dark.
+function windowBackground() {
+  let theme = 'system';
+  try { theme = getPrefs(prefsDir()).theme || 'system'; } catch { /* defaults */ }
+  const dark = theme === 'system' ? nativeTheme.shouldUseDarkColors : theme === 'dark';
+  return dark ? '#1a1b1e' : '#f5f6f8';
+}
+
 function createWindow() {
   const icon = appIcon();
   const isMac = process.platform === 'darwin';
@@ -174,7 +182,7 @@ function createWindow() {
             height: 40,
           },
         }),
-    backgroundColor: '#1a1b1e',
+    backgroundColor: windowBackground(),
     ...(icon ? { icon } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -219,12 +227,9 @@ app.on('open-url', (e, url) => {
 });
 
 app.whenReady().then(async () => {
-  // Match Terminal PATH so git hooks / lane recipes find pnpm, nvm, Homebrew, etc.
-  try {
-    applyShellPath();
-  } catch (err) {
-    console.error('plenum shell PATH not enriched:', err);
-  }
+  // Match Terminal PATH so git hooks / lane recipes find pnpm, nvm, Homebrew, etc. Reading it
+  // starts a login shell, which can take seconds; the window opens meanwhile and git waits for it.
+  const shellPathReady = applyShellPathAsync();
   try {
     // rootDir is app.asar when packaged, the repo when not; Electron-as-node runs the CLI from either.
     ensureLauncher({ packaged: app.isPackaged, execPath: process.execPath, cliPath: path.join(rootDir, 'bin', 'plenum.mjs'), home: agentsHome() });
@@ -308,9 +313,11 @@ app.whenReady().then(async () => {
   // Adopt what already runs (CLI, a previous session) and bring it in line with the recipe.
   // Projects restored from last session share slots with the CLI too.
   for (const t of tabs.listTabs().tabs) if (t.kind === 'project') rememberProject(t.root, t.repos);
-  for (const root of tabs.openRoots()) {
-    supervisor.reconcile(root, { reason: 'app-start' }).catch(() => { /* not a repo any more */ });
-  }
+  shellPathReady.then(() => {
+    for (const root of tabs.openRoots()) {
+      supervisor.reconcile(root, { reason: 'app-start' }).catch(() => { /* not a repo any more */ });
+    }
+  });
   updates = createUpdater({
     getVersion: () => app.getVersion(),
     isPackaged: app.isPackaged,
@@ -353,15 +360,19 @@ app.whenReady().then(async () => {
     30_000,
     Math.max(250, Math.floor(Math.min(supervisor.idleGraceMs(), supervisor.longRunningMs()) / 2)),
   );
-  cleanupTimer = setInterval(runCleanup, cleanupIntervalMs);
-  cleanupTimer.unref();
+  shellPathReady.then(() => {
+    cleanupTimer = setInterval(runCleanup, cleanupIntervalMs);
+    cleanupTimer.unref();
+  });
   setTimeout(() => { runReminderSweep(); setInterval(runReminderSweep, 15 * 60_000).unref(); }, 30_000).unref();
   try {
     unmarkAppRunning = approvals.markAppRunning();
     approvals.prune();
     try { fs.watch(approvals.approvalsDir(), { persistent: false }, scanRemoveRequests); } catch { /* the interval covers it */ }
-    setInterval(scanRemoveRequests, 3000).unref();
-    scanRemoveRequests();
+    shellPathReady.then(() => {
+      setInterval(scanRemoveRequests, 3000).unref();
+      scanRemoveRequests();
+    });
   } catch (err) {
     console.error('agent requests not watched:', err);
   }
