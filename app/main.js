@@ -30,6 +30,19 @@ import {
   shouldShowLoadOlderControl,
 } from './lib/load-older.js';
 import { renderDiffBody, renderHistoryList, renderBlameBody } from './lib/file-pane.js';
+import {
+  canStylePreview,
+  previewKindFromPath,
+  previewMediaUrl,
+  renderMarkdown,
+  rewriteHtmlAssets,
+  renderFacts,
+  renderMediaPreview,
+  renderCsv,
+  renderPdfPreview,
+  renderMermaidPreview,
+} from './lib/file-preview.js';
+import { paintMermaid, refreshMermaidTheme } from './lib/mermaid-preview.js';
 import { groupBranchesByPrefix } from './lib/branch-folders.js';
 import { mountFirstRun } from './lib/first-run-ui.js';
 import { createLaneTerm } from './lib/lane-term.js';
@@ -194,7 +207,7 @@ const state = {
   changes: null, // { kind:'wip', laneIndex } | { kind:'commit', sha }
   runLog: null, // { laneIndex } | null — bottom drawer; independent of changes
   branchFilter: '', // #69 panel filter across lanes, worktrees, local + remote
-  filePane: null, // { sha, path, mode: 'diff'|'blame'|'history' } | null
+  filePane: null, // { sha, path, mode: 'diff'|'preview'|'blame'|'history', view?: 'source'|'preview' } | null
   collapsedDirs: new Set(),
   changesPaintKey: '',
   changesTreePaintKey: '',
@@ -630,6 +643,7 @@ function applyTheme() {
   else root.dataset.chroma = chroma;
   emptyMark?.refreshTheme();
   loadingMark?.refreshTheme();
+  if (state.filePane) refreshMermaidTheme().catch(() => {});
 }
 
 function applyPrefs() {
@@ -9771,7 +9785,19 @@ function bindFilePaneChrome() {
     btn.addEventListener('click', () => {
       const mode = btn.dataset.fileMode;
       if (!mode || mode === state.filePane?.mode) return;
-      state.filePane = { ...state.filePane, mode };
+      const next = { ...state.filePane, mode };
+      if (mode === 'preview' && !next.view) {
+        next.view = canStylePreview(next.path) ? 'preview' : 'source';
+      }
+      state.filePane = next;
+      paintFilePane(state.filePane);
+    });
+  });
+  el.fileStage.querySelectorAll('[data-file-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const view = btn.dataset.fileView;
+      if (!view || view === state.filePane?.view) return;
+      state.filePane = { ...state.filePane, view };
       paintFilePane(state.filePane);
     });
   });
@@ -9821,30 +9847,172 @@ function filePaneStill(pane) {
   return state.filePane?.sha === pane.sha
     && state.filePane?.path === pane.path
     && state.filePane?.mode === pane.mode
+    && state.filePane?.view === pane.view
     && state.filePane?.cwd === pane.cwd;
+}
+
+function normalizeFileMode(pane) {
+  const wip = pane.sha === 'WORKTREE';
+  const raw = pane.mode === 'read' ? 'preview' : pane.mode;
+  if (wip) return raw === 'preview' ? 'preview' : 'diff';
+  if (raw === 'blame' || raw === 'history' || raw === 'preview') return raw;
+  return 'diff';
+}
+
+function previewViewFor(pane) {
+  if (pane.view === 'source' || pane.view === 'preview') return pane.view;
+  return canStylePreview(pane.path) ? 'preview' : 'source';
+}
+
+function previewCtx(pane) {
+  const root = state.board?.root || '';
+  return {
+    path: pane.path,
+    mediaUrl: (rel) => previewMediaUrl({
+      cwd: pane.cwd || root,
+      root,
+      sha: pane.sha,
+      filePath: rel,
+    }),
+  };
+}
+
+function binaryDiffCopy(filePath, { binary, tooLarge }) {
+  if (tooLarge) return 'Diff too large. Use Editor.';
+  if (binary && canStylePreview(filePath)) return 'This file can be viewed in Preview.';
+  if (binary) return 'Binary file. Use Editor.';
+  return '';
+}
+
+function bindPreviewLinks(body) {
+  body.querySelectorAll('a').forEach((a) => {
+    const href = a.getAttribute('href') || '';
+    const external = a.hasAttribute('data-preview-ext') || /^https?:\/\//i.test(href);
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (external) invoke('os.openExternal', href).catch(() => {});
+    });
+  });
+}
+
+async function paintPreviewBody(pane, body) {
+  const wip = pane.sha === 'WORKTREE';
+  const shown = wip
+    ? await invoke('file.workingShow', ...pin(pane.path, pane.cwd))
+    : await invoke('file.preview', ...pin(pane.sha, pane.path));
+  if (!filePaneStill(pane) || !body) return;
+  if (shown.missing) {
+    body.innerHTML = `<div class="fx-empty">${wip ? 'Missing on disk.' : 'Not in this commit.'}</div>`;
+    return;
+  }
+  if (shown.tooLarge) {
+    body.innerHTML = '<div class="fx-empty">File too large. Use Editor.</div>';
+    return;
+  }
+  if (shown.binary) {
+    body.innerHTML = '<div class="fx-empty">Binary file. Use Editor.</div>';
+    return;
+  }
+  const kind = shown.kind || previewKindFromPath(pane.path);
+  const view = previewViewFor(pane);
+  const styled = canStylePreview(pane.path) && view === 'preview';
+  if ((kind === 'image' || kind === 'video' || kind === 'pdf') && !styled) {
+    body.innerHTML = renderFacts({ path: pane.path, kind, size: shown.size });
+    return;
+  }
+  if (kind === 'image' || kind === 'video') {
+    const src = previewMediaUrl({
+      cwd: pane.cwd || state.board?.root,
+      root: state.board?.root,
+      sha: pane.sha,
+      filePath: pane.path,
+    });
+    body.innerHTML = renderMediaPreview({ kind, src, path: pane.path });
+    const media = body.querySelector('img, video');
+    media?.addEventListener('error', () => {
+      if (filePaneStill(pane) && body) {
+        body.innerHTML = '<div class="fx-empty">Could not load preview. Use Editor.</div>';
+      }
+    });
+    return;
+  }
+  if (kind === 'pdf') {
+    const src = previewMediaUrl({
+      cwd: pane.cwd || state.board?.root,
+      root: state.board?.root,
+      sha: pane.sha,
+      filePath: pane.path,
+    });
+    body.innerHTML = renderPdfPreview({ src, path: pane.path });
+    return;
+  }
+  if (styled && kind === 'markdown') {
+    if (!String(shown.text || '').trim()) {
+      body.innerHTML = '<div class="fx-empty">Empty file</div>';
+      return;
+    }
+    body.innerHTML = `<article class="file-preview-md">${renderMarkdown(shown.text, previewCtx(pane))}</article>`;
+    bindPreviewLinks(body);
+    await paintMermaid(body);
+    if (!filePaneStill(pane) || !body) return;
+    bindPreviewLinks(body);
+    return;
+  }
+  if (styled && kind === 'html') {
+    if (!String(shown.text || '').trim()) {
+      body.innerHTML = '<div class="fx-empty">Empty file</div>';
+      return;
+    }
+    body.innerHTML = '<iframe class="file-preview-html" sandbox="" title="HTML preview"></iframe>';
+    const frame = body.querySelector('iframe');
+    if (frame) frame.srcdoc = rewriteHtmlAssets(shown.text, previewCtx(pane));
+    return;
+  }
+  if (styled && kind === 'csv') {
+    body.innerHTML = renderCsv(shown.text, pane.path);
+    return;
+  }
+  if (styled && kind === 'mermaid') {
+    if (!String(shown.text || '').trim()) {
+      body.innerHTML = '<div class="fx-empty">Empty file</div>';
+      return;
+    }
+    body.innerHTML = renderMermaidPreview(shown.text);
+    await paintMermaid(body);
+    if (!filePaneStill(pane) || !body) return;
+    bindPreviewLinks(body);
+    return;
+  }
+  body.innerHTML = `<pre class="file-read mono">${esc(shown.text)}</pre>`;
 }
 
 async function paintFilePane(pane) {
   const wip = pane.sha === 'WORKTREE';
-  const mode = wip
-    ? (pane.mode === 'read' ? 'read' : 'diff')
-    : (pane.mode === 'blame' || pane.mode === 'history' ? pane.mode : 'diff');
-  const title = mode === 'blame' ? 'Blame' : mode === 'history' ? 'History' : mode === 'read' ? 'File' : 'Diff View';
+  const mode = normalizeFileMode(pane);
+  const view = previewViewFor(pane);
+  const title = mode === 'blame' ? 'Blame' : mode === 'history' ? 'History' : mode === 'preview' ? 'File' : 'Diff View';
   const modeBtn = (id, label) =>
     `<button type="button" class="file-mode-btn${mode === id ? ' on' : ''}" data-file-mode="${id}" aria-pressed="${mode === id ? 'true' : 'false'}">${label}</button>`;
   const modes = wip
-    ? `${modeBtn('diff', 'Diff')}${modeBtn('read', 'Read')}`
-    : `${modeBtn('diff', 'Diff')}${modeBtn('blame', 'Blame')}${modeBtn('history', 'History')}`;
+    ? `${modeBtn('diff', 'Diff')}${modeBtn('preview', 'Preview')}`
+    : `${modeBtn('diff', 'Diff')}${modeBtn('preview', 'Preview')}${modeBtn('blame', 'Blame')}${modeBtn('history', 'History')}`;
+  const nested = mode === 'preview' && canStylePreview(pane.path)
+    ? `<div class="file-pane-modes" role="group" aria-label="Preview format">
+        <button type="button" class="file-mode-btn${view === 'source' ? ' on' : ''}" data-file-view="source" aria-pressed="${view === 'source' ? 'true' : 'false'}">Source</button>
+        <button type="button" class="file-mode-btn${view === 'preview' ? ' on' : ''}" data-file-view="preview" aria-pressed="${view === 'preview' ? 'true' : 'false'}">Rendered</button>
+      </div>`
+    : '';
   // #103 commit files have no cwd: a bare relative path resolved against / in the packaged app.
   const openPath = `${pane.cwd || state.board?.root}/${pane.path}`;
   el.body.classList.add('with-file-pane');
   el.fileStage.hidden = false;
   el.fileStage.innerHTML = `
     <div class="changes-head file-pane-head">
-      <div class="title">${title}<small>${esc(pane.path)}</small></div>
+      <div class="title">${title}<small title="${esc(pane.path)}">${esc(pane.path)}</small></div>
       <div class="file-pane-modes" role="group" aria-label="File view mode">
         ${modes}
       </div>
+      ${nested}
       <button class="btn" type="button" data-open-external title="Open in ${esc(editorName())}">${iconHTML(editorIcon(), 'sm')}${esc(editorName())}</button>
       <button class="iconbtn file-pane-back" type="button" data-file-pane-back title="Close (back to graph)" aria-label="Close file view">${iconHTML('x')}</button>
     </div>
@@ -9860,21 +10028,15 @@ async function paintFilePane(pane) {
       const data = await invoke('file.workingDiff', ...pin(pane.path, pane.cwd));
       if (!filePaneStill(pane) || !body) return;
       if (data.binary || data.tooLarge) {
-        body.innerHTML = `<div class="fx-empty">${data.binary ? 'Binary file' : 'File too large'}. Use Editor.</div>`;
+        body.innerHTML = `<div class="fx-empty">${binaryDiffCopy(pane.path, data) || 'Binary file. Use Editor.'}</div>`;
       } else if (data.empty && !data.hunks?.length) {
         body.innerHTML = '<div class="fx-empty">No textual changes vs HEAD</div>';
       } else {
         body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks, { path: pane.path, hunkActions: true })}</div>`;
         bindHunkActions(pane, data.hunks || []);
       }
-    } else if (wip && mode === 'read') {
-      const shown = await invoke('file.workingShow', ...pin(pane.path, pane.cwd));
-      if (!filePaneStill(pane) || !body) return;
-      if (shown.binary || shown.tooLarge || shown.missing) {
-        body.innerHTML = `<div class="fx-empty">${shown.missing ? 'Missing on disk' : shown.binary ? 'Binary file' : 'File too large'}. Use Editor.</div>`;
-      } else {
-        body.innerHTML = `<pre class="file-read mono">${esc(shown.text)}</pre>`;
-      }
+    } else if (mode === 'preview') {
+      await paintPreviewBody(pane, body);
     } else if (mode === 'diff') {
       const cacheKey = `${rootKey}:${pane.sha}:${pane.path}:diff`;
       let data = lruGet(immutableFileLru, cacheKey);
@@ -9884,7 +10046,10 @@ async function paintFilePane(pane) {
       }
       if (!filePaneStill(pane) || !body) return;
       if (data.binary || data.tooLarge) {
-        body.innerHTML = `<div class="fx-empty">${data.binary ? 'Binary file' : 'Diff too large'}. Use Editor.</div>`;
+        const copy = data.tooLarge
+          ? 'Diff too large. Use Editor.'
+          : (binaryDiffCopy(pane.path, data) || 'Binary file. Use Editor.');
+        body.innerHTML = `<div class="fx-empty">${copy}</div>`;
       } else {
         body.innerHTML = `<div class="file-pane-diff">${renderDiffBody(data.hunks, { path: pane.path })}</div>`;
       }

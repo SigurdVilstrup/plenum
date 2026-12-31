@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './file.mjs';
+import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadFilePreview, loadWorkingDiff, loadWorkingShow } from './file.mjs';
 
 function git(args, cwd) {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
@@ -206,6 +206,123 @@ test('loadWorkingShow: reads working tree text', async () => {
     fs.writeFileSync(path.join(root, 'b.txt'), 'hello');
     const shown = await loadWorkingShow(root, 'b.txt');
     assert.equal(shown.text, 'hello');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('loadWorkingShow: mermaid file stays text', async () => {
+  const root = tempRepo();
+  try {
+    fs.writeFileSync(path.join(root, 'flow.mmd'), 'graph TD\n  A-->B\n');
+    const shown = await loadWorkingShow(root, 'flow.mmd');
+    assert.equal(shown.kind, 'mermaid');
+    assert.equal(shown.text, 'graph TD\n  A-->B\n');
+    assert.equal(shown.binary, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('loadWorkingShow: image skips text body and size cap', async () => {
+  const root = tempRepo();
+  try {
+    const png = Buffer.alloc(1_600_000, 1);
+    png[0] = 0x89;
+    fs.writeFileSync(path.join(root, 'big.png'), png);
+    const shown = await loadWorkingShow(root, 'big.png');
+    assert.equal(shown.kind, 'image');
+    assert.equal(shown.text, '');
+    assert.equal(shown.tooLarge, undefined);
+    assert.equal(shown.size, png.length);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('loadWorkingShow: pdf skips text body and size cap', async () => {
+  const root = tempRepo();
+  try {
+    const pdf = Buffer.alloc(1_600_000, 0);
+    pdf.write('%PDF-1.1');
+    fs.writeFileSync(path.join(root, 'big.pdf'), pdf);
+    const shown = await loadWorkingShow(root, 'big.pdf');
+    assert.equal(shown.kind, 'pdf');
+    assert.equal(shown.text, '');
+    assert.equal(shown.tooLarge, undefined);
+    assert.equal(shown.size, pdf.length);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('loadFilePreview: commit blob is not the working tree file', async () => {
+  const root = tempRepo();
+  try {
+    fs.writeFileSync(path.join(root, 'note.md'), '# committed\n');
+    git(['add', 'note.md'], root);
+    git(['commit', '-m', 'md'], root);
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+    fs.writeFileSync(path.join(root, 'note.md'), '# dirty\n');
+    const preview = await loadFilePreview(root, sha, 'note.md');
+    assert.equal(preview.kind, 'markdown');
+    assert.equal(preview.text, '# committed\n');
+    const missing = await loadFilePreview(root, sha, 'gone.md');
+    assert.equal(missing.missing, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('loadWorkingShow: refuses a symlink that leaves the worktree', async () => {
+  const root = tempRepo();
+  const outside = path.join(os.tmpdir(), `plenum-preview-leak-${Date.now()}.txt`);
+  try {
+    fs.writeFileSync(outside, 'SECRET_OUTSIDE');
+    fs.symlinkSync(outside, path.join(root, 'leak.md'));
+    const shown = await loadWorkingShow(root, 'leak.md');
+    assert.equal(shown.missing, true);
+    assert.equal(shown.text, '');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { force: true });
+  }
+});
+
+test('loadWorkingShow: LFS pointer named .png is binary', async () => {
+  const root = tempRepo();
+  try {
+    fs.writeFileSync(path.join(root, 'ptr.png'), 'version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12\n');
+    const shown = await loadWorkingShow(root, 'ptr.png');
+    assert.equal(shown.binary, true);
+    assert.equal(shown.kind, 'binary');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('loadWorkingDiff: untracked symlink out of the worktree is empty', async () => {
+  const root = tempRepo();
+  const outside = path.join(os.tmpdir(), `plenum-diff-leak-${Date.now()}.txt`);
+  try {
+    fs.writeFileSync(outside, 'SECRET_OUTSIDE');
+    fs.symlinkSync(outside, path.join(root, 'leak.txt'));
+    const diff = await loadWorkingDiff(root, 'leak.txt');
+    assert.equal(diff.empty, true);
+    const text = (diff.hunks || []).flatMap((h) => h.lines.map((l) => l.text)).join('\n');
+    assert.equal(text.includes('SECRET_OUTSIDE'), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { force: true });
+  }
+});
+
+test('loadWorkingDiff: untracked image is binary', async () => {
+  const root = tempRepo();
+  try {
+    fs.writeFileSync(path.join(root, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1]));
+    const diff = await loadWorkingDiff(root, 'shot.png');
+    assert.equal(diff.binary, true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -1332,7 +1332,15 @@ a.iconbtn,
 
 .file-pane-body > .file-pane-diff,
 .file-pane-body > .file-history,
-.file-pane-body > .file-pane-split {
+.file-pane-body > .file-pane-split,
+.file-pane-body > .file-preview-md,
+.file-pane-body > .file-preview-media,
+.file-pane-body > .file-preview-html,
+.file-pane-body > .file-preview-pdf,
+.file-pane-body > .file-preview-csv,
+.file-pane-body > .file-preview-mermaid,
+.file-pane-body > .file-preview-facts,
+.file-pane-body > .file-read {
   flex: 1;
   min-height: 0;
 }

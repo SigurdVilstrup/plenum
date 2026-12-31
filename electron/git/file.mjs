@@ -1,6 +1,40 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { git } from './run.mjs';
+import { git, gitBuffer } from './run.mjs';
+import { isBlobKind, isStyleKind, previewKind } from '../file-preview-media.mjs';
+
+const TEXT_TOO_LARGE = 1_500_000;
+
+function looksLikeLfs(buf) {
+  return buf.slice(0, 42).toString('utf8').startsWith('version https://git-lfs.github.com/spec/v1');
+}
+
+function realFileInside(cwd, abs) {
+  try {
+    const realCwd = fs.realpathSync.native(path.resolve(cwd));
+    const realAbs = fs.realpathSync.native(abs);
+    return realAbs === realCwd || realAbs.startsWith(realCwd + path.sep);
+  } catch {
+    return false;
+  }
+}
+
+function textPayload(safe, buf) {
+  if (looksLikeLfs(buf) || buf.includes(0)) {
+    return { path: safe, text: '', binary: true, kind: 'binary', size: buf.length };
+  }
+  if (buf.length > TEXT_TOO_LARGE) {
+    return { path: safe, text: '', tooLarge: true, kind: previewKind(safe), size: buf.length };
+  }
+  const kind = previewKind(safe);
+  return {
+    path: safe,
+    text: buf.toString('utf8'),
+    binary: false,
+    kind: isStyleKind(kind) ? kind : 'text',
+    size: buf.length,
+  };
+}
 
 /**
  * Diff of one file at a commit.
@@ -175,13 +209,20 @@ export async function loadWorkingDiff(repoPath, filePath) {
   try {
     patch = await git(['diff', '--unified=3', 'HEAD', '--', safe], cwd);
   } catch { /* empty */ }
+  if (/^Binary files /m.test(patch) || patch.includes('\0')) {
+    return { sha: 'WORKTREE', path: safe, hunks: [], binary: true };
+  }
   if (!patch.trim()) {
     // Untracked or identical to HEAD - synthesize from file on disk vs empty/HEAD blob
     const abs = path.join(cwd, safe);
-    if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
+    if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory() || !realFileInside(cwd, abs)) {
       return { sha: 'WORKTREE', path: safe, hunks: [], binary: false, empty: true };
     }
-    const text = fs.readFileSync(abs, 'utf8');
+    const buf = fs.readFileSync(abs);
+    if (isBlobKind(previewKind(safe)) || buf.includes(0) || looksLikeLfs(buf)) {
+      return { sha: 'WORKTREE', path: safe, hunks: [], binary: true };
+    }
+    const text = buf.toString('utf8');
     // Heuristic: treat as all-add if untracked
     const tracked = await git(['ls-files', '--', safe], cwd).then((s) => !!s.trim()).catch(() => false);
     if (!tracked) {
@@ -202,7 +243,7 @@ export async function loadWorkingDiff(repoPath, filePath) {
   return { sha: 'WORKTREE', path: safe, hunks: parseUnifiedHunks(patch), binary: false, empty: !patch.trim() };
 }
 
-/** Working-tree file text for read mode. */
+/** Working-tree file for Preview. Media skips the text body and the text size cap. */
 export async function loadWorkingShow(repoPath, filePath) {
   const cwd = path.resolve(repoPath);
   const safe = assertSafeRepoPath(filePath);
@@ -210,9 +251,47 @@ export async function loadWorkingShow(repoPath, filePath) {
   if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
     return { path: safe, text: '', missing: true };
   }
+  if (!realFileInside(cwd, abs)) {
+    return { path: safe, text: '', missing: true };
+  }
+  const kind = previewKind(safe);
+  const size = fs.statSync(abs).size;
+  if (isBlobKind(kind)) {
+    const head = Buffer.alloc(Math.min(64, size));
+    const fd = fs.openSync(abs, 'r');
+    try { fs.readSync(fd, head, 0, head.length, 0); }
+    finally { fs.closeSync(fd); }
+    if (looksLikeLfs(head)) return { path: safe, text: '', binary: true, kind: 'binary', size };
+    return { path: safe, text: '', binary: false, kind, size };
+  }
   const buf = fs.readFileSync(abs);
-  // Skip obvious binaries
-  if (buf.includes(0)) return { path: safe, text: '', binary: true };
-  if (buf.length > 1_500_000) return { path: safe, text: '', tooLarge: true };
-  return { path: safe, text: buf.toString('utf8'), binary: false };
+  return textPayload(safe, buf);
+}
+
+/** File at a commit for Preview. Media reports size only; text is decoded as UTF-8. */
+export async function loadFilePreview(repoPath, sha, filePath) {
+  const cwd = path.resolve(repoPath);
+  const id = String(sha || '').trim();
+  if (!/^[0-9a-f]{7,40}$/i.test(id)) throw new Error('Invalid commit.');
+  const safe = assertSafeRepoPath(filePath);
+  const full = (await git(['rev-parse', id], cwd)).trim();
+  try {
+    await git(['cat-file', '-e', `${full}:${safe}`], cwd);
+  } catch {
+    return { sha: full, path: safe, text: '', missing: true };
+  }
+  const kind = previewKind(safe);
+  const size = Number(String(await git(['cat-file', '-s', `${full}:${safe}`], cwd)).trim()) || 0;
+  if (isBlobKind(kind)) {
+    if (size > 0 && size < 200) {
+      const head = await gitBuffer(['cat-file', '-p', `${full}:${safe}`], cwd);
+      if (looksLikeLfs(head)) return { sha: full, path: safe, text: '', binary: true, kind: 'binary', size };
+    }
+    return { sha: full, path: safe, text: '', binary: false, kind, size };
+  }
+  if (size > TEXT_TOO_LARGE) {
+    return { sha: full, path: safe, text: '', tooLarge: true, kind, size };
+  }
+  const buf = await gitBuffer(['cat-file', '-p', `${full}:${safe}`], cwd);
+  return { sha: full, ...textPayload(safe, buf) };
 }

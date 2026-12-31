@@ -14,7 +14,8 @@ import { createBoardCoordinator } from './git/board-coord.mjs';
 import { loadBranchOverview } from './git/branch-overview.mjs';
 import { watchRepo, stopWatch, stopAllWatches, isWatchingRepo, suppressWatch, releaseWatch } from './git/watch.mjs';
 import { git } from './git/run.mjs';
-import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
+import { loadFileDiff, loadFileHistory, loadFileBlame, loadFileShow, loadFilePreview, loadWorkingDiff, loadWorkingShow } from './git/file.mjs';
+import { servePreviewMedia } from './file-preview-media.mjs';
 import * as ops from './git/ops.mjs';
 import { autoPull, setAutoPull, setFollow, setLongLived, syncFollowers } from './git/follow.mjs';
 import * as undo from './git/undo.mjs';
@@ -237,9 +238,16 @@ app.whenReady().then(async () => {
   } catch (err) {
     console.error('plenum launcher not written:', err);
   }
-  protocol.handle('plenum-img', (request) => {
+  protocol.handle('plenum-img', async (request) => {
     try {
-      const abs = new URL(request.url).searchParams.get('p');
+      const url = new URL(request.url);
+      if (url.searchParams.has('path')) {
+        return servePreviewMedia(request, {
+          openRoots: tabs.openRoots(),
+          netFetch: (href) => net.fetch(href),
+        });
+      }
+      const abs = url.searchParams.get('p');
       if (!abs || !path.isAbsolute(abs)) return new Response('Bad path', { status: 400 });
       const roots = tabs.imageRoots();
       if (!isPathUnderRepos(abs, roots)) return new Response('Forbidden', { status: 403 });
@@ -1768,3 +1776,4 @@ ipcMain.handle('file.workingShow', async (_e, filePath, cwdArg, pin) => {
 ipcMain.handle('file.history', (_e, ...args) => withRoot(loadFileHistory, ...args));
 ipcMain.handle('file.blame', (_e, ...args) => withRoot(loadFileBlame, ...args));
 ipcMain.handle('file.show', (_e, ...args) => withRoot(loadFileShow, ...args));
+ipcMain.handle('file.preview', (_e, ...args) => withRoot(loadFilePreview, ...args));

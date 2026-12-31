@@ -29,7 +29,7 @@ const ALLOWED = new Set([
   'bisect.status', 'bisect.start', 'bisect.mark', 'bisect.end',
   'submodule.status', 'submodule.init', 'submodule.update', 'submodule.sync', 'submodule.deinit',
   'commit.changes', 'commit.facts', 'repo.excludePaths', 'repo.unexcludeLines', 'commit.formatPatch', 'file.workingDiff', 'file.workingShow',
-  'file.diff', 'file.history', 'file.blame', 'file.show',
+  'file.diff', 'file.history', 'file.blame', 'file.show', 'file.preview',
   'accounts.list', 'accounts.setHttps', 'accounts.removeHttps', 'accounts.ghSetup',
   'secrets.list', 'secrets.gaps', 'secrets.set', 'secrets.declare', 'secrets.rename', 'secrets.remove', 'secrets.agentAccess',
   'prefs.get', 'prefs.set', 'git.identity.get', 'git.identity.set',

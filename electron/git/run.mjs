@@ -168,3 +168,56 @@ export async function gitOk(args, cwd) {
     return false;
   }
 }
+
+/** Run git and return stdout as bytes. Use for blobs that must not be decoded as UTF-8. */
+export function gitBuffer(args, cwd, extraEnv) {
+  const pending = shellPathPending();
+  const run = () => runGitBuffer(args, cwd, extraEnv);
+  if (pending) return pending.then(run, run);
+  return runGitBuffer(args, cwd, extraEnv);
+}
+
+function runGitBuffer(args, cwd, extraEnv) {
+  return new Promise((resolve, reject) => {
+    if (cwdMissing(cwd)) {
+      reject(missingFolderError(cwd));
+      return;
+    }
+    const env = enrichEnv({
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_OPTIONAL_LOCKS: '0',
+    });
+    for (const key of [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_COMMON_DIR',
+      'GIT_INDEX_FILE',
+      'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    ]) {
+      delete env[key];
+    }
+    Object.assign(env, extraEnv);
+    const child = spawn(resolveGitBin({ pathEnv: env.PATH || env.Path || '' }), ['--no-pager', '-c', 'core.quotepath=false', ...args], {
+      cwd,
+      env,
+    });
+    const chunks = [];
+    let err = '';
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { chunks.push(d); });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => {
+      if (e?.code === 'ENOENT') {
+        reject(cwdMissing(cwd) ? missingFolderError(cwd) : new Error('Git is not installed, or Plenum cannot find it.'));
+        return;
+      }
+      reject(e);
+    });
+    child.on('close', (code) => {
+      if (code === 0) resolve(Buffer.concat(chunks));
+      else reject(new Error((err || `git ${args.join(' ')} failed`).trim()));
+    });
+  });
+}
