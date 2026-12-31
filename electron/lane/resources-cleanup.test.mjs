@@ -82,7 +82,7 @@ test('baseline backend and infra stay while borrowed, wait full grace after beco
 test('borrowing an idle baseline resets its idle timer; full grace applies again when B stops', async () => {
   const f = await fixture();
   try {
-    await withEnv({ PLENUM_IDLE_GRACE_MS: 100, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
+    await withEnv({ PLENUM_IDLE_GRACE_MS: 400, PLENUM_LONG_RUNNING_MS: 60_000 }, async () => {
       await supervisor.up(f.root, f.lanes.a, { resources: ['web'], wait: true });
       const baseKey = key(supervisor.baselineOwner(f.root), 'backend');
       const basePid = rowOf(f, baseKey).pid;
@@ -98,7 +98,7 @@ test('borrowing an idle baseline resets its idle timer; full grace applies again
       assert.equal(rowOf(f, baseKey).idleSince, undefined, 'idleSince cleared when borrowed again');
 
       // Past original grace + more: still stays because B uses it.
-      await sleep(120);
+      await sleep(450);
       const tickWhileB = await supervisor.cleanupTick(f.root);
       assert.deepEqual(tickWhileB.stopped, []);
       assert.ok(alive(basePid));
@@ -108,9 +108,9 @@ test('borrowing an idle baseline resets its idle timer; full grace applies again
       await sleep(50);
       const tooSoon = await supervisor.cleanupTick(f.root);
       assert.deepEqual(tooSoon.stopped, []);
-      assert.ok(alive(basePid), '50ms < 100ms grace after B stopped');
+      assert.ok(alive(basePid), '50ms < 400ms grace after B stopped');
 
-      await sleep(80);
+      await sleep(400);
       const stopped = await supervisor.cleanupTick(f.root);
       assert.ok(stopped.stopped.includes(baseKey));
       assert.equal(alive(basePid), false);
